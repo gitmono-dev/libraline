@@ -73,7 +73,7 @@ impl Desktop {
             cx.notify();
         }
     }
-    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let key = k.key.as_str();
         let cmd = k.modifiers.platform;
@@ -98,11 +98,22 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if self
-            .field
-            .as_ref()
-            .is_some_and(|f| f.review.is_some() && !f.view.read(cx).focus_handle(cx).is_focused(w))
-        {
+        if self.calendar.visible {
+            let op = match (cmd, shift, key) {
+                (false, _, "escape" | "enter") => Op::Resume,
+                (true, false, "o") => Op::OpenWorkspace,
+                (true, true, "o") => Op::Restore,
+                (true, _, "n") => Op::New,
+                _ => return,
+            };
+            self.act(op, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.field.as_ref().is_some_and(|f| {
+            (f.review.is_some() || f.date.is_some())
+                && !f.view.read(cx).focus_handle(cx).is_focused(w)
+        }) {
             let Some(i) = self.tabs[self.tab]
                 .iter()
                 .position(|p| p.view.read(cx).focus_handle(cx).is_focused(w))
@@ -261,7 +272,7 @@ impl Desktop {
         }
     }
 }
-fn button(
+pub(super) fn button(
     label: impl Into<SharedString>,
     op: Op,
     active: bool,
@@ -287,7 +298,7 @@ fn button(
         .on_click(cx.listener(move |this, _, w, cx| this.act(op, w, cx)))
         .child(label)
 }
-fn bar() -> gpui_kit::Div {
+pub(super) fn bar() -> gpui_kit::Div {
     div()
         .flex()
         .items_center()
@@ -303,6 +314,10 @@ impl Render for Desktop {
         self.measure_frame(w, cx);
         if !self.tabs.iter().flatten().any(|p| p.marked) && self.field.is_none() {
             self.board.flush();
+        }
+        if self.calendar.visible {
+            w.set_window_title("今天 — LibraLine");
+            return self.daily_view(cx);
         }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
@@ -419,7 +434,9 @@ impl Render for Desktop {
         if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
-                    .child(if let Some(r) = &f.review {
+                    .child(if f.date.is_some() {
+                        "日期 YYYY-MM-DD · 留空取消安排"
+                    } else if let Some(r) = &f.review {
                         r.label()
                     } else if f.search.is_some() {
                         "搜索工作区"

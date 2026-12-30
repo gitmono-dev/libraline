@@ -1148,3 +1148,42 @@ fn handoff_question_with_answer_and_transitive_decision_dependencies() -> Result
     assert!(s.history(None)?.recall.unwrap().is_empty());
     Ok(())
 }
+
+#[test]
+fn calendar_is_owner_metadata_not_a_proposal_dependency() -> Result<()> {
+    use libraline_core::access::Schedule;
+    let dir = tempdir()?;
+    let owner = NoteService::create(dir.path())?;
+    let (_, _, doc, task, _) = fixture(&owner)?;
+    let peer = owner.register_peer()?;
+    let cards = proposal(&owner, &peer, doc, task)?;
+    let before = owner.history(None)?;
+    let change = Schedule {
+        task,
+        revision: before.versions[&doc].block(task).unwrap(),
+        previous: None,
+        day: Some("2028-02-29".parse()?),
+    };
+    owner.schedule(doc, change.clone())?;
+    assert!(owner.schedule(doc, change.clone()).is_err());
+    let h = owner.history(None)?;
+    assert_eq!(before.versions, h.versions);
+    assert_eq!(before.seq + 1, h.seq);
+    assert_eq!(h.note_revisions[&doc], h.seq);
+    assert_eq!(before.snapshot, h.snapshot);
+    let card = &cards["first"];
+    assert_eq!(
+        h.access.card(card.child.id, &h.versions[&doc]).as_ref(),
+        Some(card)
+    );
+    owner.schedule(
+        doc,
+        Schedule {
+            previous: change.day,
+            day: None,
+            ..change
+        },
+    )?;
+    assert!(owner.history(None)?.access.dates.is_empty());
+    Ok(())
+}

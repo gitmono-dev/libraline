@@ -490,6 +490,11 @@ impl NoteService {
         self.changed();
         Ok(id)
     }
+    pub fn schedule(&self, doc: Id, change: libraline_core::access::Schedule) -> Result<()> {
+        self.store.record(doc, Event::Schedule(change))?;
+        self.changed();
+        Ok(())
+    }
     pub fn share_enabled(&self, id: Id) -> bool {
         self.live.lock().unwrap().shares.contains(&id)
     }

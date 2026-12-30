@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-21 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 17:14:07 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-21a 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 17:25:44 UTC |
 
 ## 目标与事实基线
 
@@ -275,13 +275,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-21a · 启动进入今天并返回原块
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　两个工作区、跨日任务、空工作区、双栏未保存草稿
 - 改动范围　core 日期关联、store 备份、desktop 启动和日历视图，更新 README；无外部日历
 - 验收条件
-  - [ ] 普通启动先见今天，未选库不显示历史，选库后点任务按 ID 返回同一块。
-  - [ ] 改期、午夜、唤醒、删除、切库不重复、不泄露、不抢输入，不无故使 PA 过期。
-  - [ ] 恢复备份后日期关联仍在，原有双栏、快捷键和未保存提示可用。
+  - [x] 普通启动先见今天，未选库不显示历史，选库后点任务按 ID 返回同一块。
+  - [x] 改期、午夜、唤醒、删除、切库不重复、不泄露、不抢输入，不无故使 PA 过期。
+  - [x] 恢复备份后日期关联仍在，原有双栏、快捷键和未保存提示可用。
 - 验证方法　注入日期及时区变化，比较原块计数、视图位置和版本；LL-22 实机核验冷启动。
 - 回滚　关闭聚合入口，保留日期关系，复验原文与 ID。
 
@@ -350,6 +350,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 16:50:48 UTC | LL-20 · 基线 1dd587a9ce99e50abd42c1e0baa4da6694d13fc1df611ebbda6f010c18fd8d07 | macOS arm64 · 同版清单 0f01ce5ac96c0f99a7c132f46590a29165af502c2c97ae3a760eaa92074cc5d0 | R1 agy PASS，Codex 发现空闲连接未关闭，另更新审批版本断言。R2 fmt、Clippy、Debug 177/177、Release 175/175，另各离线双客户端通过。验证预览、受限召回、索引缺失及重建、撤回、替代、重启与空闲断开。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 17:03:32 UTC | LL-20a · 基线 d68d807c4768d66d513b9afa95e0de79ef8cfa71730048cdb8094f4b87d490ff | macOS arm64 · 同版清单 14e955ce0298545446c0ceb1bb9400abfa7b5509d9ef3eedbe5224cc938fcf42 | R1、R2 agy PASS，Codex 发现旧规则重放及凭证过滤边界。R3 fmt、Clippy、Debug 183/183、Release 181/181，另各离线双客户端通过。覆盖旧规则撤回、跨版跨文档、同源派生抑制、重建、备份恢复及富文本过滤。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 17:14:07 UTC | LL-21 · 基线 fd69e5de62477bd2e7b100cb59aafa25150a3d318e16b0576438bfed6f30183d | macOS arm64 · 同版清单 e392d7504cda4e2fff0515cf76a9abbb80edd064d275dcd2b50cbe3a0eb7d7b6 | R1 修复问题与答复同选时立即断开、接手决定的依赖传递。R2 fmt、Clippy、Debug 187/187、Release 185/185，另各离线双客户端通过。验证 GPUI 手工导出、MCP 新连接与文件逐字节一致、跨文档拒绝、旧游标与撤权、无覆盖。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 17:25:44 UTC | LL-21a · 基线 9795ea82814b42237860ec8fa063c603a8e96ca8ac07f0504e2869e161bd353a | macOS arm64 · 同版清单 631eba5e98d58e426bf8184716cc88582e2ea77234eed324a555aa2af4c574f6 | fmt、Clippy、Debug 191/191、Release 189/189，另各离线真实双客户端通过。首轮 f03883ac Codex 通过、Neon 指出正文保存后日期及状态可能残留，先复现再补入口和在途回执刷新。跨日、时区、切库、备份、双栏与 PA 版本通过。冷启动实机归 LL-22。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

@@ -89,7 +89,7 @@ impl Desktop {
             current: owner
                 .history(None)
                 .ok()
-                .filter(|h| !h.access.grants.is_empty()),
+                .filter(|h| !h.access.grants.is_empty() || !h.access.dates.is_empty()),
             ..Default::default()
         };
         cx.spawn(async move |weak, cx| {

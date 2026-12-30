@@ -286,3 +286,39 @@ fn legacy_suppression_replays_under_new_extractor_and_after_restore() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn task_date_survives_restore_and_clears_on_kind_change() -> Result<()> {
+    use libraline_core::{Kind, access::Schedule};
+    let dir = tempdir()?;
+    let store = Store::create_v2(dir.path())?;
+    let (mut w, v, q) = new_doc(store.identity(), "本地日期")?;
+    let doc = q.doc.id;
+    let task = q.doc.blocks[0].id;
+    w.edit(v, 1, vec![Edit::SetKind(task, Kind::Task { done: false })])?;
+    store
+        .submit(Request::from_session(store.identity(), w.session(v)?)?)?
+        .recv_blocking()??;
+    w.acknowledge(doc, None, 2)?;
+    let day = "2028-02-29".parse()?;
+    store.record(
+        doc,
+        Event::Schedule(Schedule {
+            task,
+            revision: store.history(None)?.versions[&doc].block(task).unwrap(),
+            previous: None,
+            day: Some(day),
+        }),
+    )?;
+    let out = tempdir()?;
+    let copy = tempdir()?;
+    Store::restore_v2(&store.backup(out.path())?, copy.path())?;
+    let restored = Store::open_v2(copy.path())?;
+    assert_eq!(restored.history(None)?.access.dates[&(doc, task)], day);
+    w.edit(v, 2, vec![Edit::SetKind(task, Kind::Paragraph)])?;
+    store
+        .submit(Request::from_session(store.identity(), w.session(v)?)?)?
+        .recv_blocking()??;
+    assert!(store.history(None)?.access.dates.is_empty());
+    Ok(())
+}

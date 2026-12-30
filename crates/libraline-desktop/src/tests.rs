@@ -3551,3 +3551,138 @@ fn manual_handoff_exports_frozen_preview_only(cx: &mut TestAppContext) {
     f.op(cx, Op::Delegate(delegation::Choice::Handoff));
     assert!(!cx.did_prompt_for_paths());
 }
+
+#[gpui::test]
+fn calendar_launch_jump_and_switch(cx: &mut TestAppContext) {
+    use chrono::{FixedOffset, Utc};
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| h.start_calendar(w, cx));
+    f.update(cx, |h, w, _| {
+        assert!(h.calendar.visible && h.calendar.focus.is_focused(w));
+        assert!(h.agenda().iter().all(Vec::is_empty));
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "写报告");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let task = d.blocks[0].id;
+    f.op(cx, Op::Schedule);
+    f.input(cx, "2027-02-29");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_some()));
+    f.keys(cx, "escape");
+    f.op(cx, Op::Schedule);
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter");
+    f.op(cx, Op::Schedule);
+    f.input(cx, "2028-03-01");
+    f.keys(cx, "enter cmd-d");
+    f.input(cx, "草稿");
+    let before = f.doc(cx);
+    let peer = f.update(cx, |h, _, _| {
+        let id = h.tabs[0][0].id;
+        h.workspace.session(id).unwrap().view(id).unwrap().clone()
+    });
+    f.keys(cx, "cmd-/");
+    f.input(cx, "today");
+    f.keys(cx, "enter");
+    let visit = f.update(cx, |h, w, _| {
+        assert!(h.calendar.visible && h.calendar.focus.is_focused(w));
+        let midnight = "2028-03-01T00:00:00Z".parse().unwrap();
+        h.calendar.refresh(midnight, &Utc);
+        assert_eq!(h.agenda().each_ref().map(Vec::len), [1, 0, 0]);
+        assert!(
+            h.calendar
+                .refresh(midnight, &FixedOffset::west_opt(3600).unwrap())
+        );
+        assert_eq!(h.agenda().each_ref().map(Vec::len), [0, 1, 0]);
+        assert!(
+            h.calendar
+                .refresh("2028-03-05T01:00:00Z".parse().unwrap(), &Utc)
+        );
+        h.agenda()[1][0].op
+    });
+    f.keys(cx, "cmd-o");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm.is_some()));
+    f.keys(cx, "escape");
+    f.op(cx, visit);
+    assert_eq!(before, f.doc(cx));
+    f.update(cx, |h, w, cx| {
+        assert_eq!(h.side, 1);
+        let s = h.workspace.session(h.active().id).unwrap();
+        assert_eq!(
+            s.view(h.active().id).unwrap().selection.unwrap().focus,
+            Point::new(task, 0)
+        );
+        assert_eq!(s.view(h.tabs[0][0].id).unwrap(), &peer);
+        h.calendar.refresh(Utc::now(), &Utc);
+        assert!(h.active().view.read(cx).focus_handle(cx).is_focused(w));
+    });
+    f.op(cx, Op::Delete);
+    f.op(cx, Op::Daily);
+    assert!(f.update(cx, |h, _, _| h.agenda().iter().all(Vec::is_empty)));
+    f.attach(cx, &other, true);
+    f.op(cx, visit);
+    assert!(f.update(cx, |h, _, _| h.calendar.visible
+        && h.agenda().iter().all(Vec::is_empty)));
+}
+
+#[gpui::test]
+fn calendar_observes_body_commits_without_an_open_board(cx: &mut TestAppContext) {
+    use libraline_core::collaboration::{Propose, Submission};
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.input(cx, "今日任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Schedule);
+    f.keys(cx, "enter");
+    f.op(cx, Op::Paragraph);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-z");
+    f.op(cx, Op::Daily);
+    let groups = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        h.agenda().each_ref().map(Vec::len)
+    };
+    assert_eq!(f.update(cx, groups), [0, 1, 0]);
+    f.keys(cx, "escape cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let task = d.blocks[0].id;
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let p = owner.register_peer().unwrap();
+    let mut preview = owner.preview(&p, d.id, task).unwrap();
+    preview.toggle_write();
+    let vector = preview.grant().vector();
+    let grant = owner.approve(preview).unwrap();
+    owner
+        .contribute(
+            &p,
+            Submission::Propose(Propose {
+                block_id: task,
+                expected_rev: vector[0].1,
+                suggestion: "复核".into(),
+                next_step: "检查".into(),
+                read_set: vector.clone(),
+                dependency_vector: vector,
+                op_id: format!("{grant}.date"),
+            }),
+        )
+        .unwrap();
+    f.op(cx, Op::Daily);
+    assert_eq!(f.update(cx, groups), [0, 0, 1]);
+    f.keys(cx, "escape");
+    f.input(cx, "新要求");
+    f.update(cx, |h, w, cx| {
+        h.act(Op::Save, w, cx);
+        h.act(Op::Daily, w, cx);
+    });
+    f.settle(cx);
+    assert_eq!(f.update(cx, groups), [0, 1, 0]);
+}

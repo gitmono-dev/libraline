@@ -69,7 +69,16 @@ pub struct Grant {
     pub clips: Vec<Clip>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    pub task: Id,
+    pub revision: u64,
+    pub previous: Option<chrono::NaiveDate>,
+    pub day: Option<chrono::NaiveDate>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    Schedule(Schedule),
     Approve(Grant),
     Share(crate::memory::Share),
     Unshare(Id),
@@ -81,6 +90,7 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Access {
+    pub dates: Map<(Id, Id), chrono::NaiveDate>,
     pub candidates: crate::candidate::Candidates,
     /// A read-only overlay for owner views. Never replayed as a withdrawal.
     pub frozen: Set<Id>,
@@ -101,6 +111,11 @@ pub struct Access {
 impl Access {
     pub fn observe(&mut self, d: &Document, v: &Versions) {
         self.candidates.observe(d, v);
+        self.dates.retain(|(doc, task), _| {
+            *doc != d.id
+                || d.block(*task)
+                    .is_ok_and(|b| matches!(b.content.kind, Kind::Task { .. }))
+        });
         for b in &d.blocks {
             if let (Some(text), Some(revision)) = (excerpt(b), v.block(b.id)) {
                 self.catalog
@@ -164,6 +179,27 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
+            Event::Schedule(s) => {
+                let key = (d.id, s.task);
+                if v.block(s.task) != Some(s.revision)
+                    || !d
+                        .block(s.task)
+                        .is_ok_and(|b| matches!(b.content.kind, Kind::Task { .. }))
+                    || self.dates.get(&key).copied() != s.previous
+                    || s.previous == s.day
+                {
+                    return false;
+                }
+                if let Some(day) = s.day {
+                    if !(1..=9999).contains(&chrono::Datelike::year(&day)) {
+                        return false;
+                    }
+                    self.dates.insert(key, day);
+                } else {
+                    self.dates.remove(&key);
+                }
+                true
+            }
             Event::Suppress(s) => self.candidates.suppress(d.id, s),
             Event::Share(s) => self.publish(s, d, v),
             Event::Unshare(id) => {

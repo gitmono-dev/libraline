@@ -85,6 +85,8 @@ const ENTRIES: &[Entry] = &[
     ("协作", "collaboration review", Op::Collaborate),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
+    ("今天", "today calendar", Op::Daily),
+    ("安排日期", "schedule date", Op::Schedule),
 ];
 impl Palette {
     pub fn entries(&self) -> Vec<Entry> {

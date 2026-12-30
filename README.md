@@ -8,6 +8,8 @@ LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-to
 
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
+**Today** opens on the local date with no workspace selected. Choose 打开工作区 or 新建工作区, or press Esc to write. On a saved task, use ⌘/ → 安排日期 to set a local date (YYYY-MM-DD) or clear it. Press Return to save the date immediately. Use ⌘/ → 今天 to see today’s tasks and unfinished work once each. Click a row to jump to its original block. Dates stay local and are included in workspace backups.
+
 ## Build and launch
 
 Run these commands from the repository root on macOS with Rust, full Xcode and the Metal toolchain. The first build downloads dependencies. The local build has been tested on Apple Silicon. The app runs independently of the Libra CLI.

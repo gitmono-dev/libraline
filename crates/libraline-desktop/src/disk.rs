@@ -38,11 +38,11 @@ impl Desktop {
             .iter()
             .position(|tab| self.workspace.session(tab[0].id).unwrap().dirty())
     }
-    fn pristine(&self) -> bool {
-        self.disk.store.is_none()
-            && self.tabs.len() == 1
+    pub(super) fn pristine(&self) -> bool {
+        self.tabs.len() == 1
             && self.workspace.session(self.active().id).is_ok_and(|s| {
-                s.doc().revision == 1
+                s.saved_revision().is_none()
+                    && s.doc().revision == 1
                     && s.doc().blocks.len() == 1
                     && s.doc().blocks[0].content == Content::default()
             })
@@ -202,6 +202,7 @@ impl Desktop {
             ..Default::default()
         };
         self.watch_collaboration(cx);
+        self.calendar.switched();
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
         self.sync(cx);
         self.focus(w, cx);
@@ -332,6 +333,11 @@ impl Desktop {
                     if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
                         h.finished(doc, request, base, outcome);
+                        if h.calendar.visible && h.refresh_agenda().is_err() {
+                            h.board.current = None;
+                            h.board.queued = None;
+                            h.status.push_str(" · 日历刷新失败，请重新打开核对");
+                        }
                         if h.board.memory == Some(doc) && h.memory(doc, None).is_err() {
                             h.board.memory = None;
                         }

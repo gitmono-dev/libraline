@@ -9,7 +9,7 @@ publish.workspace = true
 libraline-service = { path = "../libraline-service" }
 libraline-store = { path = "../libraline-store" }
 anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std","clock"] }
 libraline-core = { path = "../libraline-core" }
 unicode-segmentation.workspace = true
 libraline-editor = { path = "../libraline-editor" }

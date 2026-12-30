@@ -1,3 +1,4 @@
+mod calendar;
 mod collaboration;
 mod commands;
 mod delegation;
@@ -42,6 +43,10 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Daily,
+    Resume,
+    Schedule,
+    Visit(Id, Id, u64),
     Memory,
     CloseMemory,
     Suppress(libraline_core::candidate::Suppression),
@@ -117,6 +122,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    date: Option<(Id, libraline_core::access::Schedule)>,
     review: Option<collaboration::Confirmation>,
     palette: Option<commands::Palette>,
     search: Option<search::Search>,
@@ -126,6 +132,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    calendar: calendar::Calendar,
     board: collaboration::Board,
     delegation: Option<delegation::Panel>,
     #[cfg(target_os = "macos")]
@@ -168,6 +175,7 @@ impl Desktop {
         let mut this = Self {
             #[cfg(target_os = "macos")]
             measurement: None,
+            calendar: calendar::Calendar::new(cx),
             board: Default::default(),
             delegation: None,
             menu: None,
@@ -206,6 +214,10 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.calendar.visible {
+            w.focus(&self.calendar.focus, cx);
+            return;
+        }
         let view = self.field.as_ref().map_or(&self.active().view, |f| &f.view);
         w.focus(&view.read(cx).focus_handle(cx), cx)
     }
@@ -225,9 +237,13 @@ impl Desktop {
                 .iter()
                 .position(|p| p.id == id && p.view.entity_id() == entity)
             {
-                if this.field.as_ref().is_some_and(|f| f.review.is_some()) {
+                if this
+                    .field
+                    .as_ref()
+                    .is_some_and(|f| f.review.is_some() || f.date.is_some())
+                {
                     this.field = None;
-                    this.status = "已返回正文，取消本次审阅".into();
+                    this.status = "已返回正文，已取消确认".into();
                 }
                 if this.side != i {
                     this.menu = None;
@@ -556,6 +572,16 @@ impl Desktop {
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
         if let Some(f) = &self.field {
+            if f.date.is_some() {
+                return match op {
+                    Apply => self.set_date(cx),
+                    Cancel => {
+                        self.field = None;
+                        Ok(())
+                    }
+                    _ => Err(Error::Stale),
+                };
+            }
             if f.review.is_some() {
                 return match op {
                     Apply => self.finish_review(w, cx),
@@ -631,6 +657,24 @@ impl Desktop {
             }
             return Ok(());
         }
+        if self.calendar.visible {
+            match op {
+                Resume => {
+                    self.calendar.visible = false;
+                    return Ok(());
+                }
+                Visit(doc, task, epoch) => return self.visit(doc, task, epoch, cx),
+                New => {
+                    self.calendar.visible = false;
+                    if self.pristine() {
+                        return Ok(());
+                    }
+                }
+                SaveDirty => self.calendar.visible = false,
+                OpenWorkspace | CreateWorkspace | Restore | Upgrade | CancelExit | DiscardAll => (),
+                _ => return Err(Error::Stale),
+            }
+        }
         if matches!(op, New) {
             if !self.tabs.is_empty() && self.active().marked {
                 return Err(Error::Composing);
@@ -702,6 +746,9 @@ impl Desktop {
         }
         let mut ops = vec![];
         match op {
+            Daily => return self.today(),
+            Visit(..) | Resume => return Err(Error::Stale),
+            Schedule => return self.start_date(d.id, at, cx),
             Memory => return self.memory(d.id, None),
             CloseMemory => self.board.memory = None,
             Suppress(key) => return self.memory(d.id, Some(key)),
@@ -1118,6 +1165,12 @@ fn main() {
                         desktop.measure(start, cx);
                         return desktop;
                     }
+                    let mut desktop = desktop;
+                    #[cfg(debug_assertions)]
+                    if desktop.probe {
+                        return desktop;
+                    }
+                    desktop.start_calendar(w, cx);
                     desktop
                 })
             },
