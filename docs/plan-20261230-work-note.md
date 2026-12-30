@@ -313,6 +313,10 @@ macOS Chrome，Roam 内置 Help 显示版本 `0.13.14-189ee8f2`。使用独立�
 
 已验收。基线 6289af3。macOS arm64、Vim 9.1。初版样本走查通过后按用户要求补充 MegaUI 向量与 LL-03 macOS 例外。新版有一次 agy 输入截断，结果作废，完整重送后本机 agy Gemini Neon High 与独立 Codex 均 PASS。候选清单 SHA-256 为 `37bc987b3af73e8f270b51876b734b9209a4c5af60477793c9b564f067db7575`（追加本条日志前，按路径字典序逐文件 shasum -a 256 再摘要）。两方分别走查 9 步，故意指向 P 可识别。三轮 Vim 回放、千块顺序、4 个 CRLF、图片摘要及 ID 向量通过。详情见[样本说明](../tests/fixtures/work-note/README.md)。本卡提交号在下一卡日志登记。
 
+### LL-02 · 2026-12-30 05:46:30 UTC
+
+已验收。基线 LL-01 提交 7e71f04069d0201cfa56d2a2cac763da213f6e8beef6b046453d5b3ce0a8f736。追加本条前清单 SHA-256 为 1dcb2610f022d7b4f795334cc17727f17bc9482779eeb84d5b85d558c7f8bbb1。macOS arm64 干净副本按[实验说明](../spikes/editor/README.md)离线锁定重跑两次，各 4/4，fmt、Clippy、cargo tree 均通过。首个差异为删除后光标落在容器，已修复。局部 Markdown 字节保真可用。agy Gemini Neon High 静态走查 PASS，独立 Codex 走查和独立构建复验 PASS。批量回滚及多文档反链留给核心和链接卡，真实排版与输入法待 LL-03。
+
 ## 里程碑结论
 
 - Markdown 与 LibraLine 成品的对照结果尚未采集。预计风险包括候选编辑器预发布接口变化、输入法差异及redb 写入排队及富文本恢复差异，分别由 LL-02、03、05a、05b、06、06a 验证。
