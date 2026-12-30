@@ -22,8 +22,17 @@ fn fence(s: &str, min: usize) -> String {
     "`".repeat(min.max(1 + s.split(|c| c != '`').map(str::len).max().unwrap_or(0)))
 }
 fn inline(s: &str) -> String {
+    // An empty pair would form one open fence and consume the next span.
+    if s.is_empty() {
+        return "【空】".into();
+    }
     let f = fence(s, 1);
-    format!("{f} {} {f}", s.replace(['\r', '\n'], " "))
+    let text = s.replace(['\r', '\n'], " ");
+    if text.trim_matches(' ').is_empty() {
+        format!("{f}{text}{f}")
+    } else {
+        format!("{f} {text} {f}")
+    }
 }
 
 pub fn render(
@@ -75,19 +84,40 @@ pub fn render(
                 continue;
             }
         }
-        for span in &c.body.0 {
+        // Hidden links and overlapping styles may split one code run. A pair
+        // of touching fences would parse as one delimiter and expose its text.
+        let code = |span: &Span| matches!(span, Span::Text(_, m) if m.code);
+        let mut after_formula = false;
+        for run in c.body.0.chunk_by(|a, b| code(a) && code(b)) {
+            let span = &run[0];
+            if after_formula && code(span) {
+                md.push(' ');
+            }
+            after_formula = matches!(span, Span::Formula(_));
             match span {
                 Span::Text(s, m) => {
-                    let mut v = if m.code { inline(s) } else { escape(s) };
-                    for (on, marker) in [(m.bold, "**"), (m.italic, "*"), (m.strike, "~~")] {
+                    let mut v = if m.code {
+                        inline(&run.iter().map(Span::label).collect::<String>())
+                    } else {
+                        escape(s)
+                    };
+                    let shared = |enabled: fn(&crate::Marks) -> bool| {
+                        run.iter()
+                            .all(|span| matches!(span, Span::Text(_, marks) if enabled(marks)))
+                    };
+                    for (on, marker) in [
+                        (shared(|m| m.bold), "**"),
+                        (shared(|m| m.italic), "*"),
+                        (shared(|m| m.strike), "~~"),
+                    ] {
                         if on {
                             v = format!("{marker}{v}{marker}")
                         }
                     }
-                    if m.highlight {
+                    if shared(|m| m.highlight) {
                         v = format!("【高亮：{v}】")
                     }
-                    if let Some(href) = &m.href {
+                    if let Some(href) = m.href.as_deref().filter(|_| !m.code) {
                         let url = href
                             .replace('\\', "%5C")
                             .replace('<', "%3C")

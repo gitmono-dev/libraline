@@ -1498,7 +1498,7 @@ impl Fixture {
     }
     fn settle(&self, cx: &mut TestAppContext) {
         let start = std::time::Instant::now();
-        while self.update(cx, |h, _, _| !h.disk.pending.is_empty()) {
+        while self.update(cx, |h, _, _| h.disk.choosing || !h.disk.pending.is_empty()) {
             assert!(start.elapsed().as_secs() < 10);
             cx.background_executor
                 .advance_clock(std::time::Duration::from_millis(20));
@@ -3030,6 +3030,80 @@ fn pasting_slash_into_palette_never_overwrites_text(cx: &mut TestAppContext) {
                 )
             });
             f.keys(cx, "escape");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
+    use libraline_store::Store;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::create(dir.path()).unwrap());
+    let fault = Arc::new(AtomicI32::new(0));
+    let store = Store::open_with_fault(dir.path(), fault.clone()).unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.attach(dir.path().to_owned(), store, w, cx).unwrap()
+    });
+    f.input(cx, "原文");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-d end");
+    f.input(cx, "新增");
+    fault.store(28, Ordering::SeqCst);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    assert!(f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().stopped()));
+    f.keys(cx, "cmd-j end");
+    f.input(cx, "继续");
+    let expected = f.doc(cx);
+    assert_eq!(f.state(cx).1, ["原文新增继续"]);
+    fault.store(0, Ordering::SeqCst);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    assert_eq!(f.doc(cx), expected);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), expected);
+}
+
+#[gpui::test]
+fn export_hidden_links_e2e(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "x``y");
+    f.keys(cx, "cmd-left cmd-k");
+    f.input(
+        cx,
+        "[说明](https://example.invalid/api) | https://example.invalid/hidden",
+    );
+    f.keys(cx, "enter");
+    for code in [true, false] {
+        f.keys(cx, "cmd-a cmd-e cmd-s");
+        f.settle(cx);
+        assert!(!f.dirty(cx));
+        let saved = f.doc(cx);
+        let dest = tempfile::tempdir().unwrap();
+        f.keys(cx, "cmd-shift-m");
+        cx.simulate_path_prompt_response(|_| Some(vec![dest.path().to_owned()]));
+        cx.run_until_parked();
+        let md =
+            std::fs::read_to_string(dest.path().join(format!("LibraLine-{}/note.md", saved.id)))
+                .unwrap();
+
+        if code {
+            assert!(md.contains("``` [说明](https://example.invalid/api)x``y ```"));
+            assert!(!md.contains("hidden"));
+        } else {
+            assert!(md.contains("https://example.invalid/hidden"));
         }
     }
 }

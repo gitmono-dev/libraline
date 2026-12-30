@@ -361,10 +361,40 @@ fn write_images(tx: &redb::WriteTransaction, images: &Map<String, Vec<u8>>) -> R
     }
     Ok(())
 }
+#[derive(Default, Clone)]
+struct WriterState {
+    revivals: Map<Id, std::sync::Weak<()>>,
+    // A commit error can occur after persistence. Keep the exact expected
+    // receipt (including request hash) and deferred session permissions.
+    committing: Option<Commit>,
+}
+#[derive(Clone)]
+struct Commit {
+    expected: Receipt,
+    base: Option<u64>,
+    live: Set<Id>,
+    retired: Set<Id>,
+    origin: Option<std::sync::Weak<()>>,
+}
+impl WriterState {
+    fn finish_commit(&mut self) {
+        let Some(change) = self.committing.take() else {
+            return;
+        };
+        for b in change.live {
+            self.revivals.remove(&b);
+        }
+        if let Some(origin) = change.origin {
+            for b in change.retired {
+                self.revivals.insert(b, origin.clone());
+            }
+        }
+    }
+}
 fn save(
     db: &Database,
     q: &Request,
-    revivals: &mut Map<Id, std::sync::Weak<()>>,
+    state: &mut WriterState,
     before: impl FnOnce() -> Result<()>,
 ) -> Result<Receipt> {
     let d = &q.doc;
@@ -416,7 +446,7 @@ fn save(
                 ensure!(
                     q.lineage
                         .as_ref()
-                        .zip(revivals.get(&b))
+                        .zip(state.revivals.get(&b))
                         .is_some_and(|(a, b)| a.ptr_eq(b)),
                     "禁止复用墓碑 ID"
                 );
@@ -469,17 +499,15 @@ fn save(
     };
     put(&tx, RECEIPTS, q.id.as_str(), &r)?;
     before()?;
+    state.committing = Some(Commit {
+        expected: r.clone(),
+        base: q.base,
+        live,
+        retired,
+        origin: q.lineage.clone(),
+    });
     tx.commit()?;
-    // Grant revival only after commit, to the exact editor session that retired
-    // the row. Opening a new workspace or using a standalone request never grants it.
-    for b in live {
-        revivals.remove(&b);
-    }
-    if let Some(origin) = &q.lineage {
-        for b in retired {
-            revivals.insert(b, origin.clone());
-        }
-    }
+    state.finish_commit();
     Ok(r)
 }
 fn init(db: &Database, meta: &Meta, snap: &Snapshot) -> Result<()> {
@@ -563,8 +591,9 @@ fn fatal(e: &anyhow::Error) -> bool {
 pub struct Store {
     stopped: Arc<AtomicBool>,
     sender: Option<mpsc::SyncSender<Job>>,
-    worker: Option<thread::JoinHandle<()>>,
-    db: Arc<Database>,
+    worker: Option<thread::JoinHandle<WriterState>>,
+    recovery: WriterState,
+    db: Option<Arc<Database>>,
     identity: Identity,
     // Fields drop in declaration order. Close redb before releasing the guard.
     _lock: WorkspaceLock,
@@ -577,7 +606,7 @@ impl Drop for Store {
         }
     }
 }
-struct WorkspaceLock(File);
+struct WorkspaceLock(File, std::path::PathBuf);
 impl Drop for WorkspaceLock {
     fn drop(&mut self) {
         // A duplicate descriptor (e.g. during a concurrent process spawn)
@@ -593,7 +622,7 @@ fn exclusive(dir: &Path) -> Result<WorkspaceLock> {
         .write(true)
         .open(dir.join(".libraline.lock"))?;
     lock.try_lock().context("工作区已被占用")?;
-    Ok(WorkspaceLock(lock))
+    Ok(WorkspaceLock(lock, dir.canonicalize()?))
 }
 impl Store {
     pub fn create(dir: &Path) -> Result<Self> {
@@ -622,6 +651,9 @@ impl Store {
     }
     pub fn open(dir: &Path) -> Result<Self> {
         let lock = exclusive(dir)?;
+        Self::start(Self::checked_open(dir, None)?, lock)
+    }
+    fn checked_open(dir: &Path, expected: Option<Identity>) -> Result<Database> {
         let path = dir.join(FILE);
         ensure!(fs::symlink_metadata(&path)?.is_file(), "工作区文件无效");
         // Integrity checking and crash recovery may write. Preflight an isolated
@@ -632,15 +664,29 @@ impl Store {
             .set_check_integrity_on_open(true)
             .open(tmp.path())
             .context("redb 文件版本不兼容或损坏")?;
-        read(&check)?;
+        let identity = read(&check)?.0;
+        ensure!(expected.is_none_or(|id| id == identity), "工作区或世代不符");
         drop(check);
-        Self::start(Database::open(path)?, lock)
+        Ok(Database::open(path)?)
     }
     fn start(db: Database, lock: WorkspaceLock) -> Result<Self> {
         // Drop the local database before the lock parameter even if read fails.
         let db = Arc::new(db);
         let (identity, _) = read(&db)?;
-        let mut revivals = Map::new();
+        let mut store = Self {
+            stopped: Arc::new(AtomicBool::new(true)),
+            sender: None,
+            worker: None,
+            recovery: WriterState::default(),
+            db: None,
+            identity,
+            _lock: lock,
+        };
+        store.launch(db)?;
+        Ok(store)
+    }
+    fn launch(&mut self, db: Arc<Database>) -> Result<()> {
+        let mut state = self.recovery.clone();
         let (sender, rx) = mpsc::sync_channel::<Job>(64);
         let writer = db.clone();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -655,32 +701,92 @@ impl Store {
                         Err(anyhow::anyhow!("排队超时，未提交"))
                     } else {
                         let _ = job.started.set(Instant::now());
-                        save(&writer, &job.request, &mut revivals, || Ok(()))
+                        save(&writer, &job.request, &mut state, || Ok(()))
                     };
                     if result.as_ref().is_err_and(fatal) {
                         halted.store(true, Ordering::Release);
                     }
                     let _ = job.reply.try_send(result);
                 }
+                state
             })?;
-        Ok(Self {
-            stopped,
-            sender: Some(sender),
-            worker: Some(worker),
-            db,
-            identity,
-            _lock: lock,
-        })
+        self.stopped = stopped;
+        self.sender = Some(sender);
+        self.worker = Some(worker);
+        self.db = Some(db);
+        self.recovery = WriterState::default();
+        Ok(())
+    }
+    fn database(&self) -> Result<&Database> {
+        self.db.as_deref().context("数据库连接待恢复")
+    }
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    /// Only reconnect after all outstanding tickets have been observed.
+    /// The original lock stays held even when preflight or opening fails.
+    pub fn recover(&mut self) -> Result<Option<(Option<u64>, Receipt)>> {
+        ensure!(self.stopped(), "写入未停止");
+        self.sender.take();
+        if let Some(t) = self.worker.take() {
+            self.recovery = t.join().map_err(|_| anyhow::anyhow!("写线程异常"))?;
+        }
+        self.db.take();
+        let dir = &self._lock.1;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held = self._lock.0.metadata()?;
+            let current = fs::symlink_metadata(dir.join(".libraline.lock"))?;
+            ensure!(
+                (held.dev(), held.ino()) == (current.dev(), current.ino()),
+                "工作区锁已更换"
+            );
+        }
+        let db = Arc::new(Self::checked_open(dir, Some(self.identity))?);
+        let (identity, snapshot) = read(&db)?;
+        ensure!(identity == self.identity, "工作区或世代不符");
+        let mut confirmed = None;
+        if let Some(c) = &self.recovery.committing {
+            let r = &c.expected;
+            let actual = Self::lookup(&db, r.id)?;
+            if let Some(actual) = actual {
+                ensure!(
+                    actual == *r
+                        && snapshot.docs.get(&r.doc).map(|d| d.revision) == Some(r.revision),
+                    "回执或修订不符"
+                );
+                confirmed = Some((c.base, actual));
+            } else {
+                ensure!(
+                    snapshot.docs.get(&r.doc).map(|d| d.revision) == c.base,
+                    "恢复时修订冲突"
+                );
+            }
+        }
+        let previous = self.recovery.clone();
+        if confirmed.is_some() {
+            self.recovery.finish_commit()
+        } else {
+            self.recovery.committing = None;
+        }
+        if let Err(e) = self.launch(db) {
+            self.recovery = previous;
+            return Err(e);
+        }
+        Ok(confirmed)
     }
     pub fn identity(&self) -> Identity {
         self.identity
     }
     pub fn snapshot(&self) -> Result<Snapshot> {
-        Ok(read(&self.db)?.1)
+        Ok(read(self.database()?)?.1)
     }
     pub fn receipt(&self, id: Id) -> Result<Option<Receipt>> {
-        self.db
-            .begin_read()?
+        Self::lookup(self.database()?, id)
+    }
+    fn lookup(db: &Database, id: Id) -> Result<Option<Receipt>> {
+        db.begin_read()?
             .open_table(RECEIPTS)?
             .get(id.as_str())?
             .map(|g| decode(g.value()))
@@ -783,7 +889,7 @@ fn migrate(source: &Path, new_dir: &Path, checkpoint: impl FnOnce() -> Result<()
 impl Store {
     /// Test-only barrier. The transaction is never exposed and aborts on drop.
     pub fn pause(&self) -> impl Drop + use<> {
-        self.db.begin_write().unwrap()
+        self.database().unwrap().begin_write().unwrap()
     }
 }
 
@@ -791,7 +897,7 @@ impl Store {
     /// Live committed IDs only. Do not infer visibility from the issued-ID table.
     pub fn targets(&self) -> Result<Set<libraline_core::graph::Target>> {
         use libraline_core::graph::Target;
-        let tx = self.db.begin_read()?;
+        let tx = self.database()?.begin_read()?;
         let mut targets = Set::new();
         for item in tx.open_table(CHILDREN)?.iter()? {
             let (k, v) = item?;
@@ -805,3 +911,48 @@ impl Store {
     }
 }
 mod exchange;
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+#[derive(Debug)]
+struct Fault(File, Arc<std::sync::atomic::AtomicI32>);
+#[cfg(all(unix, any(test, feature = "test-support")))]
+impl redb::StorageBackend for Fault {
+    fn len(&self) -> Result<u64, redb::BackendError> {
+        Ok(self.0.metadata()?.len())
+    }
+    fn set_len(&self, n: u64) -> Result<(), redb::BackendError> {
+        Ok(self.0.set_len(n)?)
+    }
+    fn sync_data(&self) -> Result<(), redb::BackendError> {
+        Ok(self.0.sync_data()?)
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
+        use std::os::unix::fs::FileExt;
+        Ok(self.0.read_exact_at(out, offset)?)
+    }
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), redb::BackendError> {
+        use std::os::unix::fs::FileExt;
+        let code = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        if code != 0 {
+            return Err(redb::BackendError::Io(std::io::Error::from_raw_os_error(
+                code,
+            )));
+        }
+        Ok(self.0.write_all_at(data, offset)?)
+    }
+}
+
+#[cfg(all(unix, feature = "test-support"))]
+impl Store {
+    pub fn open_with_fault(dir: &Path, fault: Arc<std::sync::atomic::AtomicI32>) -> Result<Self> {
+        let lock = exclusive(dir)?;
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join(FILE))?;
+        Self::start(
+            Database::builder().create_with_backend(Fault(file, fault))?,
+            lock,
+        )
+    }
+}

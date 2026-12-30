@@ -6,7 +6,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 执行，逐卡双审 | 实机验收完成，双审状态见日志 | libraline @ `8e4a790305bbe69a39a16fbaa57db89675bb299e0635e3ffda6945b06009ef1c` | 2026-12-30 10:17:06 UTC |
+| Codex 执行，逐卡双审 | 第一阶段完成，整体双审 PASS | libraline @ `8e4a790305bbe69a39a16fbaa57db89675bb299e0635e3ffda6945b06009ef1c` | 2026-12-30 10:47:45 UTC |
 
 ## 目标与事实基线
 
@@ -466,6 +466,33 @@ Vim 初始化为复制，操作含进程启动和脚本。Release 初始化取�
 ### LL-10 正式双审 · 2026-12-30 10:24:58 UTC
 
 第三轮冻结清单 853e913887fdc81ac156c12881b6588993ffe5ff22250cc636e8265aa0a97a08（75 文件），隔离 Codex 与本机 agy Gemini Neon High 独立只读审查同版 PASS。核对打包与双语说明、专注编辑和原生输入、工作区锁、A–J 与 R01–R10、三轮对照及补测。macOS arm64 冻结副本 fmt、Clippy 全目标 -D warnings、离线锁定工作区 Debug 121、Release 119 项通过。实机范围与计时局限见上文，不涉及正式分发。
+
+### 第一阶段整体双审 R1 与补测 · 2026-12-30 10:35:27 UTC
+
+LL-10 已推送 dbedcb34df2972a7ae9626fdc66a0beceb1660ebf438906a1de72e1d5a6f3804。全库 77 文件清单 378b55ad50f8de9b32138cd05156a7a9cbe18c0bd3939049d07219d0de3f97d4，本机 agy Gemini Neon High PASS，隔离 Codex FAIL。P1 为致命磁盘错误停收后无法保留会话重试，P2 为行内代码多行粘贴及大图查证输入实测缺口。未按单审通过收口。
+
+- LL-06、06a。保留工作区锁和写入会话，在后台恢复连接并核对世代、提交回执、修订和请求摘要。超时查证也移入后台。新增桌面 ENOSPC 双栏重试回归，存储层覆盖排队拒绝、未提交恢复、构造已持久化但结果未知的状态、拒绝错误世代及错误摘要、再次恢复和幂等重放。
+- macOS 禁网且隔离仓库的临时 HOME，仓库外 Debug 插桩原型在 redb 写入注入 errno 28，双栏 Draft 保存失败，换栏追加 After 后 ⌘S 原会话恢复到 r11。插入 1600×1600 PNG（7,684,008 字节），r12 写入中输入 8，再保存 r13。无故障注入的 Release 重开并备份，r13 正文为 DraftAfter、图片、8，图片解码后逐字节一致，SHA-256 94ec174f1dc80a11f5aed971027c60f7c1f4c41d672fa4d16be3327c95596b98。未实际占满机器磁盘。
+- LL-05b。上述 Release 新文档 ⌘E 输入 start，粘贴纯文本三行 one、四空格缩进的 child、last。r7 四块，撤销 r8 仅剩 start，重做 r9 保存。备份深度依次 0/0/1/0，只有 start 带行内代码。
+- 后台查证改动后，用仓库外 Debug 插桩副本定位同一大图文档，双栏追加 1，人工延迟 r14 写入至 12.719 秒。待确认标记为真时逐键输入 2 至 9，两栏均逐次更新到 r22。按 macOS KeyDown 时间戳至下一帧，8 次分别为 10.421、8.934、9.093、10.491、6.653、6.538、7.001、9.893 ms。放行后再按 ⌘S，重开 r22。只验证延迟写入期间的响应，这组小样本不计入 Release 千块 p95。插桩与延迟开关均未加入安装包。
+
+### 第一阶段整体双审 R2 与修复 · 2026-12-30 10:38:06 UTC
+
+清单 7125b37b9da5f78a255f03aa86690032150108a9e018f25cb71f8a067c46e64b，77 文件。冻结副本 fmt、Clippy、Debug 123/123、Release 121/121，隔离 HOME Release 再跑 121/121。Release 实机重开大图工作区，新文档输入 /h2、双栏写入 Focus、保存退出、重开 r7。隔离 Codex 确认 R1 闭环，但整体 FAIL。新增 P2 为行内代码在 Markdown 导出时重新激活隐藏的外链。已用说明文字和 https://example.invalid/api 复现旧行为，改为导出行内代码时跳过外链，保留原始数据。新增 Markdown 解析回归，验证 HTML 中只有代码，取消代码样式后链接恢复。重新冻结全库双审。
+
+### 第一阶段整体双审 R3 与修复 · 2026-12-30 10:40:38 UTC
+
+R2 本机 agy Gemini Neon High PASS，仍以双审为准。R3 清单 5b36219fe70fe861648c87af8f68871427c7ce62a0b072369b16ecf4af986c2c，77 文件。冻结副本 fmt、Clippy、Debug 124/124、Release 122/122，隔离 HOME Release 再跑 122/122。隔离 Codex 确认单段修复，发现相邻行内代码的 Markdown 定界符会粘连，整体 FAIL。实际解析两段不同 href 且正文含链接语法和连续反引号的代码，修复前可见意外的 HTML 锚点。现在按连续代码统一选择定界符，保留共有样式，分隔前置公式。测试核对解析后无链接、代码正文、公式和纯空格完整。JSON 未改。
+
+### 第一阶段整体双审 R4 与修复 · 2026-12-30 10:43:11 UTC
+
+R3 本机 agy Gemini Neon High PASS。R4 清单 bf921d267fe873727cda7889471cb9ba30171cf3acd560503847b329fc4fb531，77 文件。冻结副本 fmt、Clippy、Debug 125/125、Release 123/123，隔离 HOME Release 再跑 123/123。隔离 Codex 确认 R1 至 R3 闭环，发现 P2 空公式或空资料定位符与后续代码定界符冲突，整体 FAIL。经 Markdown 解析复现链接意外生效。改为显示【空】，纯空格单独保留。新增 2×7×4 组合检查代码文字和无外链。在临时副本 Release GPUI 测试窗口中用 ⌘K、⌘A ⌘E、⌘S、⌘⇧M 验证不同链接属性的相邻片段，实际读取导出文件，再取消代码、保存、再次导出确认外链恢复。该回归已纳入桌面套件。补测使用模拟选择器，锁屏后未重复原生导出操作。
+
+### 第一阶段整体双审 R5 · 双 PASS · 2026-12-30 10:47:45 UTC
+
+R4 本机 agy Gemini Neon High 亦为 FAIL，同样复现空字段冲突。R5 全库 77 文件清单 SHA-256 11feca85635b12f1598701d419803ccc581e51bb1594d4f1ed9210f6220f396e，隔离 Codex 与本机 agy Gemini Neon High 分别核对清单及全部文件，独立只读审查均给出整体 PASS。覆盖 LL-01 至 LL-10 含子卡、原型与桌面成品、矩阵 A–J 与 R01–R10、专注写作、实机与三轮自动对照记录、文档和打包，R1 至 R4 问题均已核销。
+
+macOS arm64 冻结副本通过 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings、cargo test --locked --offline --workspace（Debug 127/127，Release 125/125，含子进程测试入口，不重复计子进程）。禁网隔离仓库的临时 HOME 再跑 Release 125/125。两包 codesign --verify --strict 通过，Release 可执行文件 SHA-256 df7ab5663fe24dcc43eff37fc85c5014c394d9ce814e8f61626dc79d36074bac。结论适用于 macOS 独立本地测试版。审后只登记本条和表头状态。
 
 ## 里程碑结论
 

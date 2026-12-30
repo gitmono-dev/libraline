@@ -111,7 +111,7 @@ impl Store {
         directory(dir)?;
         // Read only the selected rows. For links, look up presence and ownership
         // in the same transaction without decoding another page's content.
-        let tx = self.db.begin_read()?;
+        let tx = self.database()?.begin_read()?;
         let docs = tx.open_table(DOCS)?;
         let rows = tx.open_table(BLOCKS)?;
         let owners = tx.open_table(IDS)?;

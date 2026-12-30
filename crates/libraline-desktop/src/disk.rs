@@ -205,6 +205,56 @@ impl Desktop {
         }
         Ok(())
     }
+    fn reconnect(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Fallible<()> {
+        ensure!(self.disk.pending.is_empty(), "请等待在途保存结束再重试");
+        let selected = self.workspace.session(self.active().id)?.doc();
+        let target = (selected.id, selected.revision);
+        let mut store = self.disk.store.take().context("未打开工作区")?;
+        self.disk.choosing = true;
+        self.status = "正在恢复工作区并核对保存回执".into();
+        cx.spawn_in(w, async move |weak, cx| {
+            let (store, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = std::sync::Arc::get_mut(&mut store)
+                        .context("工作区仍在使用，请稍后重试")
+                        .and_then(Store::recover);
+                    (store, result)
+                })
+                .await;
+            let _ = weak.update_in(cx, |h, w, cx| {
+                h.disk.store = Some(store);
+                h.disk.choosing = false;
+                let retry = result.and_then(|receipt| {
+                    if let Some((base, r)) = receipt {
+                        // The previous poll may already have seen this receipt.
+                        let saved = h
+                            .tabs
+                            .iter()
+                            .filter_map(|t| h.workspace.session(t[0].id).ok())
+                            .find(|s| s.doc().id == r.doc)
+                            .context("无法定位原文档")?
+                            .saved_revision();
+                        if saved != Some(r.revision) {
+                            h.workspace.acknowledge(r.doc, base, r.revision)?;
+                        }
+                    }
+                    let current = h.workspace.session(h.active().id)?.doc();
+                    ensure!(
+                        (current.id, current.revision) == target,
+                        "重连时文档已切换或更改，请重新保存"
+                    );
+                    h.save_active(w, cx)
+                });
+                if let Err(e) = retry {
+                    h.status = format!("草稿已保留 · {e:#}");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
     pub fn save_active(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Fallible<()> {
         ensure!(
             !self.disk.choosing
@@ -216,6 +266,9 @@ impl Desktop {
             self.intent(Intent::FirstSave, false, w, cx);
             return Ok(());
         };
+        if store.stopped() {
+            return self.reconnect(w, cx);
+        }
         let session = self.workspace.session(self.active().id)?;
         let d = session.doc();
         let doc = d.id;
@@ -242,17 +295,29 @@ impl Desktop {
             }
         }
         let request = q.id;
-        let ticket = store.submit(q)?;
+        let mut ticket = store.submit(q)?;
+        let store = store.clone();
         self.disk.pending.insert(doc, request);
         self.disk.confirm = None;
         self.status = "保存中…".into();
         cx.spawn(async move |weak, cx| {
             loop {
+                // Confirmation can read redb and hash a large image payload.
+                // Keep both operations off the window thread.
+                let reader = store.clone();
+                let (returned, outcome) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let outcome = ticket.poll(&reader);
+                        (ticket, outcome)
+                    })
+                    .await;
+                ticket = returned;
                 let done = weak.update(cx, |h, cx| {
                     if h.disk.pending.get(&doc) != Some(&request) {
                         return true;
                     }
-                    if let Some(outcome) = ticket.poll(h.disk.store.as_ref().unwrap()) {
+                    if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
                         h.finished(doc, request, base, outcome);
                         cx.notify();
@@ -301,6 +366,9 @@ impl Desktop {
             Ok(r.revision)
         }) {
             Ok(rev) => format!("{name} · 已保存 r{rev}"),
+            Err(_) if self.disk.store.as_ref().is_some_and(|s| s.stopped()) => {
+                format!("{name} · 写入故障，草稿保留。恢复磁盘空间或权限后按 ⌘S 核对并重试")
+            }
             Err(e) => format!("{name} · 保存失败，草稿保留 · {e:#}"),
         }
     }

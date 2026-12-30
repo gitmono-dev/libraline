@@ -81,7 +81,15 @@ fn cross_document() -> Result<()> {
         },
     ]);
     let first = Request::new(s.identity(), None, a.clone())?;
-    assert!(save(&s.db, &first, &mut Map::new(), || bail!("abort")).is_err());
+    assert!(
+        save(
+            s.database()?,
+            &first,
+            &mut WriterState::default(),
+            || bail!("abort")
+        )
+        .is_err()
+    );
     assert!(submit(&s, &b, None).is_err());
     drop(s);
     let s = Store::open(dir.path())?;
@@ -184,7 +192,7 @@ fn child() -> Result<()> {
     Arc::make_mut(&mut d.blocks[2]).depth = 1;
     let mut q = Request::new(s.identity(), Some(1), d)?;
     q.id = Id::encode([55; 12]);
-    save(&s.db, &q, &mut Map::new(), || {
+    save(s.database()?, &q, &mut WriterState::default(), || {
         if mode == "before" {
             std::process::exit(41)
         } else {
@@ -234,7 +242,7 @@ fn reject_unsupported_and_corrupt() -> Result<()> {
         let dir = tempdir()?;
         let path = dir.path().join(FILE);
         let s = Store::create(dir.path())?;
-        let tx = s.db.begin_write()?;
+        let tx = s.database()?.begin_write()?;
         put(
             &tx,
             META,
@@ -259,33 +267,6 @@ fn reject_unsupported_and_corrupt() -> Result<()> {
 }
 
 // Inject failures at redb's actual write boundary on temporary files.
-#[derive(Debug)]
-struct Fault(File, Arc<std::sync::atomic::AtomicI32>);
-impl redb::StorageBackend for Fault {
-    fn len(&self) -> Result<u64, redb::BackendError> {
-        Ok(self.0.metadata()?.len())
-    }
-    fn set_len(&self, n: u64) -> Result<(), redb::BackendError> {
-        Ok(self.0.set_len(n)?)
-    }
-    fn sync_data(&self) -> Result<(), redb::BackendError> {
-        Ok(self.0.sync_data()?)
-    }
-    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
-        use std::os::unix::fs::FileExt;
-        Ok(self.0.read_exact_at(out, offset)?)
-    }
-    fn write(&self, offset: u64, data: &[u8]) -> Result<(), redb::BackendError> {
-        use std::os::unix::fs::FileExt;
-        let code = self.1.load(std::sync::atomic::Ordering::SeqCst);
-        if code != 0 {
-            return Err(redb::BackendError::Io(std::io::Error::from_raw_os_error(
-                code,
-            )));
-        }
-        Ok(self.0.write_all_at(data, offset)?)
-    }
-}
 #[test]
 fn denied_and_full_disk() -> Result<()> {
     for code in [13, 28] {
@@ -306,7 +287,7 @@ fn denied_and_full_disk() -> Result<()> {
         );
         let db = Database::builder().create_with_backend(backend)?;
         fault.store(code, std::sync::atomic::Ordering::SeqCst);
-        let err = save(&db, &req, &mut Map::new(), || Ok(())).unwrap_err();
+        let err = save(&db, &req, &mut WriterState::default(), || Ok(())).unwrap_err();
         assert!(
             format!("{err:?}").contains(&format!("os error {code}")),
             "{err:?}"
@@ -327,7 +308,7 @@ fn migration_is_staged() -> Result<()> {
     let dest = dir.path().join("next");
     let s = Store::create(dir.path())?;
     let id = s.identity();
-    let tx = s.db.begin_write()?;
+    let tx = s.database()?.begin_write()?;
     let d = doc(3);
     for b in d.blocks.iter().map(|b| b.id).chain([d.id]) {
         put(&tx, IDS, b.as_str(), &d.id)?;
@@ -459,7 +440,7 @@ fn deleted_before_commit_is_still_rejected_on_reopen() -> Result<()> {
 
 fn count(s: &Store) -> Result<u64> {
     use redb::ReadableTableMetadata;
-    Ok(s.db.begin_read()?.open_table(RECEIPTS)?.len()?)
+    Ok(s.database()?.begin_read()?.open_table(RECEIPTS)?.len()?)
 }
 fn version(n: u8, revision: u64, caller: u8) -> Document {
     let mut d = doc(n);
@@ -565,7 +546,7 @@ fn wait_started(t: &Ticket) {
 fn queue_limits_and_pending_confirmation() -> Result<()> {
     let dir = tempdir()?;
     let s = restored_empty(dir.path())?;
-    let barrier = s.db.begin_write()?;
+    let barrier = s.database()?.begin_write()?;
     let q = Request::new(s.identity(), None, doc(1))?;
     let first = s.submit(q.clone())?;
     wait_started(&first);
@@ -614,7 +595,7 @@ fn disconnected_replay() -> Result<()> {
     let dir = tempdir()?;
     let s = restored_empty(dir.path())?;
     let req = Request::new(s.identity(), None, doc(1))?;
-    let barrier = s.db.begin_write()?;
+    let barrier = s.database()?.begin_write()?;
     let t = s.submit(req.clone())?;
     wait_started(&t);
     drop(t);
@@ -651,8 +632,8 @@ fn fatal_io_stops_admission() -> Result<()> {
             .open(dir.path().join(FILE))?,
         fault.clone(),
     ))?;
-    let s = Store::start(db, exclusive(dir.path())?)?;
-    let barrier = s.db.begin_write()?;
+    let mut s = Store::start(db, exclusive(dir.path())?)?;
+    let barrier = s.database()?.begin_write()?;
     let q = Request::new(s.identity(), None, doc(1))?;
     let first = s.submit(q.clone())?;
     wait_started(&first);
@@ -663,8 +644,11 @@ fn fatal_io_stops_admission() -> Result<()> {
     assert!(second.recv_blocking()?.is_err());
     assert!(!second.started());
     assert!(s.submit(q.clone()).is_err());
-    drop(s);
-    let s = Store::open(dir.path())?;
+    assert!(s.stopped());
+    fault.store(0, Ordering::SeqCst);
+    assert_eq!(s.recover()?, None);
+    assert!(!s.stopped());
+    assert!(Store::open(dir.path()).is_err());
     assert!(s.snapshot()?.docs.is_empty());
     assert_eq!(s.confirm(&q)?, None);
     s.submit(q)?.recv_blocking()??;
@@ -808,5 +792,45 @@ fn reopen_while_duplicate_lock_descriptor_survives() -> Result<()> {
     assert!(Store::open(dir.path()).is_err());
     drop(reopened);
     Store::open(dir.path())?;
+    Ok(())
+}
+
+#[test]
+fn recover_checks_generation_and_late_commit_before_restart() -> Result<()> {
+    let dir = tempdir()?;
+    let mut s = Store::create(dir.path())?;
+    let q = Request::new(s.identity(), None, doc(1))?;
+    let r = s.submit(q.clone())?.recv_blocking()??;
+    // Reconstruct the ambiguous boundary: redb persisted the transaction
+    // but the worker has not observed commit success.
+    s.stopped.store(true, Ordering::Release);
+    s.sender.take();
+    s.recovery = s.worker.take().unwrap().join().unwrap();
+    s.recovery.committing = Some(Commit {
+        expected: r.clone(),
+        base: None,
+        live: Default::default(),
+        retired: Default::default(),
+        origin: None,
+    });
+    let original = s.identity;
+    s.identity.generation = fresh()?;
+    assert!(s.recover().unwrap_err().to_string().contains("世代"));
+    assert!(s.stopped() && s.database().is_err());
+    assert!(Store::open(dir.path()).is_err());
+    s.identity = original;
+    s.recovery
+        .committing
+        .as_mut()
+        .unwrap()
+        .expected
+        .hash
+        .clear();
+    assert!(s.recover().unwrap_err().to_string().contains("回执"));
+    assert!(s.stopped() && s.submit(q.clone()).is_err());
+    s.recovery.committing.as_mut().unwrap().expected = r.clone();
+    assert_eq!(s.recover()?, Some((None, r.clone())));
+    assert_eq!(s.submit(q)?.recv_blocking()??, r);
+    assert_eq!(count(&s)?, 1);
     Ok(())
 }
