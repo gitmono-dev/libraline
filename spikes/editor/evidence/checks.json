@@ -1,0 +1,372 @@
+{
+  "committed": {
+    "revision": 2,
+    "rejections": 19,
+    "selection": {
+      "Text": {
+        "anchor": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 28
+        },
+        "focus": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 28
+        },
+        "affinity": "Downstream",
+        "goal_x": null,
+        "stored_marks": null
+      }
+    },
+    "status": "拼音 12..18 · 旧修订已拒绝",
+    "expanded": false,
+    "source": "com.apple.keylayout.US",
+    "preview": "引用预览   ·   Q00000000001   /   只显示摘要",
+    "samples": null
+  },
+  "undo": {
+    "revision": 3,
+    "rejections": 19,
+    "selection": {
+      "Text": {
+        "anchor": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 22
+        },
+        "focus": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 22
+        },
+        "affinity": "Downstream",
+        "goal_x": null,
+        "stored_marks": null
+      }
+    },
+    "status": "拼音 12..18 · 旧修订已拒绝",
+    "expanded": false,
+    "source": "com.apple.keylayout.US",
+    "preview": "引用预览   ·   Q00000000001   /   只显示摘要",
+    "samples": null
+  },
+  "redo": {
+    "revision": 4,
+    "rejections": 19,
+    "selection": {
+      "Text": {
+        "anchor": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 28
+        },
+        "focus": {
+          "path": [
+            {
+              "Block": 1
+            }
+          ],
+          "offset": 28
+        },
+        "affinity": "Downstream",
+        "goal_x": null,
+        "stored_marks": null
+      }
+    },
+    "status": "拼音 12..18 · 旧修订已拒绝",
+    "expanded": false,
+    "source": "com.apple.keylayout.US",
+    "preview": "引用预览   ·   Q00000000001   /   只显示摘要",
+    "samples": null
+  },
+  "externalHTML": {
+    "text": "记录 0002 • 摘要加粗 斜体 链接",
+    "spans": [
+      {
+        "range": {
+          "start": 0,
+          "end": 22
+        },
+        "style": {
+          "font_family": "PingFang SC",
+          "font_size_pt": 11.0,
+          "weight": null,
+          "italic": null,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": null,
+          "comment_ids": []
+        }
+      },
+      {
+        "range": {
+          "start": 22,
+          "end": 28
+        },
+        "style": {
+          "font_family": null,
+          "font_size_pt": null,
+          "weight": 700,
+          "italic": null,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": null,
+          "comment_ids": []
+        }
+      },
+      {
+        "range": {
+          "start": 28,
+          "end": 29
+        },
+        "style": {
+          "font_family": null,
+          "font_size_pt": null,
+          "weight": null,
+          "italic": null,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": null,
+          "comment_ids": []
+        }
+      },
+      {
+        "range": {
+          "start": 29,
+          "end": 35
+        },
+        "style": {
+          "font_family": null,
+          "font_size_pt": null,
+          "weight": null,
+          "italic": true,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": null,
+          "comment_ids": []
+        }
+      },
+      {
+        "range": {
+          "start": 35,
+          "end": 36
+        },
+        "style": {
+          "font_family": null,
+          "font_size_pt": null,
+          "weight": null,
+          "italic": null,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": null,
+          "comment_ids": []
+        }
+      },
+      {
+        "range": {
+          "start": 36,
+          "end": 42
+        },
+        "style": {
+          "font_family": null,
+          "font_size_pt": null,
+          "weight": null,
+          "italic": null,
+          "underline": null,
+          "strikethrough": null,
+          "baseline_shift": null,
+          "color": null,
+          "background": null,
+          "inline_code": null,
+          "link": {
+            "href": "https://example.invalid/n",
+            "title": null
+          },
+          "comment_ids": []
+        }
+      }
+    ],
+    "objects": [],
+    "utf16_len": 20,
+    "is_ascii": false,
+    "next_object_id": 1
+  },
+  "internalCopy": [
+    {
+      "text": "记录 0003 • 摘要  中文🧭格式",
+      "spans": [
+        {
+          "range": {
+            "start": 0,
+            "end": 22
+          },
+          "style": {
+            "font_family": "PingFang SC",
+            "font_size_pt": 11.0,
+            "weight": null,
+            "italic": null,
+            "underline": null,
+            "strikethrough": null,
+            "baseline_shift": null,
+            "color": null,
+            "background": null,
+            "inline_code": null,
+            "link": null,
+            "comment_ids": []
+          }
+        },
+        {
+          "range": {
+            "start": 22,
+            "end": 40
+          },
+          "style": {
+            "font_family": null,
+            "font_size_pt": null,
+            "weight": 700,
+            "italic": true,
+            "underline": null,
+            "strikethrough": null,
+            "baseline_shift": null,
+            "color": null,
+            "background": {
+              "r": 255,
+              "g": 239,
+              "b": 144,
+              "a": 255
+            },
+            "inline_code": null,
+            "link": null,
+            "comment_ids": []
+          }
+        }
+      ],
+      "objects": [],
+      "utf16_len": 20,
+      "is_ascii": false,
+      "next_object_id": 1
+    },
+    {
+      "text": "记录 0004 • 摘要  ((Q))￼",
+      "spans": [
+        {
+          "range": {
+            "start": 0,
+            "end": 22
+          },
+          "style": {
+            "font_family": "PingFang SC",
+            "font_size_pt": 11.0,
+            "weight": null,
+            "italic": null,
+            "underline": null,
+            "strikethrough": null,
+            "baseline_shift": null,
+            "color": null,
+            "background": null,
+            "inline_code": null,
+            "link": null,
+            "comment_ids": []
+          }
+        },
+        {
+          "range": {
+            "start": 22,
+            "end": 29
+          },
+          "style": {
+            "font_family": null,
+            "font_size_pt": null,
+            "weight": null,
+            "italic": null,
+            "underline": null,
+            "strikethrough": null,
+            "baseline_shift": null,
+            "color": null,
+            "background": null,
+            "inline_code": null,
+            "link": {
+              "href": "libraline://A/Q00000000001",
+              "title": null
+            },
+            "comment_ids": []
+          }
+        },
+        {
+          "range": {
+            "start": 29,
+            "end": 32
+          },
+          "style": {
+            "font_family": null,
+            "font_size_pt": null,
+            "weight": null,
+            "italic": null,
+            "underline": null,
+            "strikethrough": null,
+            "baseline_shift": null,
+            "color": null,
+            "background": null,
+            "inline_code": null,
+            "link": null,
+            "comment_ids": []
+          }
+        }
+      ],
+      "objects": [
+        {
+          "id": 1,
+          "byte_offset": 29,
+          "object": {
+            "Custom": {
+              "kind": "reference",
+              "data": {
+                "target": "Q00000000001"
+              }
+            }
+          }
+        }
+      ],
+      "utf16_len": 20,
+      "is_ascii": false,
+      "next_object_id": 2
+    }
+  ],
+  "afterCommit": "记录 0001 • 摘要你好"
+}

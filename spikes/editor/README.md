@@ -24,3 +24,7 @@ macOS arm64，rustc 和 cargo 1.101.0。独立 Cargo.lock 固定 [gpui-rich 0.1.
 - `byte_range_preserves_markdown_and_rejects_stale_source` 在独立源缓冲区把“草稿”替换为“已确认”，对全部字节比对，旧版本写入不改变内容及修订。该结果仅覆盖直接局部编辑。
 
 四项通过才进入 LL-03。若 Work Note 必测项失败，保留首个不符步骤，按计划 ADR-01 重新评估。若仅源文件字节检查失败，关闭普通 Markdown 编辑路径。回滚时移除实验目录，不改样本、根工作区或用户数据。
+
+## LL-03 · 实机验证
+
+[构建、验证步骤和结果](MAC.md)另列。LL-03 扩展了同一份锁文件。默认仍然关闭窗口依赖，增加一项 HTML 解析测试。原 LL-02 四项测试和历史结果适用于 64dee8a。

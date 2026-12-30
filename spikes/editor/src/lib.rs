@@ -48,6 +48,14 @@ pub enum Reject {
     NoChange,
 }
 
+pub fn check_revision(current: u64, expected: u64) -> Result<(), Reject> {
+    if current == expected {
+        Ok(())
+    } else {
+        Err(Reject::Stale)
+    }
+}
+
 impl Editor {
     pub fn new(document: Document, revision: u64, selection: Option<DocumentSelection>) -> Self {
         Self {
@@ -63,9 +71,7 @@ impl Editor {
         expected: u64,
         build: impl FnOnce(&Document) -> Transaction,
     ) -> Result<(), Reject> {
-        if self.revision != expected {
-            return Err(Reject::Stale);
-        }
+        check_revision(self.revision, expected)?;
         let tx = build(&self.document);
         let after = tx.selection_after.clone();
         let applied = self.document.apply(tx);
