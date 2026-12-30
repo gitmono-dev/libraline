@@ -57,6 +57,7 @@ enum Op {
     Export,
     Backup,
     Restore,
+    Upgrade,
     OpenWorkspace,
     CreateWorkspace,
     SaveDirty,
@@ -669,7 +670,7 @@ impl Desktop {
                     self.status = format!("未保存 · {e:#}")
                 }
             }
-            Export | Backup | Restore => self.exchange(op, w, cx),
+            Export | Backup | Restore | Upgrade => self.exchange(op, w, cx),
             OpenWorkspace => self.intent(Intent::Open, false, w, cx),
             CreateWorkspace => self.intent(Intent::Create, false, w, cx),
             CancelExit => self.disk.confirm = None,

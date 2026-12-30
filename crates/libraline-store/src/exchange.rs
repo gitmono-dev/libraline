@@ -56,26 +56,124 @@ fn empty(p: &Path) -> Result<()> {
     ensure!(fs::read_dir(p)?.next().is_none(), "恢复目录必须为空");
     Ok(())
 }
+const MAX_JSON: u64 = 512 * 1024 * 1024;
+
+fn publish(dir: &Path, build: impl FnOnce(&Database) -> Result<Identity>) -> Result<PathBuf> {
+    empty(dir)?;
+    let stage = tempfile::tempdir_in(dir.parent().context("需要上级目录")?)?;
+    let source = stage.path().join(FILE);
+    let id = build(&Database::create(&source)?)?;
+    {
+        let check = Store::open_v2(stage.path())?;
+        ensure!(
+            check.identity() == id && check.history(None)?.snapshot == check.snapshot()?,
+            "恢复验证失败"
+        );
+    }
+    File::open(&source)?.sync_all()?;
+    empty(dir)?;
+    let path = dir.join(FILE);
+    renameat_with(CWD, source, CWD, &path, RenameFlags::NOREPLACE)?;
+    Ok(path)
+}
+fn baseline(db: &Database, workspace: Id, snap: Snapshot) -> Result<Identity> {
+    let identity = Identity {
+        workspace,
+        generation: fresh()?,
+    };
+    init(
+        db,
+        &Meta {
+            schema: 2,
+            rich: 1,
+            identity,
+        },
+        &snap,
+    )?;
+    journal::rebuild(db)?;
+    ensure!(read(db)? == (identity, snap), "升级内容不符");
+    Ok(identity)
+}
+
 impl Store {
+    pub fn upgrade_v1(source: &Path, dir: &Path) -> Result<PathBuf> {
+        directory(source)?;
+        empty(dir)?;
+        let path = source.join(FILE);
+        ensure!(fs::symlink_metadata(&path)?.is_file(), "工作区文件无效");
+        ensure!(
+            !dir.canonicalize()?.starts_with(source.canonicalize()?),
+            "请选择原工作区外的空目录"
+        );
+        let _lock = exclusive(source)?;
+        let tmp = tempfile::NamedTempFile::new_in(dir.parent().context("需要上级目录")?)?;
+        fs::copy(path, tmp.path())?;
+        let copy = Database::builder()
+            .set_check_integrity_on_open(true)
+            .open(tmp.path())
+            .context("一期工作区损坏")?;
+        ensure!(
+            journal::metadata(&copy)?.schema == 1,
+            "只支持升级一期工作区"
+        );
+        let (id, snap) = read(&copy)?;
+        publish(dir, |db| baseline(db, id.workspace, snap))
+    }
+    pub fn restore_v2(file: &Path, dir: &Path) -> Result<PathBuf> {
+        use std::io::Read;
+        empty(dir)?;
+        let info = fs::symlink_metadata(file)?;
+        ensure!(
+            info.is_file() && info.len() <= MAX_JSON,
+            "请选择不超过 512 MiB 的 JSON 备份文件"
+        );
+        let mut bytes = Vec::new();
+        File::open(file)?
+            .take(MAX_JSON + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 == info.len(), "备份长度变化");
+        #[derive(Deserialize)]
+        struct Version {
+            format: u32,
+        }
+        match decode::<Version>(&bytes)?.format {
+            1 => {
+                let a: Archive = decode(&bytes)?;
+                publish(dir, |db| baseline(db, a.workspace, a.unpack()?))
+            }
+            2 => {
+                let a: journal::archive::Backup = decode(&bytes)?;
+                publish(dir, |db| a.install(db))
+            }
+            _ => bail!("未知备份版本"),
+        }
+    }
     pub fn backup(&self, dir: &Path) -> Result<PathBuf> {
         directory(dir)?;
-        ensure!(self.schema == 1, "请使用 v2 完整备份");
-        let snap = self.snapshot()?;
-        let archive = Archive {
-            format: 1,
-            schema: 1,
-            rich: 1,
-            workspace: self.identity().workspace,
-            documents: snap.docs.into_values().collect(),
-            issued: snap.owners.into_iter().collect(),
-            images: snap
-                .images
-                .into_iter()
-                .map(|(k, v)| (k, STANDARD.encode(v)))
-                .collect(),
-        };
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut file, &archive)?;
+        if self.schema == 2 {
+            serde_json::to_writer(&mut file, &journal::archive::Backup::capture(self)?)?;
+        } else {
+            let snap = self.snapshot()?;
+            let archive = Archive {
+                format: 1,
+                schema: 1,
+                rich: 1,
+                workspace: self.identity().workspace,
+                documents: snap.docs.into_values().collect(),
+                issued: snap.owners.into_iter().collect(),
+                images: snap
+                    .images
+                    .into_iter()
+                    .map(|(k, v)| (k, STANDARD.encode(v)))
+                    .collect(),
+            };
+            serde_json::to_writer(&mut file, &archive)?;
+        }
+        ensure!(
+            file.as_file().metadata()?.len() <= MAX_JSON,
+            "备份超过 512 MiB"
+        );
         file.flush()?;
         file.as_file().sync_all()?;
         let dest = dir.join("workspace.json");
@@ -189,4 +287,19 @@ impl Store {
         renameat_with(CWD, stage.path(), CWD, &dest, RenameFlags::NOREPLACE)?;
         Ok(dest.join("note.md"))
     }
+}
+
+#[test]
+fn failed_stage_never_publishes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let result = publish(dir.path(), |_| {
+        Err(std::io::Error::from_raw_os_error(28).into())
+    });
+    assert!(result.is_err());
+    empty(dir.path())?;
+    let old = tempfile::tempdir()?;
+    fs::write(old.path().join(FILE), b"bad")?;
+    assert!(Store::upgrade_v1(old.path(), dir.path()).is_err());
+    assert_eq!(fs::read(old.path().join(FILE))?, b"bad");
+    empty(dir.path())
 }

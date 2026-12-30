@@ -41,6 +41,53 @@ impl NoteService {
     }
 }
 
+impl NoteService {
+    pub fn receipt(&self, id: libraline_core::Id) -> Result<Option<Receipt>> {
+        self.store.receipt(id)
+    }
+    pub fn snapshot(&self) -> Result<libraline_store::Snapshot> {
+        self.store.snapshot()
+    }
+    pub fn targets(&self) -> Result<std::collections::BTreeSet<libraline_core::graph::Target>> {
+        self.store.targets()
+    }
+    pub fn poll(&self, ticket: &Ticket) -> Option<Result<Receipt>> {
+        ticket.poll(&self.store)
+    }
+    pub fn stopped(&self) -> bool {
+        self.store.stopped()
+    }
+    pub fn backup(&self, dir: &Path) -> Result<std::path::PathBuf> {
+        self.store.backup(dir)
+    }
+    pub fn export_markdown(
+        &self,
+        id: libraline_core::Id,
+        dir: &Path,
+    ) -> Result<std::path::PathBuf> {
+        self.store.export_markdown(id, dir)
+    }
+    pub fn restore_backup(file: &Path, dir: &Path) -> Result<std::path::PathBuf> {
+        Store::restore_v2(file, dir)
+    }
+    pub fn upgrade(source: &Path, dir: &Path) -> Result<std::path::PathBuf> {
+        Store::upgrade_v1(source, dir)
+    }
+    #[cfg(feature = "test-support")]
+    pub fn pause(&self) -> impl Drop + use<> {
+        self.store.pause()
+    }
+    #[cfg(all(unix, feature = "test-support"))]
+    pub fn open_with_fault(
+        dir: &Path,
+        fault: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    ) -> Result<Self> {
+        Ok(Self {
+            store: Store::open_with_fault(dir, fault)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

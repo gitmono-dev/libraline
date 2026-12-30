@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-13 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 14:57:43 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-14 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:09:46 UTC |
 
 ## 目标与事实基线
 
@@ -155,13 +155,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-14 · 升级和恢复工作区副本
 
-- 类型与负责人　迁移 · Codex / pending
+- 类型与负责人　迁移 · Codex / done
 - 输入基线　真实格式的 v1 redb 与 JSON、未知版本及截断样本
 - 改动范围　store/src/exchange.rs、desktop/src/disk.rs、升级提示；不原地升级
 - 验收条件
-  - [ ] 迁移两种 v1 输入后逐项核对正文、修订、引用、图片、墓碑；v2 备份恢复后新世代且无活跃分享。
-  - [ ] 目标已存在、损坏、摘要错误、锁占用、空间不足均不覆盖，未知格式可识别。
-  - [ ] 以后每张新增权威类型的卡同步扩展 v2 编解码及往返样本，最终由 LL-22 重跑。
+  - [x] 迁移两种 v1 输入后逐项核对正文、修订、引用、图片、墓碑；v2 备份恢复后新世代且无活跃分享。
+  - [x] 目标已存在、损坏、摘要错误、锁占用、空间不足均不覆盖，未知格式可识别。
+  - [x] 以后每张新增权威类型的卡同步扩展 v2 编解码及往返样本，最终由 LL-22 重跑。
 - 验证方法　迁移前后计算原目录数据文件摘要；在空目录恢复、重放并用旧版检查拒开。
 - 回滚　隔离未完成副本，验证原库仍能用一期打开。
 
@@ -340,6 +340,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 14:42:45 UTC | LL-11 · 基线 b3aef4546baa129e96534f5b840828e1e6db8b3e6fe4c46828db2f36c8561ad1 | macOS arm64 · 同版清单 5fc7b37b1620b05c995a5099918a24daa9147d94b2c35d649de7fd4879cc469b | 两套 Codex 0.180.0 在隔离 HOME 的探针、S 与 A/K/B/PB 真值复核通过，见 [LL-11](ll-11-host.md)。真实模型留 LL-22。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 14:50:45 UTC | LL-12 · 基线 4e4fc742bde56d6520765a417e6c7693e97b04efac2c5bcd78caf0851ad2eb14 | macOS arm64 · 同版清单 24eb9127d2dd51f661686f2fc8b2f054395fc176aebd59c6c84039e1bb7b50d7 | R1 清单 52a84133… agy PASS、Codex FAIL，复现并修复移回原位记录缺失。R2 冻结副本 fmt、Clippy、Debug 134/134、Release 132/132，含 7 个版本模型测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 14:57:43 UTC | LL-13 · 基线 0a692f351a73c567f3fd81214bf0947dad6fbc3ed086702685789ca5f42ea006 | macOS arm64 · 同版清单 c20abaa527e96a61492dceb1b973998f5327e8420fcb930da419fe0b19a1ddbe | fmt、Clippy、Debug 141/141、Release 139/139。子进程提交边界、队列满、ENOSPC、删表重建与历史图片通过，额外在隔离副本验证恢复后两份文档并发重试、重开及回执。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 15:09:46 UTC | LL-14 · 基线 0ffa0463b96d8cde19296c2b37b85fa3218d11a745b57c8af8b651239dbd64d6 | macOS arm64 · 同版清单 732282bffc9c1095c9d7b968f9171a5d01e1aa809d7628c9762ca3c59406636d | fmt、Clippy、Debug 145/145、Release 143/143。R1 Codex PASS，agy FAIL，补空白重名标题校验与回归、更新模块说明。R2 两种一期输入、连续两次恢复、旧回执隔离、失败不覆盖与桌面取消通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

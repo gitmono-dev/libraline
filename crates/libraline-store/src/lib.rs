@@ -133,7 +133,12 @@ impl Snapshot {
                 "ID 归属错误"
             )
         }
+        let mut titles = Set::new();
         for (id, d) in &self.docs {
+            ensure!(
+                !d.title.trim().is_empty() && titles.insert(d.title.trim()),
+                "标题为空或重复"
+            );
             validate_body(d)?;
             ensure!(
                 *id == d.id && self.owners.get(id) == Some(id),
@@ -697,6 +702,9 @@ impl Store {
             .open(tmp.path())
             .context("redb 文件版本不兼容或损坏")?;
         let meta = journal::metadata(&check)?;
+        if meta.schema == 1 && schema == 2 {
+            bail!("一期工作区，请用 /升级工作区 将副本写入空目录");
+        }
         ensure!(meta.schema == schema, "工作区版本不符");
         if schema == 2 {
             journal::rebuild(&check)?;

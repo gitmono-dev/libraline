@@ -810,7 +810,7 @@ fn book_import(cx: &mut TestAppContext) {
     let md = std::fs::read_to_string(file).unwrap();
     assert_eq!(md.lines().filter(|l| l.starts_with("- ")).count(), count);
     let archive = store.backup(export.path()).unwrap();
-    libraline_store::Store::restore_backup(&archive, copy.path()).unwrap();
+    libraline_service::NoteService::restore_backup(&archive, copy.path()).unwrap();
     f.attach(cx, &copy, false);
     assert!(f.doc(cx) == expected);
     let term = if count > 100 { "开源" } else { "中文" };
@@ -1487,9 +1487,9 @@ fn link_keeps_styled_space(cx: &mut TestAppContext) {
 impl Fixture {
     fn attach(&self, cx: &mut TestAppContext, dir: &tempfile::TempDir, create: bool) {
         let store = if create {
-            libraline_store::Store::create(dir.path())
+            libraline_service::NoteService::create(dir.path())
         } else {
-            libraline_store::Store::open(dir.path())
+            libraline_service::NoteService::open(dir.path())
         }
         .unwrap();
         self.update(cx, |h, w, cx| {
@@ -2641,7 +2641,7 @@ fn exchange_pickers_and_dirty_guards(cx: &mut TestAppContext) {
             !cancel
         );
     }
-    let copy = libraline_store::Store::open(restored.path()).unwrap();
+    let copy = libraline_service::NoteService::open(restored.path()).unwrap();
     assert_eq!(copy.snapshot().unwrap().docs[&saved.id], saved);
 }
 
@@ -2785,7 +2785,7 @@ fn acceptance_story_offline(cx: &mut TestAppContext) {
         assert!(source.contains(marker), "{source}");
     }
     let archive = s.backup(out.path()).unwrap();
-    libraline_store::Store::restore_backup(&archive, restored.path()).unwrap();
+    libraline_service::NoteService::restore_backup(&archive, restored.path()).unwrap();
     let snapshot = s.snapshot().unwrap();
     f.attach(cx, &restored, false);
     assert_eq!(
@@ -3037,7 +3037,7 @@ fn pasting_slash_into_palette_never_overwrites_text(cx: &mut TestAppContext) {
 #[cfg(unix)]
 #[gpui::test]
 fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
-    use libraline_store::Store;
+    use libraline_service::NoteService as Store;
     use std::sync::{
         Arc,
         atomic::{AtomicI32, Ordering},
@@ -3105,5 +3105,28 @@ fn export_hidden_links_e2e(cx: &mut TestAppContext) {
         } else {
             assert!(md.contains("https://example.invalid/hidden"));
         }
+    }
+}
+
+#[gpui::test]
+fn upgrade_keeps_the_open_draft(cx: &mut TestAppContext) {
+    let source = tempfile::tempdir().unwrap();
+    drop(libraline_store::Store::create(source.path()).unwrap());
+    let target = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.input(cx, "未保存");
+    let draft = f.doc(cx);
+    for cancel in [true, false] {
+        f.op(cx, Op::Upgrade);
+        cx.simulate_path_prompt_response(|opt| {
+            assert!(opt.directories && !opt.files);
+            Some(vec![source.path().to_owned()])
+        });
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| (!cancel).then(|| vec![target.path().to_owned()]));
+        cx.run_until_parked();
+        assert_eq!(f.doc(cx), draft);
+        assert!(f.dirty(cx));
+        assert_eq!(target.path().join(libraline_store::FILE).exists(), !cancel);
     }
 }

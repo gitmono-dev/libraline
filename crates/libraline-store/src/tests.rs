@@ -834,3 +834,90 @@ fn recover_checks_generation_and_late_commit_before_restart() -> Result<()> {
     assert_eq!(count(&s)?, 1);
     Ok(())
 }
+
+#[test]
+fn upgrade_copies_and_restore_generations() -> Result<()> {
+    let source = tempdir()?;
+    let legacy = Store::create(source.path())?;
+    let mut a = doc(1);
+    let dead = a.blocks.pop().unwrap().id;
+    a.revision = 45;
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(3, 3).write_to(&mut bytes, image::ImageFormat::Png)?;
+    let bytes = bytes.into_inner();
+    let key = digest(&bytes);
+    Arc::make_mut(&mut a.blocks[1])
+        .content
+        .body
+        .0
+        .push(Span::Image {
+            asset: key.clone(),
+            alt: "图".into(),
+        });
+    let mut q = Request::new(legacy.identity(), None, a.clone())?;
+    q.images.insert(key, bytes);
+    q.issued.insert(dead);
+    let old = legacy.submit(q)?.recv_blocking()??;
+    let expected = legacy.snapshot()?;
+    let out = tempdir()?;
+    let json = legacy.backup(out.path())?;
+    let target = tempdir()?;
+    assert!(Store::upgrade_v1(source.path(), target.path()).is_err());
+    drop(legacy);
+    let hash = || fs::read(source.path().join(FILE)).map(|b| digest(&b));
+    let before = hash()?;
+    assert!(Store::open_v2(source.path()).is_err());
+    Store::upgrade_v1(source.path(), target.path())?;
+    assert_eq!(before, hash()?);
+    assert_eq!(Store::open(source.path())?.snapshot()?, expected);
+    let from_file = tempdir()?;
+    Store::restore_v2(&json, from_file.path())?;
+    for dir in [target.path(), from_file.path()] {
+        let path = dir.join(FILE);
+        let bytes = fs::read(&path)?;
+        assert!(Store::open(dir).is_err());
+        assert!(Store::upgrade_v1(source.path(), dir).is_err());
+        assert_eq!(bytes, fs::read(&path)?);
+        let s = Store::open_v2(dir)?;
+        assert_eq!(s.identity().workspace, old.identity.workspace);
+        assert_ne!(s.identity(), old.identity);
+        assert_eq!(s.receipt(old.id)?, None);
+        assert_eq!(s.history(Some(0))?.snapshot, expected);
+        let mut w = s.snapshot()?.hydrate()?;
+        let v = w.open(a.id)?;
+        w.edit(v, 45, vec![libraline_core::Edit::Delete(a.blocks[1].id)])?;
+        let r = s
+            .submit(Request::from_session(s.identity(), w.session(v)?)?)?
+            .recv_blocking()??;
+        let output = tempdir()?;
+        let file = s.backup(output.path())?;
+        let d = tempdir()?;
+        Store::restore_v2(&file, d.path())?;
+        let restored = Store::open_v2(d.path())?;
+        assert_ne!(restored.identity(), s.identity());
+        assert_eq!(restored.receipt(r.id)?, None);
+        assert_eq!(restored.history(Some(0))?.snapshot, expected);
+        assert_eq!(restored.snapshot()?, s.snapshot()?);
+        assert_eq!(restored.history(None)?.versions, s.history(None)?.versions);
+        w.acknowledge(a.id, Some(45), 46)?;
+        w.edit(v, 46, vec![libraline_core::Edit::Rename("新世代".into())])?;
+        restored
+            .submit(Request::from_session(restored.identity(), w.session(v)?)?)?
+            .recv_blocking()??;
+        let twice = tempdir()?;
+        Store::restore_v2(&restored.backup(d.path())?, twice.path())?;
+        let twice = Store::open_v2(twice.path())?;
+        assert_eq!(twice.history(Some(1))?.snapshot, s.snapshot()?);
+        assert_eq!(twice.history(None)?.snapshot, restored.snapshot()?);
+        let mut bad: serde_json::Value = decode(&fs::read(&file)?)?;
+        bad["sha256"] = "bad".into();
+        let empty = tempdir()?;
+        for data in [encode(&bad)?, br#"{"format":7}"#.to_vec(), vec![123]] {
+            fs::write(&file, &data)?;
+            assert!(Store::restore_v2(&file, empty.path()).is_err());
+            assert_eq!(fs::read(&file)?, data);
+            assert!(fs::read_dir(empty.path())?.next().is_none());
+        }
+    }
+    Ok(())
+}

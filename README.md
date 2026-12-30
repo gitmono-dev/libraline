@@ -26,6 +26,8 @@ The ad hoc signed test app lives in a temporary directory. To keep it, copy it t
 3. **Export a readable copy.** Save the current document and press ⌘⇧M. Choose a destination for `LibraLine-<document ID>/note.md` and its relative images. References show a label or ID and omit the target content.
 4. **Back up and restore.** After saving all documents, press ⌘⇧S and choose a directory for the unencrypted `workspace.json`. Press ⌘⇧O, select the backup and choose an empty directory. Press ⌘O to open the restored workspace. IDs and revisions are preserved. The copies evolve independently. Exports refuse to overwrite existing files.
 
+**Phase two uses workspace format 2.** Close the phase-one app, choose 升级工作区 from ⌘/, then select the original directory and a separate empty destination. Open the copy with ⌘O. JSON restore accepts both versions up to 512 MiB. Keep backups private. They include saved history and deleted content.
+
 The following sections describe the longer-term product direction. See the [phase one plan](docs/plan-20261230-work-note.md) for current scope and acceptance status.
 
 ## A handoff across two repositories

@@ -4,6 +4,7 @@ use super::*;
 use libraline_core::revision::Versions;
 use redb::ReadTransaction;
 
+pub(crate) mod archive;
 const LOG: Table = TableDefinition::new("ll_journal");
 const HEADS: Table = TableDefinition::new("ll_heads");
 const TAIL: &str = "journal_tail";
@@ -62,10 +63,32 @@ pub(super) fn metadata(db: &Database) -> Result<Meta> {
 }
 
 pub(super) fn init(tx: &redb::WriteTransaction, snap: &Snapshot) -> Result<()> {
-    ensure!(snap == &Snapshot::default(), "v2 需从空工作区初始化");
+    let origin = archive::Origin::new(snap);
+    put(tx, META, "origin", &origin)?;
+    put(tx, META, "inherited", &Vec::<(u64, Id)>::new())?;
+    for doc in snap.docs.values() {
+        put(
+            tx,
+            HEADS,
+            doc.id.as_str(),
+            &Head {
+                doc: doc.clone(),
+                versions: Versions::baseline(doc)?,
+                seq: 0,
+            },
+        )?;
+    }
     tx.open_table(LOG)?;
     tx.open_table(HEADS)?;
-    put(tx, META, TAIL, &Tail::default())
+    put(
+        tx,
+        META,
+        TAIL,
+        &Tail {
+            seq: 0,
+            hash: digest(&encode(&origin)?),
+        },
+    )
 }
 
 pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) -> Result<()> {
@@ -173,6 +196,15 @@ impl History {
                 ensure!(owner == id, "ID 归属冲突");
             }
         }
+        for (_, target, block) in edges(&doc) {
+            ensure!(
+                (target == id || self.snapshot.docs.contains_key(&target))
+                    && block.is_none_or(
+                        |b| b != target && self.snapshot.owners.get(&b) == Some(&target)
+                    ),
+                "历史引用缺少目标或墓碑"
+            );
+        }
         let mut q = Request {
             identity,
             base: old.map(|v| v.revision),
@@ -222,8 +254,20 @@ impl History {
         let tail: Tail = decode(meta.get(TAIL)?.context("缺日志尾")?.value())?;
         let limit = at.unwrap_or(tail.seq);
         ensure!(limit <= tail.seq, "尚无此事务");
-        let mut state = Self::default();
-        let mut hash = String::new();
+        let origin = meta.get("origin")?.context("缺基线")?;
+        let mut hash = digest(origin.value());
+        let mut state = decode::<archive::Origin>(origin.value())?.load(tx)?;
+        let inherited: Vec<(u64, Id)> = decode(meta.get("inherited")?.context("缺世代")?.value())?;
+        let mut seen = Set::from([m.identity.generation]);
+        let mut end = 0;
+        for &(last, generation) in &inherited {
+            ensure!(
+                last > end && last <= tail.seq && seen.insert(generation),
+                "世代顺序错误"
+            );
+            end = last;
+        }
+        let mut ranges = inherited.into_iter().peekable();
         let log = tx.open_table(LOG)?;
         ensure!(
             redb::ReadableTableMetadata::len(&log)? == tail.seq,
@@ -242,7 +286,14 @@ impl History {
                 "日志顺序不符"
             );
             hash = digest(bytes.value());
-            state.apply(entry.save, m.identity, tx)?;
+            let mut identity = m.identity;
+            if let Some(&(_, generation)) = ranges.peek() {
+                identity.generation = generation;
+            }
+            state.apply(entry.save, identity, tx)?;
+            if ranges.next_if(|(last, _)| *last == seq).is_some() {
+                state.receipts.clear();
+            }
         }
         if limit == tail.seq {
             ensure!(hash == tail.hash, "日志尾不符");

@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Context as _, Result as Fallible, ensure};
-use libraline_store::{Receipt, Request, Store};
+use libraline_service::NoteService as Store;
+use libraline_store::Receipt;
 use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,7 +282,7 @@ impl Desktop {
             return Ok(());
         }
         let base = session.saved_revision();
-        let mut q = Request::from_session(store.identity(), session)?;
+        let mut q = store.prepare(session, Default::default())?;
         let images = self.assets.borrow();
         for span in d.blocks.iter().flat_map(|b| &b.content.body.0) {
             if let libraline_core::Span::Image { asset, .. } = span
@@ -308,7 +309,7 @@ impl Desktop {
                 let (returned, outcome) = cx
                     .background_executor()
                     .spawn(async move {
-                        let outcome = ticket.poll(&reader);
+                        let outcome = reader.poll(&ticket);
                         (ticket, outcome)
                     })
                     .await;
@@ -392,6 +393,7 @@ impl Desktop {
         let session = self.workspace.session(self.active().id).unwrap();
         let id = session.doc().id;
         let prompt = match op {
+            Op::Upgrade => "选择一期工作区目录，保留原件",
             Op::Restore => "选择工作区 JSON 备份",
             Op::Export if store.is_some() && !session.dirty() => "导出当前已保存文档到此目录",
             Op::Backup if store.is_some() && self.dirty_tab().is_none() => {
@@ -415,7 +417,7 @@ impl Desktop {
                 let Some(path) = choice.await??.and_then(|v| v.into_iter().next()) else {
                     return Ok(None);
                 };
-                let dest = if matches!(op, Op::Restore) {
+                let dest = if matches!(op, Op::Restore | Op::Upgrade) {
                     let next = weak.update(cx, |_, cx| {
                         cx.prompt_for_paths(picker(false, "恢复到空目录"))
                     })?;
@@ -429,6 +431,9 @@ impl Desktop {
                 cx.background_executor()
                     .spawn(async move {
                         if let Some(dir) = dest {
+                            if matches!(op, Op::Upgrade) {
+                                return Store::upgrade(&path, &dir).map(Some);
+                            }
                             return Store::restore_backup(&path, &dir).map(Some);
                         }
                         let store = store.context("未打开工作区")?;
@@ -446,7 +451,7 @@ impl Desktop {
                 h.disk.choosing = false;
                 h.status = match result {
                     Ok(None) => "已取消".into(),
-                    Ok(Some(p)) if matches!(op, Op::Restore) => {
+                    Ok(Some(p)) if matches!(op, Op::Restore | Op::Upgrade) => {
                         format!("恢复成功，⌘O 打开其所在目录 · {}", p.display())
                     }
                     Ok(Some(p)) => format!("已导出操作开始时的保存版本 · {}", p.display()),
