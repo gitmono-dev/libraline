@@ -4,7 +4,7 @@
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
 
-**Status** · Planning only. This repository contains documentation and license texts. There is no runnable client yet.
+**Status** · Phase one is in development for macOS. Run the [document core](crates/libraline-core/README.md) tests with `cargo test --locked`. The [desktop probe](spikes/editor/MAC.md) uses disposable sample data.
 
 ## A handoff across two repositories
 
@@ -20,7 +20,7 @@ The first experiment would compare this workflow with an issue, Markdown or `AGE
 
 - **Local by default.** Start with two related repositories and a manually selected Markdown file or architecture decision record (ADR). Links grant no access. An unrelated repository should see neither private titles nor backlink counts. Revocation stops future access but cannot recall exported copies.
 - **Libra owns repository history and agent capture.** Read documented, machine-readable CLI output when available. Keep manual entry available if a capability is missing. Opening a repository must leave configuration, hooks and private databases untouched.
-- **LibraLine owns the work document.** Keep stable block IDs, revisions and permissions independent of the editor. Evaluate GPUI, GPUI Kit and gpui-rich first, with Tauri and BlockNote or ProseMirror as a fallback. The editor choice is open.
+- **LibraLine owns the work document.** Keep stable block IDs, revisions and permissions independent of the editor. The macOS prototype uses GPUI Kit and gpui-rich. Both panes share a single in-memory document session in the core.
 
 The initial experiment uses Markdown handoff. Automated agent execution, cloud sync, migration of the old UI and changes to `libra agent mcp` are outside its scope.
 
