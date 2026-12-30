@@ -8,7 +8,8 @@ use gpui_kit::{
 };
 use gpui_rich::prelude::*;
 use libraline_core::{
-    Body, Content, Edit, Error, Id, Kind, Point, Result, Selection, Slot, ViewId, Workspace,
+    Body, Content, Edit, Error, Format, Id, Kind, Marks, Point, Result, Selection, Slot, ViewId,
+    Workspace,
 };
 use libraline_editor::{Forest, move_by, ordered};
 use projection::{Projection, project, text};
@@ -22,10 +23,12 @@ struct Pane {
     saved_y: f32,
     saved_anchor: Option<(Id, f32)>,
     restore_y: Option<f32>,
+    typing: Option<Marks>,
     marked: bool,
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Style(Format),
     New,
     Show(usize),
     Split,
@@ -201,6 +204,7 @@ impl Desktop {
             saved_y: 0.,
             saved_anchor: None,
             restore_y: None,
+            typing: None,
             marked: false,
         })
     }
@@ -229,6 +233,22 @@ impl Desktop {
         let changes = p.map.changes(native, d, state.selection);
         let selection = p.map.selection(native);
         let empty = d.blocks.is_empty();
+        let mut changes = changes;
+        for op in changes.iter_mut().flatten() {
+            match op {
+                Edit::Replace(block, range, body) if !body.is_empty() => {
+                    let original = &d.block(*block)?.content.body;
+                    let inherited = original.marks_at(range.start);
+                    body.apply_marks(p.typing.as_ref().unwrap_or(&inherited));
+                }
+                Edit::Insert(_, c) if empty => {
+                    if let Some(m) = &p.typing {
+                        c.body.apply_marks(m)
+                    }
+                }
+                _ => {}
+            }
+        }
         if p.marked {
             p.marked = false;
             self.workspace.cancel_ime(id)?;
@@ -251,6 +271,7 @@ impl Desktop {
             return Ok(true);
         }
         if !empty && selection.is_some() && selection != state.selection {
+            p.typing = None;
             self.workspace
                 .update_view(id, rev, selection, state.scroll, state.folded)?;
             cx.notify()
@@ -262,6 +283,13 @@ impl Desktop {
             let session = self.workspace.session(p.id).unwrap();
             let d = session.doc();
             let state = session.view(p.id).unwrap();
+            if p.typing.is_some()
+                && side != self.side
+                && p.map.selection(p.view.read(cx)).map(|s| s.focus.block)
+                    != state.selection.map(|s| s.focus.block)
+            {
+                p.typing = None;
+            }
             if let Some(root) = p.root
                 && d.subtree(root).is_err()
             {
@@ -385,7 +413,7 @@ impl Desktop {
         }
         // Text selections span visible rows only. Hidden descendants are
         // included solely by an explicit whole-subtree copy.
-        if s.anchor.block != s.focus.block && matches!(op, Copy | Paste | Plain) {
+        if s.anchor.block != s.focus.block && matches!(op, Copy | Paste | Plain | Style(_)) {
             let (a, b) = ordered(d, s)?;
             let range = d.index(a.block)?..=d.index(b.block)?;
             let start = p
@@ -416,6 +444,31 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            Style(f) if s.anchor == s.focus && f.heading().is_none() => {
+                let mut marks = p.typing.clone().unwrap_or_else(|| {
+                    d.block(at)
+                        .map(|b| b.content.body.marks_at(s.focus.gap))
+                        .unwrap_or_default()
+                });
+                let enable = !f.active(&marks);
+                f.set(&mut marks, enable);
+                self.tabs[self.tab][self.side].typing = Some(marks);
+                return Ok(());
+            }
+            Style(f) if d.blocks.is_empty() => {
+                let style = f.heading().ok_or(Error::Range)?;
+                if style == libraline_core::Style::Body {
+                    return Ok(());
+                }
+                ops.push(Edit::Insert(
+                    Slot::default(),
+                    Content {
+                        style,
+                        ..Default::default()
+                    },
+                ))
+            }
+            Style(f) => ops.push(Edit::Format(s, f)),
             Show(i) => {
                 self.tab = i;
                 self.side = 0
@@ -473,6 +526,7 @@ impl Desktop {
             Apply | Cancel => {}
             Undo | Redo => {
                 self.workspace.history_step(id, rev, matches!(op, Undo))?;
+                self.tabs[self.tab][self.side].typing = None;
             }
             Zoom => {
                 d.block(at)?;
@@ -555,7 +609,10 @@ impl Desktop {
                     if a.block != b.block {
                         return Err(Error::Range);
                     }
-                    ops.push(Edit::Replace(at, a.gap..b.gap, Body::from(value.as_str())));
+                    let mut body = Body::from(value.as_str());
+                    let inherited = d.block(at)?.content.body.marks_at(a.gap);
+                    body.apply_marks(p.typing.as_ref().unwrap_or(&inherited));
+                    ops.push(Edit::Replace(at, a.gap..b.gap, body));
                 } else {
                     let f = local.map_or_else(|| Forest::plain(&value), |(_, f)| f.clone());
                     if d.blocks.is_empty() {
@@ -608,6 +665,9 @@ impl Desktop {
         }
         if !ops.is_empty() {
             self.workspace.edit(id, rev, ops)?;
+            if !matches!(op, Style(_)) {
+                self.tabs[self.tab][self.side].typing = None;
+            }
         }
         Ok(())
     }

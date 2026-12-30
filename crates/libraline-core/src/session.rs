@@ -152,6 +152,8 @@ struct Change {
 }
 struct Record {
     author: ViewId,
+    // Keep the original direction even after another pane traverses history.
+    author_range: Option<(Selection, Selection)>,
     changes: Vec<Change>,
     positions: BTreeMap<ViewId, (View, View)>,
 }
@@ -205,6 +207,9 @@ impl Session {
         let mut views = self.views.clone();
 
         let mut changes = vec![];
+        let restore_range = ops
+            .iter()
+            .any(|op| matches!(op, Edit::Format(..) | Edit::Split(_) | Edit::Merge(_)));
         for op in ops {
             if let Edit::Move(target, _) = &op {
                 let subtree = doc.subtree(*target)?;
@@ -244,6 +249,11 @@ impl Session {
         doc.revision = self.doc.revision.checked_add(1).ok_or(Error::Overflow)?;
         let rec = Record {
             author: view,
+            author_range: if restore_range {
+                self.views[&view].selection.zip(views[&view].selection)
+            } else {
+                None
+            },
             changes,
             positions: self
                 .views
@@ -257,7 +267,7 @@ impl Session {
         self.redo.clear();
         Ok(())
     }
-    fn step(&mut self, undo: bool) -> Result<()> {
+    fn step(&mut self, caller: ViewId, undo: bool) -> Result<()> {
         let from = if undo { &self.undo } else { &self.redo };
         let rec = from.last().ok_or(Error::EmptyHistory)?;
         for change in &rec.changes {
@@ -343,6 +353,15 @@ impl Session {
                         .is_none_or(|s| visible(s.anchor.block) && visible(s.focus.block))
                 {
                     state.selection = to.selection;
+                }
+                if *v == caller
+                    && *v == rec.author
+                    && let Some((before, after)) = rec.author_range
+                {
+                    let target = if undo { before } else { after };
+                    if visible(target.anchor.block) && visible(target.focus.block) {
+                        state.selection = Some(target)
+                    }
                 }
                 if initial[v].scroll == from.scroll
                     && (!scroll_fallback.contains(v) || undo)
@@ -557,7 +576,7 @@ impl<R: Entropy> Workspace<R> {
         if s.view(v)?.composition.is_some() {
             return Err(Error::Composing);
         }
-        s.step(undo)?;
+        s.step(v, undo)?;
         Ok(s.doc.revision)
     }
     pub fn close(&mut self, v: ViewId, decision: Close) -> Result<bool> {

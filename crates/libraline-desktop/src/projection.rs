@@ -5,7 +5,7 @@ use gpui_rich::{
     model::{
         block::{BlockId, BlockKind, BlockNode, ListId, ListKind},
         query::SelectionState,
-        style::{BlockStyle, RgbaColor},
+        style::{BlockStyle, FontWeight, RgbaColor, StyleId},
         transaction::{Step, Transaction},
     },
     prelude::*,
@@ -24,23 +24,50 @@ pub struct Projection {
 pub fn text(node: &BlockNode) -> &str {
     node.kind().inline_content().map_or("", |c| c.text.as_ref())
 }
-fn inline(s: &str, kind: &core::Kind) -> InlineContent {
+fn inline(content: &core::Content) -> InlineContent {
     let mut out = InlineContent::empty();
-    let color = match kind {
+    let color = match content.kind {
         core::Kind::Proposal => RgbaColor::rgb(92, 73, 150),
         core::Kind::Decision => RgbaColor::rgb(16, 115, 93),
         core::Kind::Source { .. } => RgbaColor::rgb(28, 103, 160),
         core::Kind::Task { done: true } => RgbaColor::rgb(126, 142, 148),
         _ => RgbaColor::rgb(39, 54, 69),
     };
-    out.push_text(
-        s,
-        InlineStyle::default()
+    let size = match content.style {
+        core::Style::H1 => 22.,
+        core::Style::H2 => 18.,
+        core::Style::H3 => 15.,
+        _ => 11.5,
+    };
+    for span in &content.body.0 {
+        let default = core::Marks::default();
+        let m = if let core::Span::Text(_, m) = span {
+            m
+        } else {
+            &default
+        };
+        let mut style = InlineStyle::default()
             .with_color(color)
-            .with_font_family("PingFang SC")
-            .with_font_size(11.5)
-            .with_strikethrough(matches!(kind, core::Kind::Task { done: true })),
-    );
+            .with_font_family(if m.code { "Menlo" } else { "PingFang SC" })
+            .with_font_size(size)
+            .with_italic(m.italic)
+            .with_strikethrough(
+                m.strike || matches!(content.kind, core::Kind::Task { done: true }),
+            );
+        if m.bold {
+            style = style.with_weight(FontWeight::BOLD)
+        } else if size > 12. {
+            style = style.with_weight(FontWeight::SEMIBOLD)
+        }
+        if m.code {
+            style.inline_code = Some(true);
+            style = style.with_background(RgbaColor::rgb(234, 239, 243));
+        }
+        if m.highlight {
+            style = style.with_background(RgbaColor::rgb(255, 239, 144));
+        }
+        out.push_text(span.label(), style);
+    }
     out
 }
 impl Projection {
@@ -61,23 +88,34 @@ impl Projection {
         for id in &self.rows {
             let next = self.ids.len() as u64 + 1;
             let local = *self.ids.entry(*id).or_insert(BlockId(next));
-            let mut kind = &core::Kind::Paragraph;
+            let blank = core::Content::default();
+            let mut content = &blank;
             let mut depth = 0;
-            let mut body = String::new();
+
             if *id != d.id
                 && let Some(b) = blocks.find(|b| b.id == *id)
             {
-                kind = &b.content.kind;
-                body = b.content.body.plain();
+                content = &b.content;
                 depth = b.depth.saturating_sub(base);
             }
-            let (list, checked) = if let core::Kind::Task { done } = kind {
+            let (list, checked) = if let core::Kind::Task { done } = &content.kind {
                 (ListKind::Checklist, Some(*done))
             } else {
                 (ListKind::Bullet, None)
             };
             let mut style = BlockStyle::default().with_indent(20. * (depth.min(64) + 1) as f32, 0.);
             style.space_after_pt = Some(4.);
+            let level = match content.style {
+                core::Style::H1 => 1,
+                core::Style::H2 => 2,
+                core::Style::H3 => 3,
+                _ => 0,
+            };
+            if level > 0 {
+                style.named_style = Some(StyleId::heading(level));
+                style.space_before_pt = Some(10.);
+                style.space_after_pt = Some(6.)
+            }
             doc.push_block(BlockNode::new(
                 local,
                 BlockKind::list_item(
@@ -85,7 +123,7 @@ impl Projection {
                     list,
                     depth.min(255) as u8,
                     checked,
-                    inline(&body, kind),
+                    inline(content),
                 ),
                 style,
             ));

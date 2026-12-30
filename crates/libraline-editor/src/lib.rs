@@ -82,14 +82,19 @@ pub fn change(id: Id, before: &str, after: &str, sel: Option<Selection>) -> Edit
     {
         let left = p.gap.min(q.gap);
         let right = p.gap.max(q.gap);
-        if right <= a.len()
-            && left + a.len() - right <= b.len()
-            && a[..left] == b[..left]
-            && a[right..] == b[b.len() - (a.len() - right)..]
-        {
-            start = left;
-            tail = a.len() - right;
-        } else if left == right && right <= a.len() && a.len() > b.len() {
+        // A combining mark or joiner may change the grapheme count on
+        // either side. Preserve the original bytes in their existing runs.
+        if right <= a.len() {
+            let head = a[..left].iter().map(|s| s.len()).sum::<usize>();
+            let suffix = a[right..].iter().map(|s| s.len()).sum::<usize>();
+            if let Some(insert) = after
+                .strip_prefix(&before[..head])
+                .and_then(|s| s.strip_suffix(&before[before.len() - suffix..]))
+            {
+                return Edit::Replace(id, left..right, text_body(insert));
+            }
+        }
+        if left == right && right <= a.len() && a.len() > b.len() {
             let removed = a.len() - b.len();
             if right >= removed && right - removed <= start && a[right..] == b[right - removed..] {
                 start = right - removed;

@@ -1,5 +1,7 @@
 //! Work Note model. Only Document is content. Sessions, history and views are transient.
 mod edit;
+mod format;
+pub use format::Format;
 mod id;
 mod session;
 mod text;
@@ -170,5 +172,6 @@ pub enum Edit {
     Replace(Id, Range<usize>, Body),
     SetKind(Id, Kind),
     SetStyle(Id, Style),
+    Format(Selection, Format),
     Toggle(Id),
 }

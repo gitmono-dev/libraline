@@ -349,6 +349,7 @@ impl Document {
                 return Ok(Some(Point::new(id, gap)));
             }
             Edit::SetKind(id, k) => self.row(id)?.content.kind = k,
+            Edit::Format(selection, format) => self.format(selection, format)?,
             Edit::SetStyle(id, k) => self.row(id)?.content.style = k,
             Edit::Toggle(id) => {
                 if let Kind::Task { done } = &mut self.row(id)?.content.kind {

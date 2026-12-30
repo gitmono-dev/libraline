@@ -99,7 +99,7 @@ fn selection_on_repeating_and_combining_input() {
     for (before, after, gap, range, insert) in [
         ("人人人", "人人人人", 1, 1..1, "人"),
         ("人人人", "人人", 1, 0..1, ""),
-        ("👨‍👩‍👧‍👦e", "👨‍👩‍👧‍👦e\u{301}", 2, 1..2, "e\u{301}"),
+        ("👨‍👩‍👧‍👦e", "👨‍👩‍👧‍👦e\u{301}", 2, 2..2, "\u{301}"),
         ("左右", "左\n右", 1, 1..1, "\n"),
     ] {
         let Edit::Replace(_, r, body) = change(

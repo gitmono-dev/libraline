@@ -655,3 +655,418 @@ fn empty_preedit_blocks_native_peer_insert(cx: &mut TestAppContext) {
         }
     }
 }
+
+impl Fixture {
+    fn select(&self, cx: &mut TestAppContext, s: Selection) {
+        self.update(cx, |h, _, cx| {
+            let p = h.active();
+            let session = h.workspace.session(p.id).unwrap();
+            let state = session.view(p.id).unwrap();
+            h.workspace
+                .update_view(
+                    p.id,
+                    p.map.revision,
+                    Some(s),
+                    state.scroll,
+                    state.folded.clone(),
+                )
+                .unwrap();
+            h.sync(cx);
+        })
+    }
+    fn compare_styles(&self, cx: &mut TestAppContext) {
+        self.update(cx, |h, _, cx| {
+            let s = h.workspace.session(h.active().id).unwrap();
+            for p in &h.tabs[h.tab] {
+                let expected = Projection::default().build(s.doc(), s.view(p.id).unwrap(), p.root);
+                let actual = p.view.read(cx).document();
+                assert_eq!(expected.blocks().len(), actual.blocks().len());
+                for (a, b) in actual.blocks().iter().zip(expected.blocks()) {
+                    assert!(
+                        a.kind() == b.kind() && a.style() == b.style(),
+                        "native style mismatch"
+                    );
+                }
+                assert_eq!(
+                    p.map.selection(p.view.read(cx)),
+                    s.view(p.id).unwrap().selection
+                );
+            }
+        })
+    }
+}
+/// Optional local corpus. No network access or book data in the repository.
+#[gpui::test]
+fn book_import(cx: &mut TestAppContext) {
+    let fallback = "h1\t卷一\nh2\t节一\np\t遇见中文与简单的例子\np\t组合字符 e\u{301} 与家庭 👨‍👩‍👧‍👦\nh2\t节二\np\t末段";
+    let input = std::env::var_os("LIBRALINE_BOOK_TSV")
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_else(|| fallback.to_string());
+    let rows = input
+        .lines()
+        .map(|l| {
+            let (tag, t) = l.split_once('\t').unwrap();
+            let mut c = Content::from(t);
+            c.style = match tag {
+                "h1" => libraline_core::Style::H1,
+                "h2" => libraline_core::Style::H2,
+                "p" => libraline_core::Style::Body,
+                _ => panic!("unknown tag"),
+            };
+            (None, 0, c)
+        })
+        .collect::<Vec<_>>();
+    let f = Fixture::new(cx);
+    let count = rows.len();
+    let start = std::time::Instant::now();
+    f.update(cx, |h, _, cx| {
+        let p = h.active();
+        let d = h.workspace.session(p.id).unwrap().doc();
+        let ops = Forest { source: None, rows }
+            .paste(d, Selection::caret(Point::new(d.blocks[0].id, 0)))
+            .unwrap();
+        h.workspace.edit(p.id, d.revision, ops).unwrap();
+        h.sync(cx);
+    });
+    f.keys(cx, "cmd-d");
+    let original = f.doc(cx);
+    assert_eq!(original.blocks.len(), count);
+    let mut levels = [0; 3];
+    for (row, line) in original.blocks.iter().zip(input.lines()) {
+        let (tag, t) = line.split_once('\t').unwrap();
+        assert!(row.content.body.plain() == t);
+        let (level, name) = match row.content.style {
+            libraline_core::Style::H1 => (1, "h1"),
+            libraline_core::Style::H2 => (2, "h2"),
+            _ => (0, "p"),
+        };
+        levels[level] += 1;
+        assert_eq!(tag, name);
+    }
+    let opened = start.elapsed();
+    f.compare_styles(cx);
+    for i in [0, count / 2, count - 2] {
+        let a = &original.blocks[i];
+        let b = &original.blocks[i + 1];
+        let s = Selection {
+            anchor: Point::new(b.id, b.content.body.len()),
+            focus: Point::new(a.id, 0),
+        };
+        f.select(cx, s);
+        let rev = f.doc(cx).revision;
+        f.keys(cx, "cmd-b cmd-i cmd-shift-h");
+        f.compare_styles(cx);
+        let changed = f.doc(cx);
+        assert_eq!(changed.revision, rev + 3);
+        for row in &changed.blocks[i..=i + 1] {
+            assert!(
+                matches!(&row.content.body.0[0],libraline_core::Span::Text(_,m) if m.bold&&m.italic&&m.highlight)
+            )
+        }
+        f.keys(cx, "cmd-j cmd-z cmd-z cmd-z");
+        assert!(f.doc(cx).blocks == original.blocks);
+        f.compare_styles(cx);
+        f.keys(cx, "cmd-shift-z cmd-shift-z cmd-shift-z");
+        assert!(f.doc(cx).blocks == changed.blocks);
+        f.keys(cx, "cmd-z cmd-z cmd-z");
+        assert!(f.doc(cx).blocks == original.blocks);
+    }
+    eprintln!(
+        "book blocks={count} body/h1/h2={levels:?} chars={} open_split={opened:?} total={:?}",
+        original
+            .blocks
+            .iter()
+            .map(|b| b.content.body.plain().chars().count())
+            .sum::<usize>(),
+        start.elapsed()
+    );
+}
+
+#[gpui::test]
+fn style_shortcuts_and_projection(cx: &mut TestAppContext) {
+    use gpui_rich::model::style::{FontWeight, RgbaColor, StyleId};
+    use libraline_core::{Span, Style};
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d cmd-j cmd-b cmd-i cmd-shift-h cmd-shift-x cmd-e");
+    let before = f.doc(cx);
+    f.input(cx, "中");
+    f.compare_styles(cx);
+    let doc = f.doc(cx);
+    assert_eq!(doc.revision, before.revision + 1);
+    let full = Marks {
+        bold: true,
+        italic: true,
+        strike: true,
+        highlight: true,
+        code: true,
+        href: None,
+    };
+    assert_eq!(
+        doc.blocks[0].content.body.0,
+        [Span::Text("中".into(), full.clone())]
+    );
+    f.update(cx, |h, _, cx| {
+        for p in &h.tabs[0] {
+            let span = &p.view.read(cx).document().blocks()[0]
+                .kind()
+                .inline_content()
+                .unwrap()
+                .spans[0];
+            assert_eq!(span.range, 0..3);
+            assert_eq!(span.style.weight, Some(FontWeight::BOLD));
+            assert_eq!(span.style.italic, Some(true));
+            assert_eq!(span.style.strikethrough, Some(true));
+            assert_eq!(span.style.inline_code, Some(true));
+            assert_eq!(span.style.background, Some(RgbaColor::rgb(255, 239, 144)));
+        }
+    });
+    f.keys(cx, "cmd-shift-k");
+    f.input(cx, "文");
+    assert_eq!(
+        f.doc(cx).blocks[0].content.body.0,
+        [
+            Span::Text("中".into(), full),
+            Span::Text("文".into(), Marks::default())
+        ]
+    );
+    f.keys(cx, "cmd-enter cmd-a cmd-shift-k");
+    assert_eq!(f.doc(cx).blocks[0].content.body, Body::from("中文"));
+    for (key, style, n, pt) in [
+        ("cmd-alt-1", Style::H1, 1, 22.),
+        ("cmd-alt-2", Style::H2, 2, 18.),
+        ("cmd-alt-3", Style::H3, 3, 15.),
+    ] {
+        f.keys(cx, key);
+        let d = f.doc(cx);
+        assert_eq!(d.blocks[0].content.style, style);
+        assert_eq!(d.blocks[0].content.kind, Kind::Task { done: false });
+        f.update(cx, |h, _, cx| {
+            for p in &h.tabs[0] {
+                let b = &p.view.read(cx).document().blocks()[0];
+                assert_eq!(b.style().named_style, Some(StyleId::heading(n)));
+                assert_eq!(
+                    b.kind().inline_content().unwrap().spans[0]
+                        .style
+                        .font_size_pt,
+                    Some(pt)
+                );
+            }
+        });
+        f.keys(cx, key);
+        assert_eq!(f.doc(cx).blocks[0].content.style, Style::Body);
+    }
+}
+
+#[gpui::test]
+fn mixed_marks_reverse_range_split_and_merge(cx: &mut TestAppContext) {
+    use libraline_core::Span;
+    let f = Fixture::new(cx);
+    let source = "甲e\u{301}👨‍👩‍👧‍👦Y";
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("{source}\n末尾"))));
+    f.keys(cx, "cmd-v cmd-d");
+    let d = f.doc(cx);
+    let p = d.blocks[0].id;
+    let q = d.blocks[1].id;
+    let range = Selection {
+        anchor: Point::new(q, 1),
+        focus: Point::new(p, 1),
+    };
+    for (key, fmt) in [
+        ("cmd-b", Format::Bold),
+        ("cmd-i", Format::Italic),
+        ("cmd-shift-h", Format::Highlight),
+        ("cmd-shift-x", Format::Strike),
+        ("cmd-e", Format::Code),
+    ] {
+        f.select(
+            cx,
+            Selection {
+                anchor: Point::new(p, 3),
+                focus: Point::new(p, 1),
+            },
+        );
+        f.keys(cx, key);
+        let partial = f.doc(cx);
+        f.select(cx, range);
+        f.keys(cx, key);
+        let all = f.doc(cx);
+        assert!(fmt.active(&all.common_styles(range).unwrap().0));
+        assert!(!fmt.active(&partial.common_styles(range).unwrap().0));
+        assert_eq!(all.revision, partial.revision + 1);
+        assert_eq!(all.blocks[0].content.body.len(), 4);
+        let mut marks = Marks::default();
+        fmt.set(&mut marks, true);
+        assert_eq!(
+            all.blocks[0].content.body.0,
+            [
+                Span::Text("甲".into(), Marks::default()),
+                Span::Text(source[3..].into(), marks.clone())
+            ]
+        );
+        assert_eq!(
+            all.blocks[1].content.body.0,
+            [
+                Span::Text("末".into(), marks),
+                Span::Text("尾".into(), Marks::default())
+            ]
+        );
+        f.compare_styles(cx);
+        f.keys(cx, "cmd-j cmd-z");
+        assert_eq!(f.doc(cx).blocks, partial.blocks);
+        f.keys(cx, "cmd-shift-z cmd-j");
+        assert_eq!(f.doc(cx).blocks, all.blocks);
+        assert_eq!(
+            f.update(cx, |h, _, cx| h
+                .active()
+                .map
+                .selection(h.active().view.read(cx))),
+            Some(range)
+        );
+        f.keys(cx, key);
+        assert_eq!(f.doc(cx).blocks, d.blocks);
+    }
+    f.keys(cx, "cmd-b cmd-i");
+    let styled = f.doc(cx);
+    f.select(cx, Selection::caret(Point::new(p, 2)));
+    f.keys(cx, "enter");
+    let split = f.doc(cx);
+    assert_eq!(split.blocks[0].id, p);
+    assert_eq!(
+        split.blocks[0].content.body,
+        styled.blocks[0].content.body.slice(0..2).unwrap()
+    );
+    assert_eq!(
+        split.blocks[1].content.body,
+        styled.blocks[0].content.body.slice(2..4).unwrap()
+    );
+    f.compare_styles(cx);
+    f.keys(cx, "backspace");
+    assert_eq!(f.doc(cx).blocks, styled.blocks);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, split.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, styled.blocks);
+    f.compare_styles(cx);
+}
+#[gpui::test]
+fn formatting_local_input_ime_and_unicode(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d cmd-j cmd-b");
+    f.input(cx, "e");
+    f.keys(cx, "cmd-b");
+    f.input(cx, "\u{301}");
+    let d = f.doc(cx);
+    assert!(
+        d.blocks[0].content.body.marks_at(0).bold,
+        "first scalar owns cluster"
+    );
+    f.input(cx, "Y");
+    assert!(!f.doc(cx).blocks[0].content.body.marks_at(2).bold);
+    f.keys(cx, "cmd-j cmd-i");
+    let rev = f.doc(cx).revision;
+    f.update(cx, |h, w, cx| {
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        })
+    });
+    assert_eq!(f.doc(cx).revision, rev);
+    f.update(cx, |h, w, cx| {
+        h.active()
+            .view
+            .update(cx, |v, cx| v.replace_text_in_range(None, "你好", w, cx))
+    });
+    let d = f.doc(cx);
+    assert_eq!(d.revision, rev + 1);
+    assert!(d.blocks[0].content.body.marks_at(1).italic);
+    f.compare_styles(cx);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.state(cx).1, ["e\u{301}Y"]);
+}
+
+#[gpui::test]
+fn headings_on_empty_document(cx: &mut TestAppContext) {
+    use libraline_core::Style;
+    let f = Fixture::new(cx);
+    for (key, style) in [
+        ("cmd-alt-1", Style::H1),
+        ("cmd-alt-2", Style::H2),
+        ("cmd-alt-3", Style::H3),
+    ] {
+        f.keys(cx, "cmd-n cmd-d cmd-shift-backspace");
+        assert!(f.doc(cx).blocks.is_empty());
+        f.keys(cx, key);
+        let d = f.doc(cx);
+        assert_eq!(d.blocks[0].content.style, style);
+        f.compare_styles(cx);
+        f.keys(cx, "cmd-j cmd-z");
+        assert!(f.doc(cx).blocks.is_empty());
+        f.keys(cx, "cmd-j cmd-shift-z");
+        assert_eq!(f.doc(cx).blocks, d.blocks);
+        f.input(cx, "中文🧭");
+        let filled = f.doc(cx);
+        assert_eq!(filled.blocks[0].id, d.blocks[0].id);
+        assert_eq!(filled.blocks[0].content.style, style);
+        f.compare_styles(cx);
+        f.keys(cx, key);
+        assert_eq!(f.doc(cx).blocks[0].content.style, Style::Body);
+        f.keys(cx, key);
+        f.keys(cx, "cmd-alt-0");
+        assert_eq!(f.doc(cx).blocks[0].content.style, Style::Body);
+    }
+}
+
+#[gpui::test]
+fn original_selection_across_format_split_merge(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "甲e\u{301}👨‍👩‍👧‍👦Y");
+    f.keys(cx, "cmd-d cmd-j");
+    let original = f.doc(cx);
+    let p = original.blocks[0].id;
+    let reverse = Selection {
+        anchor: Point::new(p, 3),
+        focus: Point::new(p, 1),
+    };
+    f.select(cx, reverse);
+    f.keys(cx, "cmd-b");
+    let styled = f.doc(cx);
+    let middle = Selection::caret(Point::new(p, 2));
+    f.select(cx, middle);
+    f.keys(cx, "enter");
+    let split = f.doc(cx);
+    let right = Selection::caret(Point::new(split.blocks[1].id, 0));
+    f.keys(cx, "backspace");
+    for (keys, doc, selection) in [
+        ("cmd-z", &split, right),
+        ("cmd-z", &styled, middle),
+        ("cmd-z", &original, reverse),
+        ("cmd-shift-z", &styled, reverse),
+        ("cmd-shift-z", &split, right),
+        ("cmd-shift-z", &styled, middle),
+    ] {
+        f.keys(cx, keys);
+        assert_eq!(f.doc(cx).blocks, doc.blocks);
+        f.compare_styles(cx);
+        assert_eq!(
+            f.update(cx, |h, _, cx| h
+                .active()
+                .map
+                .selection(h.active().view.read(cx))),
+            Some(selection)
+        );
+    }
+    f.keys(cx, "cmd-z cmd-z cmd-j cmd-z");
+    assert_eq!(
+        f.update(cx, |h, _, cx| h.tabs[0][0]
+            .map
+            .selection(h.tabs[0][0].view.read(cx))),
+        Some(middle)
+    );
+    f.keys(cx, "cmd-j cmd-shift-z");
+    assert_eq!(
+        f.update(cx, |h, _, cx| h
+            .active()
+            .map
+            .selection(h.active().view.read(cx))),
+        Some(reverse)
+    );
+}

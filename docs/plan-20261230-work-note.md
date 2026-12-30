@@ -338,6 +338,10 @@ macOS Chrome，Roam 内置 Help 显示版本 `0.13.14-189ee8f2`。使用独立�
 
 基线 LL-04 提交 11ac89aa7442e7d7e53d7776dca187088946c059c04e57094e1f743180a31cea。第四轮冻结清单 d6d60cb3904f796ab09b03fc7d017db16e2ba17f6281b14064bae8b4f9721eb1，隔离 Codex 与本机 agy Gemini Neon High 同版 PASS，含实机验收安排调整。前三轮未获同版双通过，修复聚焦边界、空资料粘贴、同层移块与组合保护、滚动锚点和空文档组合中的跨栏写入。macOS arm64、Xcode 工具链，冻结副本执行 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings、cargo test --locked --offline --workspace 及 --release，Debug 45/45，Release 44/44。含 GPUI 窗口 19/18，涵盖 R01–03、R06、R07、E/J 的组合回调、120 块定位与结构编辑。草稿仅在内存中，LL-06 接入保存。LL-10 需按[桌面复验说明](../crates/libraline-desktop/README.md)使用 --ll05-ime 调试样本复核冲突注入，并在成品验证微信输入法组合与候选位置、键盘、焦点、剪贴板、两栏滚动和视觉呈现。实机项尚未验收。后续留意组合期间撤销跨父级移动、输入框中的 Tab 与纯文本缩进余量。
 
+### LL-05a · 2026-12-30 07:20:47 UTC
+
+基线 LL-05 提交 1972be35a27e5de4fc075f9831ec946171f02576ba17d7260cf2bafd06c0ef76。本机 agy Gemini Neon High 与隔离 Codex 在第三轮清单 27b08955a5cb1ed720a1a7cdc4d0749e455032695901e7a4d60968c042ab6c48 上均为 PASS。前两轮修复清空文档后创建标题、反向混合选区状态和连续撤销的方向恢复。macOS arm64 使用完整 Xcode，在冻结副本配置 LIBRALINE_BOOK_TSV 临时样本，cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings 通过，cargo test --locked --offline --workspace 及 --release 分别 51/51 和 50/50。矩阵 G/J 及 R09 的 GPUI 测试覆盖五种行内样式、H1–H3、跨块混合选区、组合输入、组合音标与家庭 emoji 拆并、两栏撤销和重做。[长文测试](../crates/libraline-desktop/README.md)使用《开源经济学》17 章共 411 块，核对文本、标题、首中尾跨段操作和身份。LL-10 复验真机字形、选区工具栏及快捷键。后续可补核心独立单测和跨块混合标题断言。
+
 ## 里程碑结论
 
 - Markdown 与 LibraLine 成品的对照结果尚未采集。预计风险包括候选编辑器预发布接口变化、输入法差异及redb 写入排队及富文本恢复差异，分别由 LL-02、03、05a、05b、06、06a 验证。

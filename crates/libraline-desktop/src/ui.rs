@@ -89,6 +89,16 @@ impl Desktop {
             return;
         }
         let op = match (cmd, shift, key) {
+            (true, false, "b") => Op::Style(Format::Bold),
+            (true, false, "i") => Op::Style(Format::Italic),
+            (true, true, "x") => Op::Style(Format::Strike),
+            (true, true, "h") => Op::Style(Format::Highlight),
+            (true, false, "e") => Op::Style(Format::Code),
+            (true, true, "k") => Op::Style(Format::Clear),
+            (true, _, "1") if k.modifiers.alt => Op::Style(Format::H1),
+            (true, _, "2") if k.modifiers.alt => Op::Style(Format::H2),
+            (true, _, "3") if k.modifiers.alt => Op::Style(Format::H3),
+            (true, _, "0") if k.modifiers.alt => Op::Style(Format::Body),
             (true, _, "n") => Op::New,
             (true, _, "r") => Op::Rename,
             (true, _, "d") => Op::Split,
@@ -304,7 +314,35 @@ impl Render for Desktop {
                 ))
                 .child(button("聚焦", Zoom, p.root.is_some(), cx))
                 .child(button("复制子树", CopyTree, false, cx));
-            root = root.child(title).child(tools);
+            let (mut marks, heading) = state
+                .selection
+                .and_then(|s| d.common_styles(s).ok())
+                .unwrap_or_else(|| (Marks::default(), Some(libraline_core::Style::Body)));
+            if let Some(typing) = &p.typing
+                && state.selection.is_none_or(|s| s.anchor == s.focus)
+            {
+                marks = typing.clone()
+            }
+            let mut formats = bar().id("formats").overflow_x_scroll();
+            for (label, fmt) in [
+                ("H1", Format::H1),
+                ("H2", Format::H2),
+                ("H3", Format::H3),
+                ("常规", Format::Body),
+                ("粗体 ⌘B", Format::Bold),
+                ("斜体 ⌘I", Format::Italic),
+                ("删除线", Format::Strike),
+                ("高亮", Format::Highlight),
+                ("行内代码", Format::Code),
+                ("清除样式", Format::Clear),
+            ] {
+                let active = fmt.heading().map_or_else(
+                    || fmt.active(&marks),
+                    |style| heading.as_ref() == Some(&style),
+                );
+                formats = formats.child(button(label, Style(fmt), active, cx));
+            }
+            root = root.child(title).child(tools).child(formats);
             if let Some(Kind::Source {
                 category,
                 label,
