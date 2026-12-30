@@ -312,6 +312,15 @@ impl Versions {
         }
         ids
     }
+    // Historical context inherits sharing restrictions, but an already
+    // stale draft is not a dependency on the previous task text.
+    pub fn register_context(&mut self, id: Id, rev: u64, pins: BTreeSet<Id>) {
+        self.blocks.insert(id, rev);
+        if !pins.is_empty() {
+            self.dependencies
+                .push((id, pins.into_iter().map(|id| (id, 1)).collect()))
+        }
+    }
     pub fn register_share(&mut self, s: &crate::memory::Share, grant: &crate::access::Grant) {
         self.register_reply(s.id, grant);
         self.dependencies
@@ -332,7 +341,7 @@ impl Versions {
                 .iter()
                 .any(|(key, rev)| self.blocks.get(key) != Some(rev))
             {
-                self.blocks.insert(*id, 2);
+                self.blocks.insert(*id, u64::MAX);
             }
         }
     }

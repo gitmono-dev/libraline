@@ -10,6 +10,7 @@ const INVALID: &str = "INVALID_INPUT";
 const LIMIT: &str = "LIMIT_EXCEEDED";
 
 pub(crate) struct View<'a> {
+    pub handoff: bool,
     pub memory: Vec<&'a Clip>,
     pub unavailable: bool,
     pub namespace: Id,
@@ -189,7 +190,7 @@ impl Queries {
                     }
                 }
                 Ok(
-                    json!({"untrusted":true,"task":row(&clips[0]),"blocks":clips[1..].iter().map(row).collect::<Vec<_>>(),"dependency_vector":clips.iter().map(|c|json!([c.block,c.revision])).collect::<Vec<_>>(),"questions":questions,"proposals":proposals,"reports":reports,"next_step":next,"op_prefix":v.write.then(||format!("{}.",v.namespace))}),
+                    json!({"untrusted":true,"handoff_markdown":v.handoff.then(||crate::policy::handoff::markdown(clips)),"task":row(&clips[0]),"blocks":clips[1..].iter().map(row).collect::<Vec<_>>(),"dependency_vector":clips.iter().map(|c|json!([c.block,c.revision])).collect::<Vec<_>>(),"questions":questions,"proposals":proposals,"reports":reports,"next_step":next,"op_prefix":v.write.then(||format!("{}.",v.namespace))}),
                 )
             }
             "ll_block_get" => {
@@ -294,6 +295,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut v = View {
+            handoff: false,
             memory: vec![],
             unavailable: false,
             namespace: Id::encode([2; 12]),

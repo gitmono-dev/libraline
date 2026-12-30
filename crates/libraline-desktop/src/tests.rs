@@ -3518,3 +3518,36 @@ fn memory_is_a_saved_projection_not_an_edit(cx: &mut TestAppContext) {
     assert!(f.update(cx, rows).is_empty());
     assert_eq!(saved, f.doc(cx));
 }
+
+#[gpui::test]
+fn manual_handoff_exports_frozen_preview_only(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "接手任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "交接");
+    f.keys(cx, "enter");
+    let draft = f.update(cx, |h, _, _| match &h.delegation {
+        Some(delegation::Panel::Handoff(draft, None, false)) => draft.markdown(),
+        _ => panic!("{}", h.status),
+    });
+    f.op(cx, Op::Delegate(delegation::Choice::ExportHandoff));
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    f.settle(cx);
+    let path = out
+        .path()
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), draft);
+    f.input(cx, "未保存");
+    f.op(cx, Op::Delegate(delegation::Choice::Handoff));
+    assert!(!cx.did_prompt_for_paths());
+}

@@ -364,7 +364,10 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
     let decision = accepted.decision().unwrap().decision.unwrap();
     assert_eq!(h.snapshot.owners[&decision], doc);
     let mut expected = before.versions;
-    expected.get_mut(&doc).unwrap().record_revision(decision, 1);
+    expected
+        .get_mut(&doc)
+        .unwrap()
+        .register_reply(decision, &h.access.grants[&first.child.grant]);
     assert_eq!(h.versions, expected);
     assert!(owner.review(doc, &first, 2, Reject, "晚到".into()).is_err());
     owner.review(doc, &accepted, 2, Replace, "决定丙".into())?;
@@ -990,5 +993,158 @@ fn owner_only_candidates_withdrawal_survives_versions_history_and_backups() -> R
     assert!(old.access.candidates.frozen.contains(&task));
     assert!(old.access.candidates.frozen.contains(&child));
     assert!(old.recall.unwrap().is_empty());
+    Ok(())
+}
+
+#[test]
+fn handoff_checks_shares_cross_document_targets_and_epoch() -> Result<()> {
+    use libraline_core::review::Action;
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, _, doc, a, b) = fixture(&s)?;
+    let foreign = w.create("另一个文档")?;
+    let v = w.open(foreign)?;
+    w.edit(
+        v,
+        0,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Task { done: false },
+                ..Content::from("CANARY-X")
+            },
+        )],
+    )?;
+    let x = w.session(v)?.doc().blocks[0].id;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    let originals = proposal(&s, &s.register_peer()?, doc, a)?;
+    let first = &originals["first"];
+    s.review(doc, first, 2, Action::Accept, "私人决定".into())?;
+    s.revoke(first.child.grant)?;
+    let h = s.history(None)?;
+    let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
+    let id = s.share(doc, &accepted, b, 1, "公开摘要".into())?;
+    let mut draft = s.handoff(doc, b)?;
+    assert!(
+        draft
+            .options()
+            .iter()
+            .all(|c| c.block != x && !c.text.contains("私人") && !c.text.contains("CANARY-X"))
+    );
+    assert!(
+        draft
+            .bind(s.preview(&s.register_peer()?, foreign, x)?)
+            .is_err()
+    );
+    draft.toggle(draft.options().iter().position(|c| c.block == id).unwrap())?;
+    let out = tempdir()?;
+    let path = s.export_handoff(&draft, out.path())?;
+    assert!(!draft.markdown().contains("CANARY"));
+    assert_eq!(std::fs::read_to_string(path)?, draft.markdown());
+    let bound = draft.bind(s.preview(&s.register_peer()?, doc, b)?)?;
+    s.unshare(doc, id)?;
+    let other = tempdir()?;
+    assert!(s.export_handoff(&draft, other.path()).is_err());
+    assert!(s.approve(bound).is_err());
+    let fresh = s.handoff(doc, a)?;
+    assert!(fresh.options().iter().any(|c| c.text.contains("私人决定")));
+    s.lock_access();
+    assert!(s.export_handoff(&fresh, other.path()).is_err());
+    assert_eq!(other.path().read_dir()?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn handoff_question_with_answer_and_transitive_decision_dependencies() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Propose, Report, Submission},
+        review::Action,
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, v, doc, a, b) = fixture(&s)?;
+    let x = w.session(v)?.doc().blocks[0].id;
+    let p = s.register_peer()?;
+    let mut preview = s.preview(&p, doc, a)?;
+    preview.toggle(preview.options().iter().position(|c| c.block == x).unwrap())?;
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    s.approve(preview)?;
+    let q = s.contribute(
+        &p,
+        Submission::Append(Append {
+            parent_block_id: a,
+            expected_rev: 1,
+            kind: Report::Question,
+            text: "何时？".into(),
+            op_id: format!("{}.question", g.id),
+            dependency_vector: g.vector(),
+        }),
+    )?;
+    let card = |id| -> Result<_> {
+        let h = s.history(None)?;
+        Ok(h.access.card(id, &h.versions[&doc]).unwrap())
+    };
+    s.review(doc, &card(q)?, 2, Action::Reply, "今天".into())?;
+    let answer = card(q)?.reviews[0].reply.unwrap();
+    let decide = |p: &Peer, g: &Grant| -> Result<_> {
+        let item = s.contribute(
+            p,
+            Submission::Propose(Propose {
+                block_id: a,
+                expected_rev: 1,
+                suggestion: "定稿".into(),
+                next_step: "核对".into(),
+                op_id: format!("{}.proposal", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )?;
+        s.review(doc, &card(item)?, 2, Action::Accept, "已确认".into())?;
+        Ok(item)
+    };
+    let first = decide(&p, &g)?;
+    s.revoke(g.id)?;
+    let decision = card(first)?.decision().unwrap().decision.unwrap();
+    let mut transfer = s.handoff(doc, a)?;
+    for id in [q, answer, decision] {
+        transfer.toggle(
+            transfer
+                .options()
+                .iter()
+                .position(|c| c.block == id)
+                .unwrap(),
+        )?;
+    }
+    let next = s.register_peer()?;
+    let mut preview = transfer.bind(s.preview(&next, doc, a)?)?;
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    s.approve(preview)?;
+    assert_eq!(
+        s.deliver(&next, |clips, _| handoff::markdown(clips)),
+        Some(transfer.markdown())
+    );
+    assert!(s.visible(&next, x, None).is_none());
+    let second = decide(&next, &g)?;
+    let share = s.share(doc, &card(second)?, b, 1, "已复核".into())?;
+    let reader = s.register_peer()?;
+    let mut preview = s.preview(&reader, doc, b)?;
+    preview.toggle(
+        preview
+            .options()
+            .iter()
+            .position(|c| c.block == share)
+            .unwrap(),
+    )?;
+    s.approve(preview)?;
+    assert!(s.visible(&reader, share, None).is_some());
+    w.edit(v, 2, vec![Edit::Replace(x, 0..0, "更新".into())])?;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    assert!(card(first)?.stale && card(second)?.stale);
+    assert!(s.visible(&reader, share, None).is_none());
+    assert!(s.history(None)?.recall.unwrap().is_empty());
     Ok(())
 }

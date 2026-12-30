@@ -64,6 +64,8 @@ pub struct Grant {
     pub issued: u64,
     pub expires: u64,
     pub write: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
     pub clips: Vec<Clip>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +136,11 @@ impl Access {
     }
     pub fn valid(&self, g: &Grant, d: &Document, v: &Versions) -> bool {
         let mut pins = Set::new();
+        let items = if g.handoff {
+            self.handoff_items(g.task, v)
+        } else {
+            Vec::new()
+        };
         g.document == d.id
             && g.expires > g.issued
             && g.expires - g.issued <= 28800
@@ -143,8 +150,12 @@ impl Access {
                 .is_some_and(|c| c.task && c.block == g.task && Some(c.revision) == v.block(g.task))
             && g.clips.iter().all(|c| {
                 pins.insert((c.block, c.revision))
+                    && (!g.handoff
+                        || d.block(c.block).is_err()
+                        || v.block(c.block) == Some(c.revision))
                     && ((d.block(c.block).is_ok()
                         && self.catalog.get(&(c.block, c.revision)) == Some(c))
+                        || items.contains(c)
                         || self.reply_clip(g.task, c.block, v).as_ref() == Some(c)
                         || self
                             .active_share(c.block, v)

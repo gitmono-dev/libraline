@@ -4,6 +4,8 @@ use libraline_service::{ipc::Pairing, policy::Preview};
 
 #[derive(Clone, Copy)]
 pub enum Choice {
+    Handoff,
+    ExportHandoff,
     Start,
     Connect,
     Refresh,
@@ -18,6 +20,11 @@ pub enum Choice {
     Cancel,
 }
 pub enum Panel {
+    Handoff(
+        Box<libraline_service::policy::Handoff>,
+        Option<Pairing>,
+        bool,
+    ),
     Convert(Id, Id, u64),
     Pending(Pairing, Id, Id),
     Locked(Vec<(Id, Id)>),
@@ -100,6 +107,39 @@ impl Desktop {
         }
         ensure!(!s.dirty(), "请先保存当前文档");
         let service = self.disk.store.as_ref().context("请先保存")?;
+        ensure!(self.disk.uncertain.is_empty(), "请先查证保存结果");
+        if matches!(choice, Handoff) {
+            self.delegation = Some(Panel::Handoff(
+                Box::new(service.handoff(d.id, task)?),
+                None,
+                false,
+            ));
+            return Ok(());
+        }
+        if let Some(Panel::Handoff(draft, pair, write)) = &mut self.delegation {
+            ensure!(
+                draft.document() == d.id && draft.task() == task,
+                "请定位原任务"
+            );
+            match choice {
+                Toggle(index) if pair.is_none() => draft.toggle(index)?,
+                Write if pair.is_none() => *write = !*write,
+                Connect => *pair = Some(Pairing::start(service)?),
+                Refresh => {}
+                Approve => {
+                    let p = pair.take().context("请先连接")?;
+                    let mut preview = draft.bind(p.preview(d.id, task)?)?;
+                    if *write {
+                        preview.toggle_write()
+                    }
+                    let id = p.approve(preview)?;
+                    self.delegation = None;
+                    self.status = format!("已按预览交接 · {id}");
+                }
+                _ => anyhow::bail!("请重新预览"),
+            }
+            return Ok(());
+        }
         if matches!(choice, Connect) {
             ensure!(
                 matches!(b.content.kind, Kind::Task { done: false }),

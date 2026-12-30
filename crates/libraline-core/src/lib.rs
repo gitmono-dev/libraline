@@ -5,6 +5,7 @@ pub mod collaboration;
 mod edit;
 mod format;
 pub mod graph;
+pub mod handoff;
 pub use format::Format;
 mod id;
 pub mod memory;

@@ -598,6 +598,87 @@ impl Render for Desktop {
                 cx,
             ));
             match panel {
+                Panel::Handoff(draft, pair, write) => {
+                    use libraline_service::ipc::Stage;
+                    header = header.child("交接 · 导出的副本无法收回");
+                    if let Some(pair) = pair {
+                        header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));
+                        header = match pair.stage() {
+                            Stage::Listening => header.child(format!(
+                                "私密终端运行 libraline-mcp host {}",
+                                pair.path().display()
+                            )),
+                            Stage::Check { label, proof } => header.child(format!(
+                                "在对应终端核对 {} 并输入 {}",
+                                String::from_utf8_lossy(&label),
+                                String::from_utf8_lossy(&proof)
+                            )),
+                            Stage::Matched => header.child(button(
+                                if *write {
+                                    "确认交接并允许追加 · 30 分钟"
+                                } else {
+                                    "确认只读交接 · 30 分钟"
+                                },
+                                Delegate(C::Approve),
+                                true,
+                                cx,
+                            )),
+                            _ => header.child(button("重新连接", Delegate(C::Connect), false, cx)),
+                        };
+                    } else {
+                        header = header
+                            .child(button(
+                                "导出 Markdown",
+                                Delegate(C::ExportHandoff),
+                                false,
+                                cx,
+                            ))
+                            .child(button("允许追加", Delegate(C::Write), *write, cx))
+                            .child(button("连接接手者", Delegate(C::Connect), true, cx));
+                    }
+                    let mut options = div()
+                        .id("handoff-options")
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(216.))
+                        .overflow_y_scroll()
+                        .child("仅显示已结束委派的历史。勾选要交付的资料。");
+                    if pair.is_none() {
+                        for (i, c) in draft.options().iter().enumerate() {
+                            if c.block != draft.task() {
+                                options = options.child(
+                                    div()
+                                        .py_1()
+                                        .child(button(
+                                            format!("{} r{}", c.block, c.revision),
+                                            Delegate(C::Toggle(i)),
+                                            draft.clips().contains(c),
+                                            cx,
+                                        ))
+                                        .child(div().child(c.text.clone())),
+                                );
+                            }
+                        }
+                    }
+                    let preview = div()
+                        .id("handoff-preview")
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(216.))
+                        .overflow_y_scroll()
+                        .bg(rgb(0xf2f7f7))
+                        .p_2()
+                        .child(draft.markdown());
+                    root = root.child(header).child(
+                        div()
+                            .flex()
+                            .text_sm()
+                            .px_4()
+                            .gap_2()
+                            .when(pair.is_none(), |s| s.child(options))
+                            .child(preview),
+                    );
+                }
                 Panel::Pending(pair, _, task) => {
                     use libraline_service::ipc::Stage;
                     header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));

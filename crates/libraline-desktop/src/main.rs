@@ -725,6 +725,7 @@ impl Desktop {
             Review(proposal, expected, action) => {
                 return self.start_review(proposal, expected, action, cx);
             }
+            Delegate(delegation::Choice::ExportHandoff) => self.export_handoff(w, cx),
             Delegate(choice) => {
                 if let Err(e) = self.delegate(choice) {
                     self.status = format!("{e:#}");

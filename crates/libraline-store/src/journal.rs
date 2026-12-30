@@ -282,7 +282,11 @@ pub(super) fn record(
     h.project(&tx)?;
     if matches!(
         &event,
-        Event::Transition(_) | Event::Review(_) | Event::Share(_) | Event::Unshare(_)
+        Event::Transition(_)
+            | Event::Review(_)
+            | Event::Share(_)
+            | Event::Unshare(_)
+            | Event::Submit(_)
     ) {
         put(
             &tx,
@@ -342,6 +346,19 @@ impl History {
                 toggle = Some((t.task, t.change == Change::Complete))
             }
         }
+        let context = match &event {
+            Event::Submit(c) => Some((c.id, 1, c.grant)),
+            Event::Review(r) if r.action == Action::Accept => Some((
+                r.decision.context("缺失决定身份")?,
+                r.expected + 1,
+                self.access
+                    .children
+                    .get(&r.proposal)
+                    .context("缺失提案")?
+                    .grant,
+            )),
+            _ => None,
+        };
         let changed = match &event {
             Event::Review(r) => r.decision.map(|id| (id, r.expected + 1)),
             Event::Unshare(id) => Some((*id, 2)),
@@ -370,6 +387,16 @@ impl History {
             "权限事件与当前版本冲突"
         );
         let versions = self.versions.get_mut(&doc).context("缺少版本")?;
+        if let Some((id, rev, grant)) = context {
+            let basis = &self.access.grants[&grant];
+            if self.access.children.contains_key(&id) {
+                let pins = self.access.restrictions(versions, &basis.clips);
+                versions.register_context(id, rev, pins);
+            } else {
+                // An accepted decision is current guidance, not an old draft.
+                versions.register_reply(id, basis);
+            }
+        }
         if let Some((id, version)) = changed {
             versions.record_revision(id, version)
         }
@@ -393,6 +420,7 @@ impl History {
             self.snapshot.docs.insert(doc, next);
         }
         self.access.close_revoked(doc, versions);
+        self.access.close_changed_handoffs(doc, versions);
         self.seq = self.seq.checked_add(1).context("事务溢出")?;
         self.note_revisions.insert(doc, self.seq);
         Ok(())
@@ -501,6 +529,7 @@ impl History {
         );
         self.access.observe(&doc, versions);
         self.access.close_revoked(id, versions);
+        self.access.close_changed_handoffs(id, versions);
         self.snapshot.docs.insert(id, doc);
         self.note_revisions.insert(id, seq);
         self.seq = seq;

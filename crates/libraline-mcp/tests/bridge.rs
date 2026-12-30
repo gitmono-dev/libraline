@@ -752,3 +752,111 @@ fn recall_is_an_explicit_same_task_wire_projection() {
     other.stop();
     client.stop();
 }
+
+#[test]
+fn handoff_is_the_same_literal_markdown_for_new_peer_and_no_clobber_file() {
+    let s = setup();
+    let owner = &s.service;
+    let [a, b] = s.tasks;
+    let (mut prior, base) = Client::writer(&s, 0, Some(b));
+    let search = prior.read_tool("ll_block_search", json!({"query":"检查","limit":1}));
+    let cursor = &search["meta"]["cursor"];
+    assert!(cursor.is_string());
+    let mut question = with_op(&base, "q");
+    question["kind"] = "question".into();
+    question["text"] = "缓存如何处理？".into();
+    assert_eq!(prior.read_tool(APPEND, question)["ok"], true);
+    assert_eq!(prior.read_tool(PROPOSE, proposal(&base, "p"))["ok"], true);
+    let h = owner.history(None).unwrap();
+    let old = h.access.children[&h.access.order[0]].grant;
+    assert!(
+        !owner
+            .handoff(s.doc, a)
+            .unwrap()
+            .options()
+            .iter()
+            .any(|c| c.text.contains("缓存"))
+    );
+    owner.revoke(old).unwrap();
+    wait(|| matches!(prior.pair.stage(), Stage::Closed));
+    let changed = owner.handoff(s.doc, a).unwrap();
+    let mut w = h.snapshot.hydrate().unwrap();
+    let v = w.open(s.doc).unwrap();
+    w.edit(v, 1, vec![Edit::Replace(a, 0..0, "新要求 ".into())])
+        .unwrap();
+    owner
+        .submit(
+            owner
+                .prepare(w.session(v).unwrap(), Default::default())
+                .unwrap(),
+        )
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    assert!(owner.export_handoff(&changed, out.path()).is_err());
+    let mut draft = owner.handoff(s.doc, a).unwrap();
+    assert_eq!(draft.clips().len(), 1);
+    assert!(!draft.markdown().contains("缓存"));
+    for id in &h.access.order {
+        let idx = draft.options().iter().position(|c| c.block == *id).unwrap();
+        draft.toggle(idx).unwrap()
+    }
+    let expected = draft.markdown();
+    for text in [
+        "过期",
+        "未决问题",
+        "缓存如何处理",
+        "新要求",
+        "测试建议",
+        "下一步",
+        "请复核",
+        "r1",
+        "r2",
+    ] {
+        assert!(expected.contains(text))
+    }
+    for text in ["CANARY", b.as_str(), s.doc.as_str(), old.as_str()] {
+        assert!(!expected.contains(text))
+    }
+    let file = owner.export_handoff(&draft, out.path()).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), expected.as_bytes());
+    std::fs::write(&file, "保护文件").unwrap();
+    assert!(owner.export_handoff(&draft, out.path()).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "保护文件");
+    let mut next = Client::local(&s);
+    next.send(hello());
+    let (mut host, code) = next.check();
+    host.write_all(&code).unwrap();
+    wait(|| matches!(next.pair.stage(), Stage::Matched));
+    assert!(draft.bind(next.pair.preview(s.doc, b).unwrap()).is_err());
+    let mut preview = draft.bind(next.pair.preview(s.doc, a).unwrap()).unwrap();
+    preview.toggle_write();
+    let id = next.pair.approve(preview).unwrap();
+    assert_ne!(id, old);
+    next.recv();
+    next.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let data = next.read_tool("ll_task_context", json!({"task_block_id":a}));
+    assert_eq!(data["data"]["handoff_markdown"], expected);
+    assert_eq!(data["meta"]["stale"], false);
+    assert!(!data.to_string().contains(b.as_str()));
+    assert_eq!(
+        next.read_tool(
+            "ll_block_search",
+            json!({"query":"检查","limit":1,"cursor":cursor})
+        )["error"]["code"],
+        "NOT_FOUND_OR_FORBIDDEN"
+    );
+    assert_eq!(
+        next.read_tool(APPEND, with_op(&base, "old"))["error"]["code"],
+        "NOT_FOUND_OR_FORBIDDEN"
+    );
+    let data = &data["data"];
+    let report = json!({"parent_block_id":a,"expected_rev":2,"kind":"progress","text":"接手","op_id":format!("{}next",data["op_prefix"].as_str().unwrap()),"dependency_vector":data["dependency_vector"]});
+    assert_eq!(next.read_tool(APPEND, report)["ok"], true);
+    owner.revoke(id).unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    assert!(owner.export_handoff(&draft, empty.path()).is_err());
+    assert_eq!(empty.path().read_dir().unwrap().count(), 0);
+}

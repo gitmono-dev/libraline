@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-20a 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 17:03:32 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-21 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 17:14:07 UTC |
 
 ## 目标与事实基线
 
@@ -263,13 +263,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-21 · 换 Agent 继续原任务
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　原委派终止、Q、N、过期 PA 和已批准摘要
 - 改动范围　service 交接投影、desktop 的 /交接 与受限 Markdown 导出；不得调用整库备份替代
 - 验收条件
-  - [ ] 新 Agent 用独立连接和新授权读到允许的原任务、过期标记、未决问题和下一步。导出字节与批准预览一致。
-  - [ ] 旧凭证、预览后撤销、目标文件已存在、旧游标或夹带跨文档内容均不交付。
-  - [ ] 无 Agent 时可手工交接；历史和完整备份仍只向所有者开放。
+  - [x] 新 Agent 用独立连接和新授权读到允许的原任务、过期标记、未决问题和下一步。导出字节与批准预览一致。
+  - [x] 旧凭证、预览后撤销、目标文件已存在、旧游标或夹带跨文档内容均不交付。
+  - [x] 无 Agent 时可手工交接；历史和完整备份仍只向所有者开放。
 - 验证方法　比较文件和 MCP 投影的可见字段，断开原会话再接力，扫描私有探针。
 - 回滚　停用交接并撤销委派，提示已导出副本无法收回。
 
@@ -349,6 +349,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 16:39:24 UTC | LL-19a · 基线 5f4b1f10161819c96fdc2661d6a04044c56f1380a28f692be70a402ed3d7b65e | macOS arm64 · 同版清单 9875bd998e9a36708d8b31bc4554ca5eceec6bbc0d43ccc233f6dc7f8625fd78 | R1 至 R3 修正改稿隐含依赖、重派状态、备份跨世代及修改要求可交付校验。R4 fmt、Clippy、Debug 174/174、Release 172/172，另各离线双客户端通过。双栏原子完成和重开、两轮改稿、恢复和重派通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:50:48 UTC | LL-20 · 基线 1dd587a9ce99e50abd42c1e0baa4da6694d13fc1df611ebbda6f010c18fd8d07 | macOS arm64 · 同版清单 0f01ce5ac96c0f99a7c132f46590a29165af502c2c97ae3a760eaa92074cc5d0 | R1 agy PASS，Codex 发现空闲连接未关闭，另更新审批版本断言。R2 fmt、Clippy、Debug 177/177、Release 175/175，另各离线双客户端通过。验证预览、受限召回、索引缺失及重建、撤回、替代、重启与空闲断开。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 17:03:32 UTC | LL-20a · 基线 d68d807c4768d66d513b9afa95e0de79ef8cfa71730048cdb8094f4b87d490ff | macOS arm64 · 同版清单 14e955ce0298545446c0ceb1bb9400abfa7b5509d9ef3eedbe5224cc938fcf42 | R1、R2 agy PASS，Codex 发现旧规则重放及凭证过滤边界。R3 fmt、Clippy、Debug 183/183、Release 181/181，另各离线双客户端通过。覆盖旧规则撤回、跨版跨文档、同源派生抑制、重建、备份恢复及富文本过滤。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 17:14:07 UTC | LL-21 · 基线 fd69e5de62477bd2e7b100cb59aafa25150a3d318e16b0576438bfed6f30183d | macOS arm64 · 同版清单 e392d7504cda4e2fff0515cf76a9abbb80edd064d275dcd2b50cbe3a0eb7d7b6 | R1 修复问题与答复同选时立即断开、接手决定的依赖传递。R2 fmt、Clippy、Debug 187/187、Release 185/185，另各离线双客户端通过。验证 GPUI 手工导出、MCP 新连接与文件逐字节一致、跨文档拒绝、旧游标与撤权、无覆盖。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

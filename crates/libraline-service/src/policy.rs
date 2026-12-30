@@ -1,7 +1,9 @@
 //! A Peer is a process-local capability. Neither its pointer nor a resume
 //! token is serialized. Historical actor IDs alone never authorize a read.
 use super::*;
+pub mod handoff;
 use anyhow::{Context, ensure};
+pub use handoff::Handoff;
 use libraline_core::{
     Entropy, Id, System,
     access::{Clip, Event, Grant},
@@ -37,6 +39,7 @@ struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Live {
+    scope: Arc<()>,
     pub(crate) previous: std::collections::BTreeSet<Id>,
     checked: Option<u64>,
     shares: std::collections::BTreeSet<Id>,
@@ -83,7 +86,9 @@ impl Live {
     }
 }
 
+#[derive(Clone)]
 pub struct Preview {
+    seal: Option<(Arc<()>, String)>,
     peer: Peer,
     grant: Grant,
     options: Vec<Clip>,
@@ -146,7 +151,9 @@ impl NoteService {
         live.find(p).is_some_and(|b| b.grant.is_some())
     }
     pub fn lock_access(&self) {
-        self.live.lock().unwrap().peers.clear();
+        let mut live = self.live.lock().unwrap();
+        live.peers.clear();
+        live.scope = Arc::new(());
     }
     pub fn register_peer(&self) -> Result<Peer> {
         let mut live = self.live.lock().unwrap();
@@ -223,9 +230,11 @@ impl NoteService {
             issued,
             expires: (issued + 1800).min(binding.until),
             write: false,
+            handoff: false,
             clips: vec![target],
         };
         Ok(Preview {
+            seal: None,
             peer: p.clone(),
             grant,
             options,
@@ -252,6 +261,26 @@ impl NoteService {
                     && h.recall.as_ref().is_some_and(|r| r.contains_key(id))),
             "分享失效或索引未就绪"
         );
+        if g.handoff {
+            let (scope, text) = preview.seal.as_ref().context("缺失交接预览")?;
+            live.check_handoff(&h, &g, scope, text)?;
+            let projected = crate::query::View {
+                handoff: true,
+                memory: vec![],
+                unavailable: false,
+                namespace: g.id,
+                own: vec![],
+                clips: &g.clips,
+                write: g.write,
+                stamp: g.clips.iter().map(|c| Some(c.revision)).collect(),
+            };
+            let response = crate::query::Queries::default().call(
+                &projected,
+                "ll_task_context",
+                serde_json::json!({"task_block_id":g.task}),
+            );
+            ensure!(response["isError"] == false, "交接过长，请缩小范围");
+        }
         self.store.record(g.document, Event::Approve(g.clone()))?;
         let b = live.peers.get_mut(&g.actor).unwrap();
         b.grant = Some(g.id);
@@ -262,6 +291,7 @@ impl NoteService {
     }
     pub fn revoke(&self, id: Id) -> Result<()> {
         let mut live = self.live.lock().unwrap();
+        live.scope = Arc::new(());
         live.peers.retain(|_, b| b.grant != Some(id));
         let h = self.store.history(None)?;
         let g = h.access.grants.get(&id).context("找不到委派")?;
@@ -316,6 +346,7 @@ impl NoteService {
                     stamp.push(None)
                 }
                 Some(send(crate::query::View {
+                    handoff: g.handoff,
                     memory,
                     unavailable,
                     namespace: g.id,
