@@ -1,4 +1,5 @@
 //! Durable owner decisions. Possessing a historical grant never opens a session.
+use crate::collaboration::{Child, Submission};
 use crate::{Block, Document, Id, Kind, Span, Style, revision::Versions};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
@@ -66,9 +67,13 @@ pub struct Grant {
 pub enum Event {
     Approve(Grant),
     End(Id),
+    Submit(Box<Child>),
 }
 #[derive(Default)]
 pub struct Access {
+    pub children: Map<Id, Child>,
+    pub order: Vec<Id>,
+    pub operations: Map<(Id, Id, String), Id>,
     pub grants: Map<Id, Grant>,
     pub ended: Set<Id>,
     pub catalog: Map<(Id, u64), Clip>,
@@ -136,6 +141,34 @@ impl Access {
                     return false;
                 }
                 self.grants.insert(g.id, g);
+                true
+            }
+            Event::Submit(c) => {
+                let Some(g) = self.grants.get(&c.grant) else {
+                    return false;
+                };
+                if g.actor != c.actor
+                    || g.generation != generation
+                    || g.document != d.id
+                    || g.task != c.task
+                    || self.ended.contains(&g.id)
+                    || c.revision != 1
+                    || c.at < g.issued
+                    || c.at >= g.expires
+                    || self.children.contains_key(&c.id)
+                    || c.submission.validate(g).is_err()
+                    || c.stale_at_commit != g.stale(v)
+                    || (c.stale_at_commit && !matches!(c.submission, Submission::Propose(_)))
+                {
+                    return false;
+                }
+                let key = (generation, c.actor, c.submission.op().to_owned());
+                if self.operations.contains_key(&key) {
+                    return false;
+                }
+                self.operations.insert(key, c.id);
+                self.order.push(c.id);
+                self.children.insert(c.id, *c);
                 true
             }
             Event::End(id) => {

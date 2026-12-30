@@ -269,7 +269,10 @@ fn session(
             s.valid() && matches!(s.stage, Stage::Check { .. }),
             "cancel"
         );
-        let p = service.upgrade().context("closed")?.register_peer()?;
+        let p = service
+            .upgrade()
+            .context("closed")?
+            .transport_peer(&socket)?;
         s.peer = Some(p.clone());
         s.stage = Stage::Matched;
         p
@@ -332,6 +335,31 @@ fn dispatch(
     socket: &UnixStream,
     before_delivery: impl FnOnce(),
 ) -> Result<()> {
+    if *ready && let Some(input) = rpc.submission() {
+        let result = if owner.project(p, |v| v.write) != Some(true) {
+            Err("NOT_FOUND_OR_FORBIDDEN")
+        } else {
+            input.and_then(|submission| {
+                owner.contribute(p, submission).map_err(|e| {
+                    [
+                        "INVALID_INPUT",
+                        "OP_ID_CONFLICT",
+                        "LIMIT_EXCEEDED",
+                        "STALE_DEPENDENCY",
+                        "REV_CONFLICT",
+                        "NOT_FOUND_OR_FORBIDDEN",
+                    ]
+                    .into_iter()
+                    .find(|name| *name == e.to_string())
+                    .unwrap_or("STORE_UNAVAILABLE")
+                })
+            })
+        };
+        before_delivery();
+        return owner
+            .project(p, |view| reply(socket, rpc.receipt(result, &view)))
+            .context("revoked")?;
+    }
     let (response, stamp) = owner
         .project(p, |view| (rpc.dispatch(ready, queries, &view), view.stamp))
         .context("revoked")?;

@@ -57,7 +57,16 @@ fn pinned_hosts() {
             json!({"cwd":root,"ephemeral":true,"approvalPolicy":"never","sandbox":"read-only"}),
         );
         let id = started["thread"]["id"].clone();
-        c.approve(&s, i);
+        if i == 0 {
+            let (mut host, proof) = c.check();
+            host.write_all(&proof).unwrap();
+            wait(|| matches!(c.pair.stage(), Stage::Matched));
+            let mut preview = c.pair.preview(s.doc, s.tasks[i]).unwrap();
+            preview.toggle_write();
+            c.pair.approve(preview).unwrap();
+        } else {
+            c.approve(&s, i);
+        }
         hosts.push((c, id, home, config));
     }
     assert_ne!(hosts[0].1, hosts[1].1);
@@ -69,12 +78,20 @@ fn pinned_hosts() {
         );
         assert_eq!(status["data"][0]["name"], "ll");
         let tools = status["data"][0]["tools"].as_object().unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), if i == 0 { 5 } else { 3 });
         let value=c.call(4,"mcpServer/tool/call",json!({"threadId":id,"server":"ll","tool":"ll_task_context","arguments":{"task_block_id":s.tasks[i]}}));
         let body: Value =
             serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["data"]["task"]["block_id"], json!(s.tasks[i]));
         assert!(!body.to_string().contains(s.tasks[1 - i].as_str()));
+        if i == 0 {
+            let data = &body["data"];
+            let args = json!({"parent_block_id":s.tasks[i],"expected_rev":data["task"]["revision"],"kind":"question","text":"确认？","dependency_vector":data["dependency_vector"],"op_id":format!("{}test",data["op_prefix"].as_str().unwrap())});
+            let r=c.call(5,"mcpServer/tool/call",json!({"threadId":id,"server":"ll","tool":"ll_block_append_child","arguments":args}));
+            let receipt: Value =
+                serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(receipt["ok"], true);
+        }
         assert!(matches!(c.pair.stage(), Stage::Active));
         c.stop();
         assert_eq!(

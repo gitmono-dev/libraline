@@ -561,12 +561,22 @@ use std::{
     time::{Duration, Instant},
 };
 const LIMIT: Duration = Duration::from_secs(2);
+pub struct Permit {
+    pub deadline: Instant,
+    pub connected: Box<dyn Fn() -> bool + Send>,
+}
+impl Permit {
+    fn valid(&self) -> bool {
+        Instant::now() < self.deadline && (self.connected)()
+    }
+}
 enum Work {
     Body(Job),
     Action {
         identity: Identity,
         doc: Id,
         event: Box<libraline_core::access::Event>,
+        deadline: Option<Permit>,
         reply: mpsc::Sender<Result<u64>>,
     },
 }
@@ -765,12 +775,13 @@ impl Store {
                             identity,
                             doc,
                             event,
+                            deadline,
                             reply,
                         } => {
                             let result = if halted.load(Ordering::Acquire) {
                                 Err(anyhow::anyhow!("写入故障"))
                             } else {
-                                journal::record(&writer, identity, doc, *event)
+                                journal::record(&writer, identity, doc, *event, deadline)
                             };
                             if result.as_ref().is_err_and(fatal) {
                                 halted.store(true, Ordering::Release);
@@ -900,6 +911,14 @@ impl Store {
         Ok(read(&self.history(None)?))
     }
     pub fn record(&self, doc: Id, event: libraline_core::access::Event) -> Result<u64> {
+        self.record_until(doc, event, None)
+    }
+    pub fn record_until(
+        &self,
+        doc: Id,
+        event: libraline_core::access::Event,
+        deadline: Option<Permit>,
+    ) -> Result<u64> {
         let (reply, rx) = mpsc::channel();
         self.sender
             .as_ref()
@@ -908,6 +927,7 @@ impl Store {
                 identity: self.identity,
                 doc,
                 event: Box::new(event),
+                deadline,
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("写入不可用"))?;

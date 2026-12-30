@@ -444,3 +444,223 @@ fn approved_pages_are_scoped_and_revocable() {
     assert!(a.reader.fill_buf().unwrap().is_empty());
     b.stop();
 }
+
+impl Client {
+    fn writer(s: &Setup, index: usize, extra: Option<Id>) -> (Self, Value) {
+        let mut c = Self::local(s);
+        c.send(hello());
+        let (mut host, proof) = c.check();
+        host.write_all(&proof).unwrap();
+        wait(|| matches!(c.pair.stage(), Stage::Matched));
+        let mut preview = c.pair.preview(s.doc, s.tasks[index]).unwrap();
+        if let Some(k) = extra {
+            let key = preview.options().iter().position(|o| o.block == k).unwrap();
+            preview.toggle(key).unwrap();
+        }
+        preview.toggle_write();
+        c.pair.approve(preview).unwrap();
+        c.recv();
+        c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 5);
+        let context = c.read_tool("ll_task_context", json!({"task_block_id":s.tasks[index]}));
+        let context = &context["data"];
+        let base = json!({"parent_block_id":s.tasks[index],"expected_rev":context["task"]["revision"],"kind":"progress","text":"处理中","dependency_vector":context["dependency_vector"],"op_id":context["op_prefix"]});
+        (c, base)
+    }
+}
+const APPEND: &str = "ll_block_append_child";
+const PROPOSE: &str = "ll_block_propose_patch";
+fn with_op(input: &Value, key: &str) -> Value {
+    let mut out = input.clone();
+    out["op_id"] = format!("{}{key}", input["op_id"].as_str().unwrap()).into();
+    out
+}
+fn proposal(base: &Value, key: &str) -> Value {
+    let x = with_op(base, key);
+    json!({"block_id":x["parent_block_id"],"expected_rev":x["expected_rev"],"suggestion":"测试建议","next_step":"请复核","dependency_vector":x["dependency_vector"],"read_set":x["dependency_vector"],"op_id":x["op_id"]})
+}
+
+#[test]
+fn parallel_writers_one_hundred_durable_receipts() {
+    let s = setup();
+    let before = s.service.snapshot().unwrap();
+    let clients = [0, 1].map(|i| Client::writer(&s, i, None));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let workers = clients.map(|(mut c, base)| {
+        let barrier = barrier.clone();
+        thread::spawn(move || {
+            let mut ids = vec![];
+            barrier.wait();
+            for n in 0..50 {
+                let result = match n {
+                    0 => c.read_tool(PROPOSE, proposal(&base, "0")),
+                    _ => {
+                        let mut a = with_op(&base, &n.to_string());
+                        if n == 1 {
+                            a["kind"] = "question".into();
+                        }
+                        c.read_tool(APPEND, a)
+                    }
+                };
+                assert_eq!(result["ok"], true, "{result}");
+                ids.push(result["data"]["id"].as_str().unwrap().to_owned());
+            }
+            let context = c.read_tool(
+                "ll_task_context",
+                json!({"task_block_id":base["parent_block_id"]}),
+            );
+            assert_eq!(context["data"]["questions"].as_array().unwrap().len(), 1);
+            assert_eq!(context["data"]["proposals"].as_array().unwrap().len(), 1);
+            c.stop();
+            ids
+        })
+    });
+    let ids = workers
+        .into_iter()
+        .flat_map(|w| w.join().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 100);
+    let h = s.service.history(None).unwrap();
+    assert_eq!(h.snapshot.docs, before.docs);
+    assert_eq!(h.seq, 103);
+    assert_eq!(h.access.operations.len(), 100);
+    for id in &h.access.order {
+        let c = &h.access.children[id];
+        assert!(ids.contains(id.as_str()));
+        assert_eq!(c.task, h.access.grants[&c.grant].task);
+        assert_eq!(h.snapshot.owners[id], s.doc);
+    }
+    let out = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    NoteService::restore_backup(&s.service.backup(out.path()).unwrap(), dest.path()).unwrap();
+    let copy = NoteService::open(dest.path()).unwrap();
+    let after = copy.history(None).unwrap();
+    assert_eq!(after.access.children, h.access.children);
+    assert_eq!(after.access.operations, h.access.operations);
+    assert_eq!(after.snapshot, h.snapshot);
+}
+
+#[test]
+fn retries_and_only_dependent_proposals_go_stale() {
+    let s = setup();
+    let mut w = s.service.snapshot().unwrap().hydrate().unwrap();
+    let v = w.open(s.doc).unwrap();
+    let other = w.open(s.doc).unwrap();
+    w.edit(
+        v,
+        1,
+        vec![
+            Edit::Replace(s.tasks[0], 0..0, "更新".into()),
+            Edit::Insert(Default::default(), Content::from("旧规则")),
+        ],
+    )
+    .unwrap();
+    let k = w.session(v).unwrap().doc().blocks[0].id;
+    s.service
+        .submit(
+            s.service
+                .prepare(w.session(v).unwrap(), Default::default())
+                .unwrap(),
+        )
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    w.acknowledge(s.doc, Some(1), 2).unwrap();
+    let (mut a, x) = Client::writer(&s, 0, Some(k));
+    let (mut b, y) = Client::writer(&s, 1, None);
+    let pa = proposal(&x, "pa");
+    let pb = proposal(&y, "pb");
+    let result = a.read_tool(PROPOSE, pa.clone());
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["expected_rev"], 2);
+    assert_eq!(result["data"]["revision"], 1);
+    assert_eq!(result["data"]["status_at_commit"], "pending");
+    assert_eq!(a.read_tool(PROPOSE, pa.clone()), result);
+    let mut collision = pa.clone();
+    collision["suggestion"] = "changed".into();
+    assert_eq!(
+        a.read_tool(PROPOSE, collision)["error"]["code"],
+        "OP_ID_CONFLICT"
+    );
+    assert_eq!(
+        b.read_tool(PROPOSE, pa.clone())["error"]["code"],
+        "NOT_FOUND_OR_FORBIDDEN"
+    );
+    let mut wrong = with_op(&x, "other");
+    wrong["parent_block_id"] = json!(s.tasks[1]);
+    assert_eq!(
+        a.read_tool(APPEND, wrong)["error"]["code"],
+        "NOT_FOUND_OR_FORBIDDEN"
+    );
+    let mut bad = with_op(&x, "done");
+    bad["kind"] = "complete".into();
+    assert_eq!(
+        a.read_tool(APPEND, bad.clone())["error"]["code"],
+        "INVALID_INPUT"
+    );
+    bad["kind"] = json!({"progress":null});
+    assert_eq!(
+        a.read_tool(APPEND, bad.clone())["error"]["code"],
+        "INVALID_INPUT"
+    );
+    let tuple = json!([
+        bad["parent_block_id"],
+        bad["expected_rev"],
+        "progress",
+        bad["text"],
+        bad["op_id"],
+        bad["dependency_vector"]
+    ]);
+    assert_eq!(a.read_tool(APPEND, tuple)["error"]["code"], "INVALID_INPUT");
+    let mut missing = proposal(&x, "miss");
+    missing["read_set"] = json!([]);
+    assert_eq!(
+        a.read_tool(PROPOSE, missing)["error"]["code"],
+        "STALE_DEPENDENCY"
+    );
+    assert_eq!(s.service.history(None).unwrap().seq, 5);
+    w.edit(other, 2, vec![Edit::Replace(k, 0..0, "新".into())])
+        .unwrap();
+    let frozen = s
+        .service
+        .prepare(w.session(v).unwrap(), Default::default())
+        .unwrap();
+    let ticket = s.service.submit(frozen).unwrap();
+    w.edit(v, 3, vec![Edit::Rename("草稿".into())]).unwrap();
+    let independent = b.read_tool(PROPOSE, pb);
+    assert_eq!(independent["meta"]["stale"], false);
+    ticket.recv_blocking().unwrap().unwrap();
+    w.acknowledge(s.doc, Some(2), 3).unwrap();
+    assert!(w.session(other).unwrap().dirty());
+    let retry = a.read_tool(PROPOSE, pa);
+    assert_eq!(retry["data"], result["data"]);
+    assert_eq!(retry["meta"]["stale"], true);
+    assert_eq!(
+        a.read_tool(APPEND, with_op(&x, "late"))["error"]["code"],
+        "STALE_DEPENDENCY"
+    );
+    let stale = a.read_tool(PROPOSE, proposal(&x, "stale"));
+    assert_eq!(stale["data"]["stale_at_commit"], true);
+    let h = s.service.history(None).unwrap();
+    assert_eq!(h.seq, 8);
+    assert_eq!(h.snapshot.docs[&s.doc].revision, 3);
+    assert_eq!(h.access.children.len(), 3);
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn positional_rpc_envelope_cannot_append() {
+    let s = setup();
+    let (mut c, args) = Client::writer(&s, 0, None);
+    let before = s.service.history(None).unwrap();
+    c.send(json!(["2.0",7,"tools/call",{"name":APPEND,"arguments":with_op(&args,"array")}]));
+    assert!(c.reader.fill_buf().unwrap().is_empty());
+    wait(|| c.child.try_wait().unwrap().is_some());
+    let after = s.service.history(None).unwrap();
+    assert_eq!(after.seq, before.seq);
+    assert_eq!(after.access.children, before.access.children);
+    assert_eq!(after.snapshot, before.snapshot);
+}

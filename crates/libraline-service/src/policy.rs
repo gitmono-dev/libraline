@@ -33,6 +33,7 @@ struct Binding {
     issued: u64,
     until: u64,
     grant: Option<Id>,
+    link: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 #[derive(Default)]
 pub(crate) struct Live {
@@ -120,8 +121,21 @@ impl NoteService {
                 since: Instant::now(),
                 until: issued.checked_add(28800).context("时间越界")?,
                 grant: None,
+                link: None,
             },
         );
+        Ok(peer)
+    }
+    pub(crate) fn transport_peer(&self, socket: &std::os::unix::net::UnixStream) -> Result<Peer> {
+        let link = Arc::new(socket.try_clone()?);
+        let peer = self.register_peer()?;
+        self.live
+            .lock()
+            .unwrap()
+            .peers
+            .get_mut(&peer.actor())
+            .context("closed")?
+            .link = Some(link);
         Ok(peer)
     }
     pub fn disconnect(&self, p: &Peer) {
@@ -219,6 +233,14 @@ impl NoteService {
                     .map(|c| h.versions[&g.document].block(c.block))
                     .collect();
                 Some(send(crate::query::View {
+                    namespace: g.id,
+                    own: h
+                        .access
+                        .order
+                        .iter()
+                        .map(|id| &h.access.children[id])
+                        .filter(|c| c.grant == g.id)
+                        .collect(),
                     clips: &g.clips,
                     write: g.write,
                     stamp,
@@ -236,6 +258,83 @@ impl NoteService {
                 .cloned()
         })
         .flatten()
+    }
+}
+
+impl NoteService {
+    /// Return the local immutable receipt ID only to an authenticated peer.
+    pub fn contribute(
+        &self,
+        p: &Peer,
+        submission: libraline_core::collaboration::Submission,
+    ) -> Result<Id> {
+        use libraline_core::collaboration::Child;
+        let mut live = self.live.lock().unwrap();
+        let at = live.tick();
+        let b = live.find(p).context("NOT_FOUND_OR_FORBIDDEN")?;
+        let grant = b.grant.context("NOT_FOUND_OR_FORBIDDEN")?;
+        ensure!(submission.valid_namespace(grant), "NOT_FOUND_OR_FORBIDDEN");
+        let deadline = b.since + std::time::Duration::from_secs(b.until - b.issued);
+        let link = b.link.clone();
+        let deadline = libraline_store::Permit {
+            deadline,
+            connected: Box::new(move || {
+                let Some(socket) = &link else { return true };
+                // A closed Unix stream is readable on macOS even if poll
+                // reports no HUP. A write requires a quiet, live stream.
+                use rustix::net::{RecvFlags, recv};
+                matches!(
+                    recv(socket, &mut [0u8; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+                    Err(rustix::io::Errno::AGAIN)
+                )
+            }),
+        };
+        let h = self.history(None)?;
+        let g = h
+            .access
+            .grants
+            .get(&grant)
+            .context("NOT_FOUND_OR_FORBIDDEN")?;
+        ensure!(
+            g.actor == p.actor()
+                && g.write
+                && g.generation == self.identity().generation
+                && !h.access.ended.contains(&g.id),
+            "NOT_FOUND_OR_FORBIDDEN"
+        );
+        let op = submission.op().to_owned();
+        let child = Child {
+            id: fresh()?,
+            revision: 1,
+            grant,
+            actor: g.actor,
+            task: g.task,
+            at,
+            submission,
+            hash: String::new(),
+            stale_at_commit: false,
+        };
+        self.store
+            .record_until(g.document, Event::Submit(Box::new(child)), Some(deadline))?;
+        let receipt = self
+            .audit(g.generation, g.actor, &op)?
+            .context("STORE_UNAVAILABLE")?;
+        live.tick();
+        ensure!(live.find(p).is_some(), "NOT_FOUND_OR_FORBIDDEN");
+        Ok(receipt.id)
+    }
+    /// Owner-only lookup after a lost response. Never remints an agent lease.
+    pub fn audit(
+        &self,
+        generation: Id,
+        actor: Id,
+        op: &str,
+    ) -> Result<Option<libraline_core::collaboration::Child>> {
+        let h = self.history(None)?;
+        Ok(h.access
+            .operations
+            .get(&(generation, actor, op.to_owned()))
+            .map(|id| h.access.children[id].clone()))
     }
 }
 

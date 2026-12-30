@@ -3205,6 +3205,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libraline-core",
  "libraline-store",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

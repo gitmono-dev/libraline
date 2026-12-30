@@ -101,7 +101,9 @@ impl Rpc {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
         let Unique(value) = serde_json::from_slice(bytes)?;
         ensure!(
-            depth(&value) <= 12
+            value.is_object()
+                && value.get("params").is_none_or(Value::is_object)
+                && depth(&value) <= 12
                 && value.get("id").is_none_or(|id| id.is_i64()
                     || id.is_u64()
                     || id.as_str().is_some_and(|s| serde_json::to_string(s)
@@ -152,6 +154,72 @@ impl Rpc {
             "unknown initialization fields"
         );
         Ok(self.result(json!({"protocolVersion":"2025-06-18","serverInfo":{"name":"libraline","version":"0.1.0"},"capabilities":{"tools":{}}})))
+    }
+    pub(super) fn submission(
+        &self,
+    ) -> Option<Result<libraline_core::collaboration::Submission, &'static str>> {
+        use libraline_core::collaboration::Submission;
+        if self.method != "tools/call"
+            || self.id.is_none()
+            || !self
+                .params
+                .as_object()?
+                .keys()
+                .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+        {
+            return None;
+        }
+        // Serde can also accept positional structs and externally tagged
+        // unit variants. Only the exact published JSON shape is admissible.
+        fn strict<T: serde::de::DeserializeOwned + serde::Serialize>(
+            args: &Value,
+        ) -> Result<T, &'static str> {
+            let parsed: T = serde_json::from_value(args.clone()).map_err(|_| "INVALID_INPUT")?;
+            if !args.is_object()
+                || serde_json::to_value(&parsed).map_err(|_| "INVALID_INPUT")? != *args
+            {
+                return Err("INVALID_INPUT");
+            }
+            Ok(parsed)
+        }
+        let args = &self.params["arguments"];
+        let parsed = match self.params["name"].as_str()? {
+            "ll_block_append_child" => strict(args).map(Submission::Append),
+            "ll_block_propose_patch" => strict(args).map(Submission::Propose),
+            _ => return None,
+        };
+        Some(parsed)
+    }
+    pub(super) fn receipt(
+        &self,
+        result: Result<libraline_core::Id, &str>,
+        view: &crate::query::View,
+    ) -> Value {
+        use libraline_core::collaboration::Submission;
+        let data = result.and_then(|id| {
+            let child = view
+                .own
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or("NOT_FOUND_OR_FORBIDDEN")?;
+            let (base, status) = match &child.submission {
+                Submission::Append(a) => (a.expected_rev, "recorded"),
+                Submission::Propose(p) => (
+                    p.expected_rev,
+                    if child.stale_at_commit {
+                        "stale"
+                    } else {
+                        "pending"
+                    },
+                ),
+            };
+            Ok(json!({
+                "id":child.id,"revision":child.revision,"task_block_id":child.task,
+                "expected_rev":base,"status_at_commit":status,
+                "op_id":child.submission.op(),"stale_at_commit":child.stale_at_commit
+            }))
+        });
+        self.result(crate::query::response(data, None, view.stale()))
     }
     pub(super) fn dispatch(
         &self,

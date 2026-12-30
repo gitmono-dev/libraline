@@ -1,5 +1,6 @@
 //! Work Note model. Only Document is content. Sessions, history and views are transient.
 pub mod access;
+pub mod collaboration;
 mod edit;
 mod format;
 pub mod graph;

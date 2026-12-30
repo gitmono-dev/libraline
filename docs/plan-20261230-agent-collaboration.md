@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-17 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:47:09 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-18 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:06:34 UTC |
 
 ## 目标与事实基线
 
@@ -203,13 +203,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-18 · 追加可追溯的任务提案
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　PA/PB、K、旧基线和重复 op_id
 - 改动范围　core 协作子块、service 写命令、store 回执和 MCP 两个写工具；不得改正文
 - 验收条件
-  - [ ] 两路同时提交提案、问题和进展，均回到原任务；仅改 A 或 K 时 PA 标旧，PB 仍可审。
-  - [ ] 漏报依赖、换父、伪造完成、重复请求、撤权与提交竞争按 ADR-06 至 08 处理。
-  - [ ] 双栏在途保存与追加交错，重启后两者都在，旧文档的普通提案不变。
+  - [x] 两路同时提交提案、问题和进展，均回到原任务；仅改 A 或 K 时 PA 标旧，PB 仍可审。
+  - [x] 漏报依赖、换父、伪造完成、重复请求、撤权与提交竞争按 ADR-06 至 08 处理。
+  - [x] 双栏在途保存与追加交错，重启后两者都在，旧文档的普通提案不变。
 - 验证方法　用屏障控制写入顺序，分别在提交前后断线，原客户端和不同客户端重连均不能重试原操作，核对所有者查证结果、事件数量和正文摘要。
 - 回滚　停写并查证在途回执，保留已提交记录供人查看。
 
@@ -344,6 +344,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 15:20:31 UTC | LL-15 · 基线 0f57280ef2d232f0e6f8ac90bec7cde408e230eec82d0433155c6ed6888a8d32 | macOS arm64 · 同版清单 dc4c44310048f63edd89f06478921ed9f6078268f1ffdf3bdb8a8d17ee4c3080 | fmt、Clippy、Debug 150/150、Release 148/148。R1 agy PASS，Codex FAIL，修正连续隐藏附件计数，1、2、7 项预览与读取相同。R2 覆盖精确版本、错主体、过期、复制、备份、撤权 ENOSPC 后强退。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:41:04 UTC | LL-16 · 基线 0332a1d7eabdbc3f740e11a0ef5c1770c31c695caa1dc5e2438477adb211e450 | macOS arm64 · 同版清单 77cc34e243e452187fcccc1b9d595a3683f398e9d270e4aec15ed924d8072b22 | fmt、Clippy、Debug 161/161、Release 159/159，另各通过双 Codex 0.180.0 app-server 禁网握手，自动核对，无模型回合。R1–2 agy PASS、Codex FAIL，修正取消退出、限流、嵌套字段与临时端点。R3 双 FAIL，修正停读阻塞和退出清理，R4 复验通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:47:09 UTC | LL-17 · 基线 2239cb2ca33bd239de480c5c57c63f4d1e5cb60cec01c5ad9712000366f58d2c | macOS arm64 · 同版清单 1ff585bd28134a894f736a154514be10e5cec3fecfd45c91b8d00cfc0af5970a | fmt、Clippy、Debug 164/164、Release 162/162，另各通过双 Codex 0.180.0 独立 app-server 连接并实调上下文。同名任务、精确历史、查询隔离、游标、超限、未授权与缺失同形、交付前撤权零字节及原搜索反链回归通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 16:06:34 UTC | LL-18 · 基线 2f49b57160370e0a737e33e7bee6419809f39273576dd21e0aed276c069167da | macOS arm64 · 同版清单 60bceef8716d4337dcb8300d22d2376a7c732ba1ec801530ed6c6c6989dc86e2 | fmt、Clippy、Debug 168/168、Release 166/166，另各通过真实双客户端读写隔离。两路各 50 次，100 条记录无重复，断线、撤权、备份与在途保存通过。R1–3 agy PASS，Codex FAIL，依次补第 2 版基线回执、严格参数类型和整帧对象校验。R4 全量复验。rustix 1.1.7 沿用 Apache-2.0，开启 net 只检查本地连接。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

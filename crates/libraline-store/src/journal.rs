@@ -2,6 +2,7 @@
 //! version, order, reference, ownership and receipt tables are caches.
 use super::*;
 use libraline_core::access::{Access, Event};
+use libraline_core::collaboration::{Child, Submission};
 use libraline_core::revision::Versions;
 use redb::ReadTransaction;
 
@@ -130,7 +131,7 @@ pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) 
             prefix: prefix.clone(),
         }),
     };
-    write_entry(tx, entry)?;
+    write_entry(tx, &entry)?;
     put(
         tx,
         HEADS,
@@ -143,10 +144,10 @@ pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) 
     )
 }
 
-fn write_entry(tx: &redb::WriteTransaction, entry: Entry) -> Result<()> {
+fn write_entry(tx: &redb::WriteTransaction, entry: &Entry) -> Result<()> {
     let seq = entry.seq;
     let key = format!("{seq:020}");
-    let data = encode(&entry)?;
+    let data = encode(entry)?;
     ensure!(
         tx.open_table(LOG)?
             .insert(key.as_str(), data.as_slice())?
@@ -164,12 +165,74 @@ fn write_entry(tx: &redb::WriteTransaction, entry: Entry) -> Result<()> {
     )
 }
 
-pub(super) fn record(db: &Database, identity: Identity, doc: Id, event: Event) -> Result<u64> {
+fn fingerprint(identity: Identity, c: &Child) -> Result<String> {
+    Ok(digest(&encode(&(
+        identity,
+        c.actor,
+        c.grant,
+        c.task,
+        &c.submission,
+    ))?))
+}
+fn author(event: &Event) -> String {
+    if let Event::Submit(c) = event {
+        c.actor.to_string()
+    } else {
+        "local-owner".into()
+    }
+}
+pub(super) fn record(
+    db: &Database,
+    identity: Identity,
+    doc: Id,
+    mut event: Event,
+    deadline: Option<Permit>,
+) -> Result<u64> {
     let tx = db.begin_write()?;
     let m = get::<Meta>(&tx, META, "workspace")?.context("缺少工作区")?;
     ensure!(m.schema == 2 && m.identity == identity, "世代错误");
     let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
     let mut h = History::replay(&db.begin_read()?, None)?;
+    if let Event::Submit(c) = &mut event {
+        let g = h
+            .access
+            .grants
+            .get(&c.grant)
+            .context("NOT_FOUND_OR_FORBIDDEN")?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        ensure!(
+            deadline.as_ref().is_some_and(Permit::valid)
+                && now >= c.at
+                && now >= g.issued
+                && now < g.expires
+                && g.write
+                && !h.access.ended.contains(&g.id)
+                && g.document == doc
+                && g.actor == c.actor
+                && g.generation == identity.generation
+                && c.submission.valid_namespace(g.id),
+            "NOT_FOUND_OR_FORBIDDEN"
+        );
+        c.at = now;
+        c.hash = fingerprint(identity, c)?;
+        if let Some(id) =
+            h.access
+                .operations
+                .get(&(identity.generation, c.actor, c.submission.op().to_owned()))
+        {
+            ensure!(h.access.children[id].hash == c.hash, "OP_ID_CONFLICT");
+            return Ok(h.seq);
+        }
+        c.submission.validate(g).map_err(anyhow::Error::msg)?;
+        c.stale_at_commit = g.stale(&h.versions[&doc]);
+        ensure!(
+            !c.stale_at_commit || matches!(c.submission, Submission::Propose(_)),
+            "STALE_DEPENDENCY"
+        );
+        put(&tx, IDS, c.id.as_str(), &doc)?;
+    }
     h.action(identity, doc, event.clone())?;
     let entry = Entry {
         schema: 2,
@@ -179,11 +242,22 @@ pub(super) fn record(db: &Database, identity: Identity, doc: Id, event: Event) -
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis()
             .try_into()?,
-        actor: "local-owner".into(),
+        actor: author(&event),
         save: None,
         action: Some((identity, doc, event)),
     };
-    write_entry(&tx, entry)?;
+    write_entry(&tx, &entry)?;
+    if let Some((_, _, Event::Submit(c))) = &entry.action {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        ensure!(
+            deadline.as_ref().is_some_and(Permit::valid)
+                && now >= c.at
+                && now < h.access.grants[&c.grant].expires,
+            "NOT_FOUND_OR_FORBIDDEN"
+        );
+    }
     tx.commit()?;
     Ok(h.seq)
 }
@@ -191,6 +265,13 @@ pub(super) fn record(db: &Database, identity: Identity, doc: Id, event: Event) -
 impl History {
     fn action(&mut self, identity: Identity, doc: Id, event: Event) -> Result<()> {
         let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
+        if let Event::Submit(c) = &event {
+            ensure!(
+                fingerprint(identity, c)? == c.hash
+                    && self.snapshot.owners.insert(c.id, doc).is_none(),
+                "协作身份或摘要冲突"
+            );
+        }
         ensure!(
             self.access
                 .apply(event, d, &self.versions[&doc], identity.generation),
@@ -225,6 +306,12 @@ impl History {
             .or_insert_with(|| Versions::empty(id));
         *versions = versions.next(old, &doc, &prefix)?;
         validate_body(&doc)?;
+        ensure!(
+            issued
+                .iter()
+                .all(|id| !self.access.children.contains_key(id)),
+            "协作身份冲突"
+        );
         ensure!(
             !doc.title.trim().is_empty()
                 && self
@@ -333,7 +420,12 @@ impl History {
                 entry.schema == 2
                     && entry.seq == seq
                     && entry.previous == hash
-                    && entry.actor == "local-owner",
+                    && entry.actor
+                        == entry
+                            .action
+                            .as_ref()
+                            .map(|(_, _, event)| author(event))
+                            .unwrap_or_else(|| "local-owner".into()),
                 "日志顺序不符"
             );
             hash = digest(bytes.value());

@@ -216,3 +216,86 @@ fn hidden_run_has_no_count_or_alias() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn disconnect_and_revoke_before_and_after_commit() -> Result<()> {
+    use libraline_core::collaboration::{Append, Report, Submission};
+    use std::os::unix::net::UnixStream;
+    let dir = tempdir()?;
+    let service = Arc::new(NoteService::create(dir.path())?);
+    let (_, _, doc, task, _) = fixture(&service)?;
+    let generation = service.identity().generation;
+    let mut prior = None;
+    for outcome in ["disconnect", "revoke", "committed"] {
+        let (desk, client) = UnixStream::pair()?;
+        let peer = service.transport_peer(&desk)?;
+        let mut preview = service.preview(&peer, doc, task)?;
+        preview.toggle_write();
+        let vector = preview.grant().vector();
+        let grant = service.approve(preview)?;
+        let op = format!("{grant}.attempt");
+        let input = Submission::Append(Append {
+            parent_block_id: task,
+            expected_rev: 1,
+            kind: Report::Question,
+            text: "核对？".into(),
+            op_id: op.clone(),
+            dependency_vector: vector,
+        });
+        let seq = service.history(None)?.seq;
+        if let Some(old) = prior.take() {
+            assert!(service.contribute(&peer, old).is_err());
+        }
+        prior = Some(input.clone());
+        if outcome == "disconnect" {
+            let hold = service.store.pause();
+            let p = peer.clone();
+            let req = input.clone();
+            let s = service.clone();
+            let worker = std::thread::spawn(move || s.contribute(&p, req));
+            let start = Instant::now();
+            while service.live.try_lock().is_ok() {
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::yield_now();
+            }
+            client.shutdown(std::net::Shutdown::Both)?;
+            drop(client);
+            drop(hold);
+            assert!(worker.join().unwrap().is_err());
+            assert_eq!(service.history(None)?.seq, seq);
+            assert!(service.audit(generation, peer.actor(), &op)?.is_none());
+        } else if outcome == "revoke" {
+            service.revoke(grant)?;
+            assert!(service.contribute(&peer, input.clone()).is_err());
+            assert_eq!(service.history(None)?.seq, seq + 1);
+        } else {
+            let receipt = service.contribute(&peer, input.clone())?;
+            service.disconnect(&peer);
+            assert_eq!(
+                service.audit(generation, peer.actor(), &op)?.unwrap().id,
+                receipt
+            );
+            assert_eq!(service.history(None)?.seq, seq + 1);
+        }
+        service.disconnect(&peer);
+        assert!(service.contribute(&peer, input).is_err());
+        service.revoke(grant)?;
+    }
+    drop(service);
+    let service = NoteService::open(dir.path())?;
+    let h = service.history(None)?;
+    assert_eq!(h.access.operations.len(), 1);
+    let c = &h.access.children[&h.access.order[0]];
+    assert_eq!(
+        &service
+            .audit(generation, c.actor, c.submission.op())?
+            .unwrap(),
+        c
+    );
+    assert!(
+        service
+            .audit(fresh()?, c.actor, c.submission.op())?
+            .is_none()
+    );
+    Ok(())
+}
