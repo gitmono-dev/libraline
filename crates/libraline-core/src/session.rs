@@ -158,10 +158,12 @@ struct Record {
     positions: BTreeMap<ViewId, (View, View)>,
 }
 pub struct Session {
+    lineage: Arc<()>,
     doc: Document,
     views: BTreeMap<ViewId, View>,
     undo: Vec<Record>,
     redo: Vec<Record>,
+    allocated: BTreeSet<Id>,
     saved: Option<u64>,
 }
 impl Session {
@@ -171,11 +173,22 @@ impl Session {
             views: BTreeMap::new(),
             undo: vec![],
             redo: vec![],
+            lineage: Arc::new(()),
+            allocated: BTreeSet::new(),
             saved,
         }
     }
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+    pub fn lineage(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.lineage)
+    }
+    pub fn saved_revision(&self) -> Option<u64> {
+        self.saved
+    }
+    pub fn allocated(&self) -> &BTreeSet<Id> {
+        &self.allocated
     }
     pub fn dirty(&self) -> bool {
         self.saved != Some(self.doc.revision)
@@ -503,6 +516,14 @@ impl<R: Entropy> Workspace<R> {
         self.views.insert(v, id);
         Ok(v)
     }
+    pub fn acknowledge(&mut self, id: Id, base: Option<u64>, revision: u64) -> Result<()> {
+        let s = self.docs.get_mut(&id).ok_or(Error::Missing)?;
+        if s.saved != base || revision > s.doc.revision || base.is_some_and(|old| old >= revision) {
+            return Err(Error::Stale);
+        }
+        s.saved = Some(revision);
+        Ok(())
+    }
     pub fn session(&self, v: ViewId) -> Result<&Session> {
         self.docs
             .get(self.views.get(&v).ok_or(Error::Missing)?)
@@ -582,6 +603,7 @@ impl<R: Entropy> Workspace<R> {
         };
         let s = self.docs.get_mut(&id).unwrap();
         s.commit(v, ops, &mut pool)?;
+        s.allocated.extend(&pool.new);
         self.issued.extend(pool.new);
         Ok(s.doc.revision)
     }

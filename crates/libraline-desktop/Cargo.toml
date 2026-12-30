@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+libraline-store = { path = "../libraline-store" }
+anyhow = "1"
 libraline-core = { path = "../libraline-core" }
 unicode-segmentation.workspace = true
 libraline-editor = { path = "../libraline-editor" }
@@ -16,6 +18,8 @@ ratex-parser = { version = "=0.1.16", default-features = false }
 ratex-layout = { version = "=0.1.16", default-features = false }
 
 [dev-dependencies]
+libraline-store = { path = "../libraline-store", features = ["test-support"] }
+tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"], default-features = false }
 
 [dependencies.image]

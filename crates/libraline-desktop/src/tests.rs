@@ -271,6 +271,9 @@ fn long_zoom_and_peer_scroll(cx: &mut TestAppContext) {
 #[gpui::test]
 fn actual_cross_block_copy(cx: &mut TestAppContext) {
     let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+
     f.input(cx, "ABC");
     f.keys(cx, "enter tab");
     f.input(cx, "DEF");
@@ -280,6 +283,15 @@ fn actual_cross_block_copy(cx: &mut TestAppContext) {
     assert_eq!(f.state(cx).1, ["ABC", "DEF"]);
     f.keys(cx, "cmd-shift-z");
     assert_eq!(f.doc(cx).blocks[3].depth, 2);
+    let d = f.doc(cx);
+    assert_ne!(d.blocks[0].id, d.blocks[2].id);
+    assert_ne!(d.blocks[1].id, d.blocks[3].id);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), d);
 }
 #[gpui::test]
 fn soft_break_and_direction(cx: &mut TestAppContext) {
@@ -717,6 +729,8 @@ fn book_import(cx: &mut TestAppContext) {
         })
         .collect::<Vec<_>>();
     let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
     let count = rows.len();
     let start = std::time::Instant::now();
     f.update(cx, |h, _, cx| {
@@ -780,6 +794,17 @@ fn book_import(cx: &mut TestAppContext) {
             .sum::<usize>(),
         start.elapsed()
     );
+    let expected = f.doc(cx);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let clock = std::time::Instant::now();
+    f.attach(cx, &dir, false);
+    assert!(f.doc(cx) == expected);
+    eprintln!("redb reopen and compare {:?}", clock.elapsed());
+    f.keys(cx, "cmd-d");
+    f.compare_styles(cx);
 }
 
 #[gpui::test]
@@ -1430,4 +1455,177 @@ fn link_keeps_styled_space(cx: &mut TestAppContext) {
     f.compare_styles(cx);
     f.keys(cx, "cmd-j cmd-z");
     assert_eq!(f.doc(cx).blocks, old.blocks);
+}
+impl Fixture {
+    fn attach(&self, cx: &mut TestAppContext, dir: &tempfile::TempDir, create: bool) {
+        let store = if create {
+            libraline_store::Store::create(dir.path())
+        } else {
+            libraline_store::Store::open(dir.path())
+        }
+        .unwrap();
+        self.update(cx, |h, w, cx| {
+            h.attach(dir.path().to_owned(), store, w, cx).unwrap()
+        });
+    }
+    fn settle(&self, cx: &mut TestAppContext) {
+        let start = std::time::Instant::now();
+        while self.update(cx, |h, _, _| !h.disk.pending.is_empty()) {
+            assert!(start.elapsed().as_secs() < 10);
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(5))
+        }
+    }
+    fn dirty(&self, cx: &mut TestAppContext) -> bool {
+        self.update(cx, |h, _, _| {
+            h.workspace.session(h.active().id).unwrap().dirty()
+        })
+    }
+}
+#[gpui::test]
+fn disk_two_panes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.update(cx,|h,_,cx|{
+ h.html=Some("<h2>标题</h2><ul><li data-checked='true'><b>甲</b><ul><li><a href='https://example.invalid'>乙</a></li></ul></li></ul><pre> code\n  line</pre>".into());
+ cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));
+ });
+    f.keys(cx, "cmd-v cmd-d cmd-j");
+    let frozen = f.doc(cx);
+    let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+    f.keys(cx, "cmd-s cmd-j cmd-s");
+    assert!(f.update(cx, |h, _, _| h.disk.pending.len() == 1
+        && h.status.contains("未重复")));
+    f.input(cx, "后续输入");
+    let newer = f.doc(cx);
+    assert!(newer.revision > frozen.revision);
+    f.keys(cx, "cmd-w");
+    assert!(!f.update(cx, |h, w, cx| h.request_exit(w, cx)));
+    drop(hold);
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&frozen.id],
+            frozen
+        );
+        assert_eq!(
+            h.workspace.session(h.active().id).unwrap().saved_revision(),
+            Some(frozen.revision)
+        );
+    });
+    f.keys(cx, "cmd-w");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Quit)));
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm.is_none()));
+    assert_eq!(newer, f.doc(cx));
+    f.keys(cx, "cmd-d cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.attach(cx, &other, true);
+    assert_ne!(f.doc(cx).id, newer.id);
+    f.input(cx, "其他工作区");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), newer);
+    assert!(!f.dirty(cx));
+    f.keys(cx, "cmd-d");
+    f.compare_styles(cx);
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .workspace
+            .session(h.active().id)
+            .unwrap()
+            .history()),
+        (0, 0)
+    );
+}
+#[gpui::test]
+fn disk_image_formula_and_retry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.keys(cx, "cmd-d");
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(3, 4)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = bytes.into_inner();
+    let image = Raster::decode(bytes.clone()).unwrap();
+    let key = image.key.clone();
+    f.update(cx, |h, w, cx| {
+        let s = h
+            .workspace
+            .session(h.active().id)
+            .unwrap()
+            .view(h.active().id)
+            .unwrap()
+            .selection
+            .unwrap();
+        h.stage_image(s, image, "图片".into(), cx).unwrap();
+        h.focus(w, cx);
+    });
+    f.keys(cx, "enter right");
+    f.op(cx, Op::Formula);
+    f.input(cx, "x^2");
+    f.keys(cx, "enter");
+    let expected = f.doc(cx);
+    let bad = Id::encode([31; 12]);
+    f.update(cx, |h, _, cx| {
+        let v = h.active().id;
+        let d = h.workspace.session(v).unwrap().doc();
+        h.workspace
+            .edit(
+                v,
+                d.revision,
+                vec![Edit::Replace(
+                    d.blocks[0].id,
+                    0..0,
+                    Body(vec![libraline_core::Span::Page {
+                        document: bad,
+                        label: "未保存".into(),
+                    }]),
+                )],
+            )
+            .unwrap();
+        h.sync(cx)
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    assert!(f.update(cx, |h, _, _| {
+        h.status.contains("请先保存")
+            && h.disk
+                .store
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .images
+                .is_empty()
+    }));
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, expected.blocks);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    let saved = f.doc(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), saved);
+    assert!(
+        saved.blocks[0]
+            .content
+            .body
+            .0
+            .iter()
+            .any(|s| matches!(s,libraline_core::Span::Formula(v) if v=="x^2"))
+    );
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.assets.borrow().images[&key].bytes, bytes)
+    });
 }

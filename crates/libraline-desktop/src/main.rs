@@ -1,3 +1,5 @@
+mod disk;
+use disk::{Disk, Intent};
 mod assets;
 mod media;
 #[cfg(debug_assertions)]
@@ -32,6 +34,12 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Save,
+    OpenWorkspace,
+    CreateWorkspace,
+    SaveDirty,
+    DiscardAll,
+    CancelExit,
     Style(Format),
     New,
     Show(usize),
@@ -80,6 +88,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    disk: Disk,
     #[cfg(debug_assertions)]
     probe: bool,
     assets: Rc<RefCell<Assets>>,
@@ -108,6 +117,7 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
 impl Desktop {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            disk: Disk::default(),
             #[cfg(debug_assertions)]
             probe: false,
             assets: Default::default(),
@@ -129,6 +139,11 @@ impl Desktop {
             this.prepare_probe(w, cx).unwrap();
             this.sync(cx);
         }
+        let weak = cx.weak_entity();
+        w.on_window_should_close(cx, move |w, cx| {
+            weak.update(cx, |h, cx| h.request_exit(w, cx))
+                .unwrap_or(true)
+        });
         this.focus(w, cx);
         this
     }
@@ -149,8 +164,12 @@ impl Desktop {
         view.update(cx, |v, cx| {
             v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)
         });
+        let entity = view.entity_id();
         cx.on_focus(&view.read(cx).focus_handle(cx), w, move |this, _, cx| {
-            if let Some(i) = this.tabs[this.tab].iter().position(|p| p.id == id) {
+            if let Some(i) = this.tabs[this.tab]
+                .iter()
+                .position(|p| p.id == id && p.view.entity_id() == entity)
+            {
                 this.side = i;
                 cx.notify();
             }
@@ -158,7 +177,11 @@ impl Desktop {
         .detach();
         cx.subscribe(&view, move |this, _, e: &RichDocumentEvent, cx| {
             if let RichDocumentEvent::ViewportChanged { scroll_y, .. } = e
-                && let Some(p) = this.tabs.iter_mut().flatten().find(|p| p.id == id)
+                && let Some(p) = this
+                    .tabs
+                    .iter_mut()
+                    .flatten()
+                    .find(|p| p.id == id && p.view.entity_id() == entity)
             {
                 p.y = *scroll_y;
                 if let Some((top, _)) = p.map.anchor(p.view.read(cx))
@@ -191,7 +214,10 @@ impl Desktop {
         })
         .detach();
         cx.observe_in(&view, w, move |this, v, w, cx| {
-            let Some(i) = this.tabs[this.tab].iter().position(|p| p.id == id) else {
+            let Some(i) = this.tabs[this.tab]
+                .iter()
+                .position(|p| p.id == id && p.view.entity_id() == entity)
+            else {
                 return;
             };
             if v.read(cx).focus_handle(cx).is_focused(w) && this.side != i {
@@ -291,6 +317,7 @@ impl Desktop {
             }
             self.prune |= self.workspace.session(id)?.history().1 > 0;
             let next = self.workspace.edit(id, rev, changes)?;
+            self.disk.confirm = None;
             if empty && let Some(b) = self.workspace.session(id)?.doc().blocks.first() {
                 let caret = Selection::caret(Point::new(b.id, b.content.body.len()));
                 self.workspace
@@ -374,6 +401,9 @@ impl Desktop {
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.status.clear();
+        if !matches!(op, Op::DiscardAll | Op::SaveDirty) {
+            self.disk.confirm = None;
+        }
         self.prune |= matches!(op, Op::Copy | Op::CopyTree)
             || self
                 .workspace
@@ -516,6 +546,24 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            Save | SaveDirty => {
+                if let Err(e) = if matches!(op, Save) {
+                    self.save_active(w, cx)
+                } else {
+                    self.save_dirty(w, cx)
+                } {
+                    self.status = format!("未保存 · {e:#}")
+                }
+            }
+            OpenWorkspace => self.intent(Intent::Open, false, w, cx),
+            CreateWorkspace => self.intent(Intent::Create, false, w, cx),
+            CancelExit => self.disk.confirm = None,
+            DiscardAll => {
+                if let Some(intent) = self.disk.confirm {
+                    self.intent(intent, true, w, cx)
+                }
+            }
+
             CodeBlock => {
                 if s.anchor.block != at {
                     return Err(Error::Range);
@@ -609,7 +657,7 @@ impl Desktop {
                     self.tabs[self.tab].remove(self.side);
                     self.side = 0
                 } else {
-                    self.status = "草稿仅在内存中 · 已保留最后一栏".into()
+                    self.intent(Intent::Quit, false, w, cx)
                 }
             }
             Rename | Source => {

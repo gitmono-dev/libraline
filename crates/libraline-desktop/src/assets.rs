@@ -6,12 +6,7 @@ use gpui_rich::{
 };
 use libraline_core::{Error, Result, Span};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    io::{Cursor, Read},
-    path::Path,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, io::Read, path::Path, sync::Arc};
 
 #[derive(Clone)]
 pub struct Raster {
@@ -33,22 +28,12 @@ impl Raster {
         Self::decode(bytes)
     }
     pub fn decode(bytes: Vec<u8>) -> Result<Self> {
-        if bytes.len() > 16 << 20 {
-            return Err(Error::Range);
-        }
-        let reader = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|_| Error::Range)?;
-        let format = match reader.format() {
-            Some(image::ImageFormat::Png) => ImageFormat::Png,
-            Some(image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+        let (format, size) = libraline_store::validate_image(&bytes)?;
+        let format = match format {
+            image::ImageFormat::Png => ImageFormat::Png,
+            image::ImageFormat::Jpeg => ImageFormat::Jpeg,
             _ => return Err(Error::Range),
         };
-        let size = reader.into_dimensions().map_err(|_| Error::Range)?;
-        if size.0 == 0 || size.1 == 0 || u64::from(size.0) * u64::from(size.1) > 16_000_000 {
-            return Err(Error::Range);
-        }
-        image::load_from_memory(&bytes).map_err(|_| Error::Range)?;
         Ok(Self {
             key: format!("{:x}", Sha256::digest(&bytes)),
             bytes,

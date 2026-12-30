@@ -230,6 +230,7 @@ impl Desktop {
     }
     pub fn pick_image(&self, s: Selection, w: &mut Window, cx: &mut Context<Self>) {
         let (id, rev) = (self.active().id, self.active().map.revision);
+        let origin = self.active().view.entity_id();
         let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: false,
@@ -253,7 +254,8 @@ impl Desktop {
                 .spawn(async move { Raster::read(&path) })
                 .await;
             let _ = weak.update_in(cx, |h, w, cx| {
-                if h.active().id != id
+                if h.active().view.entity_id() != origin
+                    || h.active().id != id
                     || h.active().map.revision != rev
                     || h.field.is_some()
                     || h.active().marked

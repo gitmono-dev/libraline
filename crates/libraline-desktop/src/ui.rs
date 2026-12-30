@@ -57,7 +57,14 @@ impl Desktop {
             return;
         }
         if cmd && key == "q" {
-            cx.quit();
+            self.intent(Intent::Quit, false, w, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.disk.confirm.is_some() && key == "escape" {
+            self.act(Op::CancelExit, w, cx);
+            cx.stop_propagation();
             return;
         }
         if let Some(f) = &self.field {
@@ -89,6 +96,8 @@ impl Desktop {
             return;
         }
         let op = match (cmd, shift, key) {
+            (true, false, "s") => Op::Save,
+            (true, false, "o") => Op::OpenWorkspace,
             (true, false, "k") => Op::Link,
             (true, true, "e") => Op::CodeBlock,
             (true, false, "b") => Op::Style(Format::Bold),
@@ -199,11 +208,22 @@ impl Render for Desktop {
             .overflow_x_scroll()
             .bg(rgb(0xf2f5f7))
             .child(div().px_2().text_lg().child("LibraLine"))
-            .child(button("＋ 新建", New, false, cx));
+            .child(button("新工作区", CreateWorkspace, false, cx))
+            .child(button("打开 ⌘O", OpenWorkspace, false, cx))
+            .child(button("保存 ⌘S", Save, false, cx))
+            .child(button("＋ 文档", New, false, cx));
         for (i, t) in self.tabs.iter().enumerate() {
             let name = &self.workspace.session(t[0].id).unwrap().doc().title;
             tabs = tabs.child(button(
-                format!("{}  {name}", i + 1),
+                format!(
+                    "{}  {name}{}",
+                    i + 1,
+                    if self.workspace.session(t[0].id).unwrap().dirty() {
+                        " •"
+                    } else {
+                        ""
+                    }
+                ),
                 Show(i),
                 i == self.tab,
                 cx,
@@ -231,6 +251,21 @@ impl Render for Desktop {
                 }),
             )
             .child(tabs);
+        if self.disk.confirm.is_some() {
+            let dirty = self
+                .tabs
+                .iter()
+                .filter(|t| self.workspace.session(t[0].id).unwrap().dirty())
+                .count();
+            root = root.child(
+                bar()
+                    .child(format!("工作区有 {dirty} 份未保存文档"))
+                    .child(button("保存一份并留在此处", SaveDirty, true, cx))
+                    .child(button("放弃全部并继续", DiscardAll, false, cx))
+                    .child(button("取消 Esc", CancelExit, false, cx)),
+            );
+        }
+
         if let Some(f) = &self.field {
             root = root.child(
                 bar()
@@ -436,7 +471,19 @@ impl Render for Desktop {
                 .text_sm()
                 .text_color(rgb(0x587080))
                 .child(format!(
-                    "内存草稿   ·   r{}    {}    {}",
+                    "{}  ·  {}  ·  r{}    {}    {}",
+                    self.disk
+                        .path
+                        .file_name()
+                        .and_then(|v| v.to_str())
+                        .unwrap_or("未选工作区"),
+                    if self.disk.pending.contains_key(&d.id) {
+                        "保存中"
+                    } else if session.dirty() {
+                        "未保存"
+                    } else {
+                        "已保存"
+                    },
                     d.revision,
                     if p.marked {
                         "正在组合输入"
