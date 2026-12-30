@@ -3146,6 +3146,7 @@ name = "libraline-core"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "markdown",
  "serde",
  "serde_json",
  "unicode-segmentation",
@@ -3190,9 +3191,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64",
  "image",
  "libraline-core",
  "redb",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -12,7 +12,7 @@ pub enum Intent {
 }
 #[derive(Default)]
 pub struct Disk {
-    pub store: Option<Store>,
+    pub store: Option<std::sync::Arc<Store>>,
     pub path: PathBuf,
     pub pending: BTreeMap<Id, Id>,
     pub uncertain: std::collections::BTreeSet<Id>,
@@ -125,7 +125,7 @@ impl Desktop {
                     let result = result.and_then(|(path, store)| {
                         if action == Intent::FirstSave {
                             h.disk.path = path;
-                            h.disk.store = Some(store);
+                            h.disk.store = Some(store.into());
                             h.save_active(w, cx)
                         } else {
                             h.attach(path, store, w, cx)
@@ -186,7 +186,7 @@ impl Desktop {
         self.returns.clear();
         self.prune = false;
         self.disk = Disk {
-            store: Some(store),
+            store: Some(store.into()),
             path,
             ..Default::default()
         };
@@ -294,7 +294,7 @@ impl Desktop {
             ensure!(
                 r.id == request
                     && r.doc == doc
-                    && Some(r.identity) == self.disk.store.as_ref().map(Store::identity),
+                    && Some(r.identity) == self.disk.store.as_deref().map(Store::identity),
                 "回执不匹配"
             );
             self.workspace.acknowledge(doc, base, r.revision)?;
@@ -303,5 +303,91 @@ impl Desktop {
             Ok(rev) => format!("{name} · 已保存 r{rev}"),
             Err(e) => format!("{name} · 保存失败，草稿保留 · {e:#}"),
         }
+    }
+}
+
+fn picker(file: bool, prompt: &'static str) -> gpui_kit::PathPromptOptions {
+    gpui_kit::PathPromptOptions {
+        files: file,
+        directories: !file,
+        multiple: false,
+        prompt: Some(prompt.into()),
+    }
+}
+impl Desktop {
+    pub fn exchange(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked() || !self.disk.uncertain.is_empty() {
+            self.status = "请先完成输入或确认保存结果".into();
+            return;
+        }
+        let store = self.disk.store.clone();
+        let session = self.workspace.session(self.active().id).unwrap();
+        let id = session.doc().id;
+        let prompt = match op {
+            Op::Restore => "选择工作区 JSON 备份",
+            Op::Export if store.is_some() && !session.dirty() => "导出当前已保存文档到此目录",
+            Op::Backup if store.is_some() && self.dirty_tab().is_none() => {
+                "备份全部已保存文档到此目录"
+            }
+            Op::Export => {
+                self.status = "请先保存当前文档".into();
+                return;
+            }
+            _ => {
+                self.status = "请先保存所有文档".into();
+                return;
+            }
+        };
+        // While choosing, saves and workspace switches are blocked. Later edits
+        // stay dirty and never leak into this committed snapshot.
+        self.disk.choosing = true;
+        let choice = cx.prompt_for_paths(picker(matches!(op, Op::Restore), prompt));
+        cx.spawn_in(w, async move |weak, cx| {
+            let result: Fallible<Option<PathBuf>> = async {
+                let Some(path) = choice.await??.and_then(|v| v.into_iter().next()) else {
+                    return Ok(None);
+                };
+                let dest = if matches!(op, Op::Restore) {
+                    let next = weak.update(cx, |_, cx| {
+                        cx.prompt_for_paths(picker(false, "恢复到空目录"))
+                    })?;
+                    let Some(dir) = next.await??.and_then(|v| v.into_iter().next()) else {
+                        return Ok(None);
+                    };
+                    Some(dir)
+                } else {
+                    None
+                };
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Some(dir) = dest {
+                            return Store::restore_backup(&path, &dir).map(Some);
+                        }
+                        let store = store.context("未打开工作区")?;
+                        if matches!(op, Op::Export) {
+                            store.export_markdown(id, &path)
+                        } else {
+                            store.backup(&path)
+                        }
+                        .map(Some)
+                    })
+                    .await
+            }
+            .await;
+            let _ = weak.update_in(cx, |h, w, cx| {
+                h.disk.choosing = false;
+                h.status = match result {
+                    Ok(None) => "已取消".into(),
+                    Ok(Some(p)) if matches!(op, Op::Restore) => {
+                        format!("恢复成功，⌘O 打开其所在目录 · {}", p.display())
+                    }
+                    Ok(Some(p)) => format!("已导出操作开始时的保存版本 · {}", p.display()),
+                    Err(e) => format!("文件操作失败 · {e:#}"),
+                };
+                h.focus(w, cx);
+                cx.notify()
+            });
+        })
+        .detach()
     }
 }

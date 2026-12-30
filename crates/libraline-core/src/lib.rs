@@ -176,3 +176,4 @@ pub enum Edit {
     Format(Selection, Format),
     Toggle(Id),
 }
+pub mod markdown;

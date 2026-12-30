@@ -141,6 +141,9 @@ impl Desktop {
             (true, true, "l") => Op::CopyRef,
 
             (true, false, "s") => Op::Save,
+            (true, true, "m") => Op::Export,
+            (true, true, "s") => Op::Backup,
+            (true, true, "o") => Op::Restore,
             (true, false, "o") => Op::OpenWorkspace,
             (true, false, "k") => Op::Link,
             (true, true, "e") => Op::CodeBlock,
@@ -256,6 +259,9 @@ impl Render for Desktop {
             .child(button("新工作区", CreateWorkspace, false, cx))
             .child(button("打开 ⌘O", OpenWorkspace, false, cx))
             .child(button("保存 ⌘S", Save, false, cx))
+            .child(button("导出 MD", Export, false, cx))
+            .child(button("备份", Backup, false, cx))
+            .child(button("恢复", Restore, false, cx))
             .child(button("＋ 文档", New, false, cx));
         for (i, t) in self.tabs.iter().enumerate() {
             let name = &self.workspace.session(t[0].id).unwrap().doc().title;

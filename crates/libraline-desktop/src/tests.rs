@@ -803,6 +803,16 @@ fn book_import(cx: &mut TestAppContext) {
     f.attach(cx, &dir, false);
     assert!(f.doc(cx) == expected);
     eprintln!("redb reopen and compare {:?}", clock.elapsed());
+    let export = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let file = store.export_markdown(expected.id, export.path()).unwrap();
+    let md = std::fs::read_to_string(file).unwrap();
+    assert_eq!(md.lines().filter(|l| l.starts_with("- ")).count(), count);
+    let archive = store.backup(export.path()).unwrap();
+    libraline_store::Store::restore_backup(&archive, copy.path()).unwrap();
+    f.attach(cx, &copy, false);
+    assert!(f.doc(cx) == expected);
     let term = if count > 100 { "开源" } else { "中文" };
     let ids = input
         .lines()
@@ -2591,4 +2601,66 @@ fn search_thousand(cx: &mut TestAppContext) {
         });
     }
     assert!(f.doc(cx) == old);
+}
+
+#[gpui::test]
+fn exchange_pickers_and_dirty_guards(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "备份原文");
+    f.keys(cx, "cmd-shift-s");
+    assert!(!cx.did_prompt_for_paths());
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let saved = f.doc(cx);
+    f.keys(cx, "cmd-shift-m");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(!f.update(cx, |h, _, _| h.disk.choosing));
+    for key in ["cmd-shift-m", "cmd-shift-s"] {
+        f.keys(cx, key);
+        cx.simulate_path_prompt_response(|opt| {
+            assert!(opt.directories);
+            Some(vec![dest.path().to_owned()])
+        });
+        cx.run_until_parked();
+        assert!(
+            f.update(cx, |h, _, _| h.status.contains("已导出")),
+            "{}",
+            f.update(cx, |h, _, _| h.status.clone())
+        );
+    }
+    assert!(
+        dest.path()
+            .join(format!("LibraLine-{}/note.md", saved.id))
+            .is_file()
+    );
+    f.keys(cx, "cmd-n");
+    f.input(cx, "保留草稿");
+    let draft = f.doc(cx);
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-shift-s");
+    assert!(!cx.did_prompt_for_paths());
+    f.op(cx, Op::Show(1));
+    for cancel in [true, false] {
+        f.keys(cx, "cmd-shift-o");
+        cx.simulate_path_prompt_response(|opt| {
+            assert!(opt.files);
+            Some(vec![dest.path().join("workspace.json")])
+        });
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| (!cancel).then(|| vec![restored.path().to_owned()]));
+        cx.run_until_parked();
+        assert_eq!(f.doc(cx), draft);
+        assert!(f.dirty(cx));
+        assert_eq!(
+            restored.path().join(libraline_store::FILE).exists(),
+            !cancel
+        );
+    }
+    let copy = libraline_store::Store::open(restored.path()).unwrap();
+    assert_eq!(copy.snapshot().unwrap().docs[&saved.id], saved);
 }

@@ -12,3 +12,4 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+markdown="1"

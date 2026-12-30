@@ -86,6 +86,8 @@ fn cross_document() -> Result<()> {
     drop(s);
     let s = Store::open(dir.path())?;
     assert_eq!(s.snapshot()?, Snapshot::default());
+    let empty = tempdir()?;
+    assert!(submit(&roundtrip(&s, empty.path())?, &b, None).is_err());
     submit(&s, &a, None)?;
     let mut w = s.snapshot()?.hydrate()?;
     let view = w.open(a.id)?;
@@ -98,6 +100,8 @@ fn cross_document() -> Result<()> {
     assert!(s.submit(rejected.clone())?.recv_blocking()?.is_err());
     assert!(s.receipt(rejected.id)?.is_none());
     assert_eq!(s.snapshot()?, before);
+    let pre = tempdir()?;
+    assert!(submit(&roundtrip(&s, pre.path())?, &b, None).is_err());
     w.history_step(view, 2, true)?;
     a = w.session(view)?.doc().clone();
     assert!(submit(&s, &a, Some(2)).is_err());
@@ -130,6 +134,9 @@ fn cross_document() -> Result<()> {
     let s = Store::open(dir.path())?;
     assert!(submit(&s, &fake, Some(4)).is_err());
     let snap = s.snapshot()?;
+    let post = tempdir()?;
+    let copy = roundtrip(&s, post.path())?;
+    assert!(submit(&copy, &fake, Some(4)).is_err());
     assert_eq!(snap.docs, Map::from([(a.id, a), (b.id, b)]));
     assert!(snap.hydrate()?.issued().contains(&target));
     let mut missing = snap.clone();
@@ -391,6 +398,30 @@ fn refuse_invalid_resources_before_commit() -> Result<()> {
         q.images.insert(key.clone(), data.clone());
         s.submit(q)?.recv_blocking()??;
         assert_eq!(s.snapshot()?.images[&key], data);
+        let restored = tempdir()?;
+        let copy = roundtrip(&s, restored.path())?;
+        let output = tempdir()?;
+        let file = copy.export_markdown(doc(n).id, output.path())?;
+        let md = fs::read_to_string(&file)?;
+        let ext = if n == 6 { "png" } else { "jpg" };
+        let relative = format!("images/{key}.{ext}");
+        assert!(md.contains(&format!("![图]({relative})")));
+        assert_eq!(fs::read(file.parent().unwrap().join(relative))?, data);
+        assert_eq!(
+            fs::read_dir(file.parent().unwrap().join("images"))?.count(),
+            1
+        );
+        for fragment in [
+            "[x] ## 标题",
+            "  - [【高亮：~~***文👩🏽‍💻***~~】](<https://example.invalid/>)",
+            "公式 ",
+            "x^2",
+            "rust",
+            "    a",
+            "  \tb ",
+        ] {
+            assert!(md.contains(fragment), "{md}");
+        }
     }
     let expected = s.snapshot()?;
     drop(s);
@@ -439,7 +470,7 @@ fn version(n: u8, revision: u64, caller: u8) -> Document {
 }
 fn matrix(shared: bool) -> Result<()> {
     let dir = tempdir()?;
-    let store = Store::create(dir.path())?;
+    let store = restored_empty(dir.path())?;
     let gate = std::sync::Barrier::new(8);
     let finished = AtomicBool::new(false);
     let (calls, reads) = thread::scope(|scope| {
@@ -533,7 +564,7 @@ fn wait_started(t: &Ticket) {
 #[test]
 fn queue_limits_and_pending_confirmation() -> Result<()> {
     let dir = tempdir()?;
-    let s = Store::create(dir.path())?;
+    let s = restored_empty(dir.path())?;
     let barrier = s.db.begin_write()?;
     let q = Request::new(s.identity(), None, doc(1))?;
     let first = s.submit(q.clone())?;
@@ -581,7 +612,7 @@ fn queue_limits_and_pending_confirmation() -> Result<()> {
 #[test]
 fn disconnected_replay() -> Result<()> {
     let dir = tempdir()?;
-    let s = Store::create(dir.path())?;
+    let s = restored_empty(dir.path())?;
     let req = Request::new(s.identity(), None, doc(1))?;
     let barrier = s.db.begin_write()?;
     let t = s.submit(req.clone())?;
@@ -658,5 +689,107 @@ fn process_lost_response() -> Result<()> {
     assert_eq!(s.submit(q)?.recv_blocking()??, receipt);
     assert_eq!(count(&s)?, 1);
     assert_eq!(s.snapshot()?.docs[&receipt.doc], doc(1));
+    Ok(())
+}
+
+fn roundtrip(s: &Store, dest: &Path) -> Result<Store> {
+    let files = tempdir()?;
+    let backup = s.backup(files.path())?;
+    let before = fs::read(&backup)?;
+    Store::restore_backup(&backup, dest)?;
+    assert_eq!(before, fs::read(&backup)?);
+    let copy = Store::open(dest)?;
+    assert_eq!(copy.snapshot()?, s.snapshot()?);
+    assert_eq!(copy.identity().workspace, s.identity().workspace);
+    assert_ne!(copy.identity().generation, s.identity().generation);
+    assert_eq!(count(&copy)?, 0);
+    let old = Request::new(s.identity(), None, doc(51))?;
+    assert!(
+        copy.submit(old)?
+            .recv_blocking()?
+            .unwrap_err()
+            .to_string()
+            .contains("世代")
+    );
+    assert_eq!(copy.snapshot()?, s.snapshot()?);
+    Ok(copy)
+}
+fn restored_empty(dir: &Path) -> Result<Store> {
+    let source = tempdir()?;
+    roundtrip(&Store::create(source.path())?, dir)
+}
+
+#[test]
+fn reject_partial_and_bad_archives() -> Result<()> {
+    let dir = tempdir()?;
+    let output = tempdir()?;
+    let dest = tempdir()?;
+    let s = Store::create(dir.path())?;
+    submit(&s, &doc(1), None)?;
+    let path = s.backup(output.path())?;
+    let bytes = fs::read(&path)?;
+    assert!(s.backup(output.path()).is_err());
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(fs::read_dir(output.path())?.count(), 1);
+    let keep = dest.path().join("keep");
+    fs::write(&keep, "unchanged")?;
+    assert!(Store::restore_backup(&path, dest.path()).is_err());
+    assert_eq!(fs::read_to_string(&keep)?, "unchanged");
+    let empty = tempdir()?;
+    for n in 0..11 {
+        let mut v: serde_json::Value = decode(&bytes)?;
+        match n {
+            0 => v["format"] = 2.into(),
+            1 => v["schema"] = 2.into(),
+            2 => v["rich"] = 2.into(),
+            3 => {
+                let d = v["documents"][0].clone();
+                v["documents"].as_array_mut().unwrap().push(d)
+            }
+            4 => v["issued"][1] = v["issued"][0].clone(),
+            5 => {
+                v["documents"][0]["blocks"][1]["id"] = v["documents"][0]["blocks"][0]["id"].clone()
+            }
+            6 => v["documents"][0]["blocks"][1]["depth"] = 3.into(),
+            7 => v["images"] = serde_json::json!([["invalid", "AAAA"]]),
+            8 => v["issued"][0][1] = fresh()?.to_string().into(),
+            9 => v["documents"][0]["title"] = " ".into(),
+            _ => v = serde_json::Value::Null,
+        }
+        fs::write(&path, encode(&v)?)?;
+        assert!(Store::restore_backup(&path, empty.path()).is_err(), "{n}");
+        assert_eq!(fs::read_dir(empty.path())?.count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn backup_preserves_full_revision_domain() -> Result<()> {
+    let dir = tempdir()?;
+    let s = Store::create(dir.path())?;
+    for (n, revision) in [(1, 0), (8, u64::MAX)] {
+        let mut d = doc(n);
+        d.revision = revision;
+        submit(&s, &d, None)?;
+    }
+    let target = tempdir()?;
+    let copy = roundtrip(&s, target.path())?;
+    let mut w = copy.snapshot()?.hydrate()?;
+    let fresh = w.open(doc(1).id)?;
+    w.edit(
+        fresh,
+        0,
+        vec![libraline_core::Edit::Rename("新标题".into())],
+    )?;
+    let max = w.open(doc(8).id)?;
+    assert_eq!(
+        w.edit(
+            max,
+            u64::MAX,
+            vec![libraline_core::Edit::Rename("不可溢出".into())]
+        ),
+        Err(libraline_core::Error::Overflow)
+    );
+    assert_eq!(w.session(max)?.doc().revision, u64::MAX);
     Ok(())
 }
