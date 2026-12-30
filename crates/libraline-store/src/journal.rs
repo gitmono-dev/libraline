@@ -571,6 +571,7 @@ impl History {
                     .access
                     .ended
                     .extend(state.access.grants.keys().copied());
+                state.access.candidates.freeze();
                 state.receipts.clear();
             }
         }
@@ -636,6 +637,13 @@ impl Store {
         let mut h = History::replay(&tx, seq)?;
         if seq.is_none() {
             h.load_projection(&tx)
+        } else {
+            // Preserve old source records but apply current withdrawals in
+            // the same read transaction, even when inspecting an earlier Note.
+            h.access
+                .candidates
+                .overlay(&History::replay(&tx, None)?.access.candidates);
+            h.access.candidates.freeze();
         }
         Ok(h)
     }

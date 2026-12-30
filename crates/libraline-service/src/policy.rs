@@ -37,6 +37,7 @@ struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Live {
+    pub(crate) previous: std::collections::BTreeSet<Id>,
     checked: Option<u64>,
     shares: std::collections::BTreeSet<Id>,
     peers: BTreeMap<Id, Binding>,
@@ -46,6 +47,7 @@ pub(crate) struct Live {
 }
 impl Live {
     pub(crate) fn freeze(&self, h: &mut History) {
+        h.access.candidates.frozen.extend(&self.previous);
         h.access.frozen.extend(
             h.access
                 .shares

@@ -582,6 +582,13 @@ impl Render for Desktop {
         {
             return root.child(bar().text_sm().child(self.status.clone()));
         }
+        if self.board.memory == Some(d.id)
+            && self.field.is_none()
+            && self.delegation.is_none()
+            && let Some(h) = &self.board.current
+        {
+            root = root.child(note_memory(h, d.id, session.dirty(), cx));
+        }
         if let Some(panel) = &self.delegation {
             use delegation::{Choice as C, Panel};
             let mut header = bar().id("grant-header").overflow_x_scroll().child(button(
@@ -1168,4 +1175,104 @@ fn task_records(
         panel = panel.child(row);
     }
     panel
+}
+
+fn note_memory(
+    h: &libraline_store::journal::History,
+    doc: Id,
+    dirty: bool,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
+    use libraline_core::collaboration::Submission;
+    let v = &h.versions[&doc];
+    let a = &h.access;
+    let column = |name: &'static str| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .id(name)
+            .h(px(188.))
+            .overflow_y_scroll()
+            .px_3()
+            .child(div().text_color(rgb(0x176a5e)).child(name))
+    };
+    let mut originals = column("来源 · 已保存");
+    let mut candidates = column("本地候选 · 仅本人");
+    let mut decisions = column("本人确认的决定");
+    let rows = a.candidates(doc, v);
+    if rows.is_empty() {
+        candidates = candidates.child(div().child("暂无可用候选"))
+    }
+    for c in rows {
+        let key = c.identity;
+        let id = key.source;
+        let author = if c.agent.is_some() { "Agent" } else { "本人" };
+        let source = match a.children.get(&id).map(|child| &child.submission) {
+            Some(Submission::Append(r)) => Some(r.text.clone()),
+            _ => h.snapshot.docs[&doc]
+                .block(id)
+                .ok()
+                .and_then(libraline_core::access::excerpt),
+        };
+        originals = originals.child(div().py_1().child(format!(
+            "{author} · {id} r{}　{}",
+            key.revision,
+            source.unwrap_or_default()
+        )));
+        let mode = if a.candidates.frozen.contains(&id) {
+            "仅供核对 · 复用冻结"
+        } else {
+            "未确认"
+        };
+        candidates = candidates.child(
+            div()
+                .py_1()
+                .child(format!(
+                    "{author} · {mode} · {id} r{}　{}",
+                    key.revision, c.text
+                ))
+                .child(button(
+                    format!("撤回候选 {id}"),
+                    Op::Suppress(key),
+                    false,
+                    cx,
+                )),
+        );
+    }
+    for id in &a.order {
+        if a.grants[&a.children[id].grant].document != doc {
+            continue;
+        }
+        if let Some(card) = a.card(*id, v)
+            && let Some(r) = card.decision()
+        {
+            decisions = decisions.child(div().py_1().child(format!(
+                "{} · {} v{}　{}",
+                if card.stale { "待复核" } else { "已确认" },
+                r.decision.unwrap(),
+                card.reviews.len(),
+                r.text
+            )));
+        }
+    }
+    div()
+        .flex_none()
+        .bg(rgb(0xf2f7f7))
+        .text_sm()
+        .child(
+            bar()
+                .child(button("收起记忆", Op::CloseMemory, false, cx))
+                .child(if dirty {
+                    "仅显示持久版本 · 尚未核对草稿"
+                } else {
+                    "当前文档 · 撤回同时隐藏同工作区重复摘录，保留原文"
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .child(originals)
+                .child(candidates)
+                .child(decisions),
+        )
 }

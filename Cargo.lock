@@ -3149,6 +3149,8 @@ dependencies = [
  "markdown",
  "serde",
  "serde_json",
+ "sha2",
+ "unicode-normalization",
  "unicode-segmentation",
 ]
 

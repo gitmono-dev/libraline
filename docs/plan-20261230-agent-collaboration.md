@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-20 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:50:48 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-20a 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 17:03:32 UTC |
 
 ## 目标与事实基线
 
@@ -251,13 +251,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-20a · 自动提炼并抑制已撤回候选
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　日常任务、未确认的 Agent 结果、重复摘录、已撤回候选与后来的独立决定
 - 改动范围　service 投影规则、store 抑制事件与备份、desktop 当前文档记忆视图
 - 验收条件
-  - [ ] 无须逐项批准即可在保存后看到来源明确的候选，Agent 无法经 recall 取到它。
-  - [ ] 撤回后原文不变，重提炼、旧事件回放、重建、同源改版及恢复包含撤回事件的备份都不能把它重新用作指导。
-  - [ ] 后续明确决定单独评估，旧备份恢复不自动复用。
+  - [x] 无须逐项批准即可在保存后看到来源明确的候选，Agent 无法经 recall 取到它。
+  - [x] 撤回后原文不变，重提炼、旧事件回放、重建、同源改版及恢复包含撤回事件的备份都不能把它重新用作指导。
+  - [x] 后续明确决定单独评估，旧备份恢复不自动复用。
 - 验证方法　记录前后来源摘要、候选集合与召回结果，跨规则版本重建并比较。
 - 回滚　暂停投影与召回，保留 Note 撤回事件，检查原文及历史。
 
@@ -348,6 +348,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 16:19:32 UTC | LL-19 · 基线 f93196f0ac472ea0db8cee3b49ab76e4f6d430c6343a091a5dce7c42060b20f3 | macOS arm64 · 同版清单 c0bc6e5579c90d838660a443e71e7c51ebed6d82c27c61c5e46b8265cc6cb75a | R1 agy PASS，Codex 发现切焦误批，另修 Release 不提供按钮定位。R2 fmt、Clippy、Debug 170/170、Release 168/168，另各离线双客户端通过。GPUI 双栏异步审批、组合输入、切焦与并发重提、重开恢复通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:39:24 UTC | LL-19a · 基线 5f4b1f10161819c96fdc2661d6a04044c56f1380a28f692be70a402ed3d7b65e | macOS arm64 · 同版清单 9875bd998e9a36708d8b31bc4554ca5eceec6bbc0d43ccc233f6dc7f8625fd78 | R1 至 R3 修正改稿隐含依赖、重派状态、备份跨世代及修改要求可交付校验。R4 fmt、Clippy、Debug 174/174、Release 172/172，另各离线双客户端通过。双栏原子完成和重开、两轮改稿、恢复和重派通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:50:48 UTC | LL-20 · 基线 1dd587a9ce99e50abd42c1e0baa4da6694d13fc1df611ebbda6f010c18fd8d07 | macOS arm64 · 同版清单 0f01ce5ac96c0f99a7c132f46590a29165af502c2c97ae3a760eaa92074cc5d0 | R1 agy PASS，Codex 发现空闲连接未关闭，另更新审批版本断言。R2 fmt、Clippy、Debug 177/177、Release 175/175，另各离线双客户端通过。验证预览、受限召回、索引缺失及重建、撤回、替代、重启与空闲断开。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 17:03:32 UTC | LL-20a · 基线 d68d807c4768d66d513b9afa95e0de79ef8cfa71730048cdb8094f4b87d490ff | macOS arm64 · 同版清单 14e955ce0298545446c0ceb1bb9400abfa7b5509d9ef3eedbe5224cc938fcf42 | R1、R2 agy PASS，Codex 发现旧规则重放及凭证过滤边界。R3 fmt、Clippy、Debug 183/183、Release 181/181，另各离线双客户端通过。覆盖旧规则撤回、跨版跨文档、同源派生抑制、重建、备份恢复及富文本过滤。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

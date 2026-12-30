@@ -332,6 +332,9 @@ impl Desktop {
                     if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
                         h.finished(doc, request, base, outcome);
+                        if h.board.memory == Some(doc) && h.memory(doc, None).is_err() {
+                            h.board.memory = None;
+                        }
                         if let Some((d, t)) = h.board.task
                             && doc == d
                             && h.open_board(d, t).is_err()

@@ -874,3 +874,121 @@ fn recall_scope_watermark_rebuild_and_revocation() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn owner_only_candidates_withdrawal_survives_versions_history_and_backups() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Report, Submission},
+        review::Action,
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, v, doc, task, b) = fixture(&s)?;
+    let p = s.register_peer()?;
+    let mut preview = s.preview(&p, doc, task)?;
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    s.approve(preview)?;
+    let child = s.contribute(
+        &p,
+        Submission::Append(Append {
+            parent_block_id: task,
+            expected_rev: 1,
+            kind: Report::Result,
+            text: "绿色方案。后半句".into(),
+            op_id: format!("{}.result", g.id),
+            dependency_vector: g.vector(),
+        }),
+    )?;
+    let other = w.create("其他")?;
+    let view = w.open(other)?;
+    w.edit(
+        view,
+        0,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("检查交付ａ。另一句")
+            },
+        )],
+    )?;
+    s.submit(s.prepare(w.session(view)?, Default::default())?)?
+        .recv_blocking()??;
+    let before = s.history(None)?;
+    let rows = before.access.candidates(doc, &before.versions[&doc]);
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows.iter().any(|c| c.text == "绿色方案"
+            && c.identity.source == child
+            && c.agent == Some(g.actor))
+    );
+    assert!(!format!("{rows:?}").contains("CANARY"));
+    assert_eq!(
+        before
+            .access
+            .candidates(other, &before.versions[&other])
+            .len(),
+        1
+    );
+    let key = rows
+        .iter()
+        .find(|c| c.identity.source == task)
+        .unwrap()
+        .identity;
+    let old_file = tempdir()?;
+    let old = s.backup(old_file.path())?;
+    assert!(s.project(&p, |v| v.memory.is_empty()).unwrap());
+    assert!(s.suppress(other, key).is_err());
+    let mut wrong = key;
+    wrong.revision += 1;
+    assert!(s.suppress(doc, wrong).is_err());
+    s.suppress(doc, key)?;
+    assert!(s.suppress(doc, key).is_err());
+    let after = s.history(None)?;
+    assert_eq!(before.seq + 1, after.seq);
+    assert_eq!(before.snapshot, after.snapshot);
+    assert_eq!(before.versions, after.versions);
+    let check = |h: &History| {
+        let visible = h.access.candidates(doc, &h.versions[&doc]);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].identity.source, b);
+        assert!(h.access.candidates(other, &h.versions[&other]).is_empty());
+        assert_eq!(
+            h.access.children[&child].submission,
+            before.access.children[&child].submission
+        );
+    };
+    check(&after);
+    check(&s.history(Some(before.seq))?);
+    w.edit(v, 2, vec![Edit::Replace(task, 0..0, "新版".into())])?;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    s.revoke(g.id)?;
+    let cards = proposal(&s, &s.register_peer()?, doc, task)?;
+    s.review(doc, &cards["first"], 3, Action::Accept, "检查交付 A".into())?;
+    s.store.clear_recall()?;
+    s.rebuild_recall()?;
+    let rebuilt = s.history(None)?;
+    check(&rebuilt);
+    let card = rebuilt
+        .access
+        .card(cards["first"].child.id, &rebuilt.versions[&doc])
+        .unwrap();
+    assert_eq!(card.decision().unwrap().text, "检查交付 A");
+    assert!(rebuilt.recall.unwrap().is_empty());
+    let out = tempdir()?;
+    let copy = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
+    drop(s);
+    for path in [dir.path(), copy.path()] {
+        check(&NoteService::open(path)?.history(None)?)
+    }
+    let early = tempdir()?;
+    NoteService::restore_backup(&old, early.path())?;
+    let old = NoteService::open(early.path())?.history(None)?;
+    assert!(old.access.candidates.frozen.contains(&task));
+    assert!(old.access.candidates.frozen.contains(&child));
+    assert!(old.recall.unwrap().is_empty());
+    Ok(())
+}

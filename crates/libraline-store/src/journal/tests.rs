@@ -223,3 +223,66 @@ fn image_bytes_are_visible_from_first_reference_and_survive_removal() -> Result<
     assert_eq!(assets(&current.snapshot.docs[&id]).next(), None);
     Ok(())
 }
+
+#[test]
+fn legacy_suppression_replays_under_new_extractor_and_after_restore() -> Result<()> {
+    let dir = tempdir()?;
+    let store = Store::create_v2(dir.path())?;
+    let mut w = Workspace::default();
+    let doc = w.create("规则重放")?;
+    let v = w.open(doc)?;
+    w.edit(
+        v,
+        0,
+        ["旧摘要…补充", "旧摘要", "银行卡 PIN：1234"]
+            .map(|s| {
+                Edit::Insert(
+                    Default::default(),
+                    Content {
+                        kind: libraline_core::Kind::Decision,
+                        ..Content::from(s)
+                    },
+                )
+            })
+            .to_vec(),
+    )?;
+    let source = w.session(v)?.doc().blocks[2].id;
+    store
+        .submit(Request::from_session(store.identity(), w.session(v)?)?)?
+        .recv_blocking()??;
+    let h = store.history(None)?;
+    let candidates = h.access.candidates(doc, &h.versions[&doc]);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].text, "旧摘要");
+    let old = h.access.candidates.legacy_key(source).unwrap();
+    assert_eq!(old.rule, 1);
+    assert_ne!(old.key, candidates[0].identity.key);
+    let mut forged = old;
+    forged.key = [0; 32];
+    assert!(store.record(doc, Event::Suppress(forged)).is_err());
+    store.record(doc, Event::Suppress(old))?;
+    let earlier = store.history(Some(1))?;
+    assert!(
+        earlier
+            .access
+            .candidates(doc, &earlier.versions[&doc])
+            .is_empty()
+    );
+    let out = tempdir()?;
+    let copy = tempdir()?;
+    Store::restore_v2(&store.backup(out.path())?, copy.path())?;
+    drop(store);
+    for path in [dir.path(), copy.path()] {
+        let restored = Store::open_v2(path)?;
+        restored.rebuild_recall()?;
+        let latest = restored.history(None)?;
+        assert_eq!(latest.snapshot, h.snapshot);
+        assert!(
+            latest
+                .access
+                .candidates(doc, &latest.versions[&doc])
+                .is_empty()
+        );
+    }
+    Ok(())
+}

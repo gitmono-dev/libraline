@@ -71,6 +71,7 @@ pub enum Event {
     Approve(Grant),
     Share(crate::memory::Share),
     Unshare(Id),
+    Suppress(crate::candidate::Suppression),
     End(Id),
     Review(crate::review::Review),
     Transition(crate::workflow::Transition),
@@ -78,6 +79,7 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Access {
+    pub candidates: crate::candidate::Candidates,
     /// A read-only overlay for owner views. Never replayed as a withdrawal.
     pub frozen: Set<Id>,
     pub shares: Map<Id, crate::memory::Share>,
@@ -96,6 +98,7 @@ pub struct Access {
 }
 impl Access {
     pub fn observe(&mut self, d: &Document, v: &Versions) {
+        self.candidates.observe(d, v);
         for b in &d.blocks {
             if let (Some(text), Some(revision)) = (excerpt(b), v.block(b.id)) {
                 self.catalog
@@ -150,6 +153,7 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
+            Event::Suppress(s) => self.candidates.suppress(d.id, s),
             Event::Share(s) => self.publish(s, d, v),
             Event::Unshare(id) => {
                 self.shares.get(&id).is_some_and(|s| s.document == d.id)
@@ -218,6 +222,7 @@ impl Access {
                 {
                     self.supersedes.insert(c.id, old.proposal);
                 }
+                self.candidates.child(d.id, &c, v.ancestors(&g.clips));
                 self.operations.insert(key, c.id);
                 self.order.push(c.id);
                 self.children.insert(c.id, *c);

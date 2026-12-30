@@ -42,6 +42,9 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Memory,
+    CloseMemory,
+    Suppress(libraline_core::candidate::Suppression),
     Collaborate,
     HideBoard,
     Share(Id, usize, Id, u64),
@@ -699,6 +702,9 @@ impl Desktop {
         }
         let mut ops = vec![];
         match op {
+            Memory => return self.memory(d.id, None),
+            CloseMemory => self.board.memory = None,
+            Suppress(key) => return self.memory(d.id, Some(key)),
             Collaborate => return self.open_board(d.id, at),
             Transition(change) => return self.begin_transition(change, cx),
             Share(proposal, version, target, rev) => {

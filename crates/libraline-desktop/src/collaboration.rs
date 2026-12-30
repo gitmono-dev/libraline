@@ -10,6 +10,7 @@ use libraline_store::{Identity, journal::History};
 
 #[derive(Default)]
 pub struct Board {
+    pub memory: Option<Id>,
     pub task: Option<(Id, Id)>,
     pub current: Option<History>,
     pub queued: Option<History>,
@@ -121,6 +122,28 @@ impl Desktop {
         })
         .detach();
     }
+    pub fn memory(
+        &mut self,
+        doc: Id,
+        suppression: Option<libraline_core::candidate::Suppression>,
+    ) -> Result<()> {
+        let owner = self.disk.store.as_ref().ok_or(Error::Dirty)?;
+        if let Some(s) = suppression {
+            if self.board.memory != Some(doc) {
+                return Err(Error::Stale);
+            }
+            owner.suppress(doc, s).map_err(|_| Error::Stale)?;
+            self.status = "已撤回候选及重复摘录，原文和历史不变".into();
+        }
+        let h = owner.history(None).map_err(|_| Error::Missing)?;
+        if !h.versions.contains_key(&doc) {
+            return Err(Error::Dirty);
+        }
+        self.board.current = Some(h);
+        self.board.memory = Some(doc);
+        self.board.task = None;
+        Ok(())
+    }
     pub fn open_board(&mut self, doc: Id, task: Id) -> Result<()> {
         let owner = self.disk.store.as_ref().ok_or(Error::Dirty)?;
         let h = owner.history(None).map_err(|_| Error::Missing)?;
@@ -133,6 +156,7 @@ impl Desktop {
         {
             return Err(Error::Structure);
         }
+        self.board.memory = None;
         self.board.task = Some((doc, task));
         self.board.current = Some(h);
         Ok(())
@@ -231,6 +255,7 @@ impl Desktop {
                 .kind,
             Kind::Task { done: true }
         );
+        self.board.memory = None;
         self.board.task = Some((doc, task));
         self.board.current = Some(h);
         self.begin_transition(

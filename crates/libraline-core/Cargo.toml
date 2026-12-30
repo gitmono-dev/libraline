@@ -9,6 +9,8 @@ publish.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 unicode-segmentation.workspace = true
+unicode-normalization = "0.1"
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true

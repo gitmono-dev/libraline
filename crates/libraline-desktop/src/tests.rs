@@ -3480,3 +3480,41 @@ fn summary_requires_preview_of_exact_bytes(cx: &mut TestAppContext) {
             .contains(&share.id)
     );
 }
+
+#[gpui::test]
+fn memory_is_a_saved_projection_not_an_edit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "核对报价。后一句");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "记忆");
+    f.keys(cx, "enter");
+    let rows = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        assert_eq!(h.board.memory, Some(d.id));
+        let h = h.board.current.as_ref().unwrap();
+        h.access
+            .candidates(d.id, &h.versions[&d.id])
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let old = f.update(cx, rows);
+    assert_eq!(old[0].text, "核对报价");
+    f.keys(cx, "home");
+    f.input(cx, "新增");
+    assert_eq!(old, f.update(cx, rows));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let new = f.update(cx, rows);
+    assert_ne!(old[0].identity.revision, new[0].identity.revision);
+    let saved = f.doc(cx);
+    f.op(cx, Op::Suppress(old[0].identity));
+    assert_eq!(new, f.update(cx, rows));
+    f.op(cx, Op::Suppress(new[0].identity));
+    assert!(f.update(cx, rows).is_empty());
+    assert_eq!(saved, f.doc(cx));
+}

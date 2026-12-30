@@ -22,10 +22,14 @@ impl NoteService {
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
+        let store = Store::open_v2(dir)?;
+        let mut live = policy::Live::default();
+        live.previous
+            .extend(store.history(None)?.snapshot.owners.keys());
         Ok(Self {
             notifications: Default::default(),
-            live: Default::default(),
-            store: Store::open_v2(dir)?,
+            live: std::sync::Mutex::new(live),
+            store,
         })
     }
     pub fn listen(&self) -> async_channel::Receiver<()> {
@@ -44,10 +48,18 @@ impl NoteService {
     pub fn history(&self, as_of: Option<u64>) -> Result<History> {
         let live = self.live.lock().unwrap();
         let mut h = self.store.history(as_of)?;
-        if as_of.is_none() {
-            live.freeze(&mut h)
-        }
+        live.freeze(&mut h);
         Ok(h)
+    }
+    pub fn suppress(
+        &self,
+        doc: libraline_core::Id,
+        source: libraline_core::candidate::Suppression,
+    ) -> Result<()> {
+        self.store
+            .record(doc, libraline_core::access::Event::Suppress(source))?;
+        self.changed();
+        Ok(())
     }
     pub fn prepare(&self, session: &Session, images: BTreeMap<String, Vec<u8>>) -> Result<Request> {
         let mut req = Request::from_session(self.identity(), session)?;
