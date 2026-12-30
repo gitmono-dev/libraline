@@ -98,6 +98,21 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if self
+            .field
+            .as_ref()
+            .is_some_and(|f| f.review.is_some() && !f.view.read(cx).focus_handle(cx).is_focused(w))
+        {
+            let Some(i) = self.tabs[self.tab]
+                .iter()
+                .position(|p| p.view.read(cx).focus_handle(cx).is_focused(w))
+            else {
+                return;
+            };
+            self.side = i;
+            self.field = None;
+            cx.notify();
+        }
         if let Some(f) = &self.field {
             if f.view
                 .update(cx, |v, cx| v.marked_text_range(w, cx))
@@ -286,6 +301,9 @@ impl Render for Desktop {
         use Op::*;
         #[cfg(target_os = "macos")]
         self.measure_frame(w, cx);
+        if !self.tabs.iter().flatten().any(|p| p.marked) && self.field.is_none() {
+            self.board.flush();
+        }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
         let d = session.doc();
@@ -401,7 +419,9 @@ impl Render for Desktop {
         if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
-                    .child(if f.search.is_some() {
+                    .child(if let Some(r) = &f.review {
+                        r.label()
+                    } else if f.search.is_some() {
                         "搜索工作区"
                     } else if let Some(detail) = &f.detail {
                         detail.label()
@@ -524,7 +544,11 @@ impl Render for Desktop {
             }
             root = root.child(header).child(results);
         }
-        if self.field.as_ref().is_some_and(|f| f.palette.is_none()) {
+        if self
+            .field
+            .as_ref()
+            .is_some_and(|f| f.palette.is_none() && f.review.is_none())
+        {
             return root.child(bar().text_sm().child(self.status.clone()));
         }
         if let Some(panel) = &self.delegation {
@@ -671,6 +695,30 @@ impl Render for Desktop {
                             .child(d.block(id).unwrap().content.body.plain()),
                     );
             }
+            let overlay = self.board.task.and_then(|(doc, task)| {
+                if doc != d.id
+                    || i != self.side
+                    || self.field.is_some()
+                    || self.delegation.is_some()
+                    || !pane.map.rows.contains(&task)
+                    || !d
+                        .block(task)
+                        .is_ok_and(|b| matches!(b.content.kind, Kind::Task { .. }))
+                {
+                    return None;
+                }
+                let top = pane.map.attachment_top(pane.view.read(cx), task)?;
+                Some(task_records(
+                    self,
+                    task,
+                    doc,
+                    session.dirty()
+                        || !self.disk.pending.is_empty()
+                        || self.tabs.iter().flatten().any(|p| p.marked),
+                    top,
+                    cx,
+                ))
+            });
             panes = panes.child(
                 div()
                     .flex()
@@ -693,7 +741,9 @@ impl Render for Desktop {
                         )
                         .flex_1()
                         .size_full(),
-                    ),
+                    )
+                    .relative()
+                    .children(overlay),
             )
         }
         let state = if self.disk.uncertain.contains(&d.id) {
@@ -717,6 +767,30 @@ impl Render for Desktop {
                 .text_sm()
                 .text_color(rgb(0x708294))
                 .child(div().flex_1().truncate().child(hint.to_string()))
+                .when_some(
+                    current.and_then(|b| {
+                        self.board
+                            .current
+                            .as_ref()?
+                            .access
+                            .children
+                            .values()
+                            .any(|c| c.task == b.id)
+                            .then_some(b.id)
+                    }),
+                    |bar, _| {
+                        bar.child(button(
+                            if session.dirty() {
+                                "协作 · 尚未核对草稿"
+                            } else {
+                                "协作记录"
+                            },
+                            Collaborate,
+                            false,
+                            cx,
+                        ))
+                    },
+                )
                 .child(format!("{} 块", d.blocks.len()))
                 .child(button(state, Save, false, cx)),
         );
@@ -823,4 +897,120 @@ impl Render for Desktop {
         }
         root
     }
+}
+
+fn task_records(
+    h: &Desktop,
+    task: Id,
+    doc: Id,
+    dirty: bool,
+    top: f32,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
+    use libraline_core::{collaboration::Submission, review::Action};
+    let mut panel = div()
+        .id("task-records")
+        .absolute()
+        .top(px(top))
+        .left(px(44.))
+        .right(px(15.))
+        .max_h(px(235.))
+        .overflow_y_scroll()
+        .shadow_lg()
+        .rounded_md()
+        .bg(rgb(0xf5f9fb))
+        .occlude()
+        .p_2()
+        .text_sm();
+    let cards = h.board.cards(doc, task);
+    panel = panel.child(
+        bar()
+            .id("review-head")
+            .overflow_x_scroll()
+            .child(button("收起协作", Op::HideBoard, false, cx))
+            .child(format!(
+                "任务 {task} · {} 条记录{}",
+                cards.len(),
+                if dirty { " · 尚未核对草稿" } else { "" }
+            )),
+    );
+    for card in cards {
+        let child = &card.child;
+        let id = child.id;
+        let mut row = div()
+            .border_t_1()
+            .border_color(rgb(0xdce8ee))
+            .px_3()
+            .py_2()
+            .child(div().text_xs().text_color(rgb(0x536a79)).child(format!(
+                    "Agent {} · {} UTC · {}{}",
+                    child.actor,
+                    chrono::DateTime::from_timestamp(child.at as i64, 0)
+                        .unwrap_or_default()
+                        .format("%Y-%m-%d %H:%M:%S"),
+                    child.submission.op(),
+                    if card.stale {
+                        " · 依据已变更，请重新委派"
+                    } else {
+                        ""
+                    }
+                )));
+        for clip in &card.basis {
+            row = row.child(div().text_color(rgb(0x637381)).child(format!(
+                "依据 {} r{}　{}",
+                clip.block, clip.revision, clip.text
+            )));
+        }
+        match &child.submission {
+            Submission::Propose(p) => {
+                row = row
+                    .child(div().child(format!("建议　{}", p.suggestion)))
+                    .child(div().child(format!("下一步　{}", p.next_step)));
+            }
+            Submission::Append(a) => {
+                use libraline_core::collaboration::Report::*;
+                let label = match a.kind {
+                    Rationale => "理由",
+                    Progress => "进展",
+                    Question => "问题",
+                    Result => "结果",
+                };
+                row = row.child(div().child(format!("{label}　{}", a.text)))
+            }
+        }
+        for (index, r) in card.reviews.iter().enumerate() {
+            let label = match r.action {
+                Action::Accept => "已确认决定",
+                Action::Replace => "已替代决定",
+                Action::Reject => "已驳回",
+                Action::Withdraw => "已撤回",
+            };
+            row = row.child(div().pl_3().text_color(rgb(0x166756)).child(format!(
+                "{label} · v{}　{}",
+                index + 1,
+                r.text
+            )));
+        }
+        if !dirty {
+            let mut controls = bar().id(format!("review-{id}")).overflow_x_scroll();
+            for (action, label) in [
+                (Action::Accept, "接受"),
+                (Action::Reject, "驳回"),
+                (Action::Replace, "替代"),
+                (Action::Withdraw, "撤回"),
+            ] {
+                if card.allowed(action) {
+                    controls = controls.child(button(
+                        label,
+                        Op::Review(id, card.reviews.len(), action),
+                        action == Action::Accept,
+                        cx,
+                    ));
+                }
+            }
+            row = row.child(controls)
+        }
+        panel = panel.child(row);
+    }
+    panel
 }

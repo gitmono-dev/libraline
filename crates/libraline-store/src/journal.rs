@@ -233,6 +233,11 @@ pub(super) fn record(
         );
         put(&tx, IDS, c.id.as_str(), &doc)?;
     }
+    if let Event::Review(r) = &event
+        && r.action == libraline_core::review::Action::Accept
+    {
+        put(&tx, IDS, r.decision.context("缺少决定身份")?.as_str(), &doc)?;
+    }
     h.action(identity, doc, event.clone())?;
     let entry = Entry {
         schema: 2,
@@ -265,6 +270,17 @@ pub(super) fn record(
 impl History {
     fn action(&mut self, identity: Identity, doc: Id, event: Event) -> Result<()> {
         let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
+        if let Event::Review(r) = &event
+            && r.action == libraline_core::review::Action::Accept
+        {
+            ensure!(
+                self.snapshot
+                    .owners
+                    .insert(r.decision.context("缺少决定身份")?, doc)
+                    .is_none(),
+                "决定身份冲突"
+            );
+        }
         if let Event::Submit(c) = &event {
             ensure!(
                 fingerprint(identity, c)? == c.hash
@@ -309,7 +325,12 @@ impl History {
         ensure!(
             issued
                 .iter()
-                .all(|id| !self.access.children.contains_key(id)),
+                .all(|id| !self.access.children.contains_key(id)
+                    && !self
+                        .access
+                        .reviews
+                        .values()
+                        .any(|items| items.first().is_some_and(|r| r.decision == Some(*id)))),
             "协作身份冲突"
         );
         ensure!(

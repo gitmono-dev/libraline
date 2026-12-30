@@ -154,6 +154,7 @@ fn crash_during_revoke() -> Result<()> {
     if let Some(path) = std::env::var_os("LL15_CHILD") {
         let fault = Arc::new(AtomicI32::new(0));
         let s = NoteService {
+            notifications: Default::default(),
             store: Store::open_with_fault(Path::new(&path), fault.clone())?,
             live: Default::default(),
         };
@@ -297,5 +298,111 @@ fn disconnect_and_revoke_before_and_after_commit() -> Result<()> {
             .audit(fresh()?, c.actor, c.submission.op())?
             .is_none()
     );
+    Ok(())
+}
+
+fn proposal(
+    s: &NoteService,
+    p: &Peer,
+    doc: Id,
+    task: Id,
+) -> Result<BTreeMap<&'static str, libraline_core::review::Card>> {
+    use libraline_core::collaboration::{Propose, Submission};
+    let mut preview = s.preview(p, doc, task)?;
+    preview.toggle_write();
+    let vector = preview.grant().vector();
+    let grant = s.approve(preview)?;
+    let mut cards = BTreeMap::new();
+    for suffix in ["first", "second", "third"] {
+        let item = Submission::Propose(Propose {
+            block_id: task,
+            expected_rev: vector[0].1,
+            suggestion: "建议".into(),
+            next_step: "核对".into(),
+            op_id: format!("{grant}.{suffix}"),
+            read_set: vector.clone(),
+            dependency_vector: vector.clone(),
+        });
+        let id = s.contribute(p, item)?;
+        let h = s.history(None)?;
+        cards.insert(suffix, h.access.card(id, &h.versions[&doc]).unwrap());
+    }
+    Ok(cards)
+}
+#[test]
+fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> {
+    use libraline_core::review::Action::*;
+    let dir = tempdir()?;
+    let owner = Arc::new(NoteService::create(dir.path())?);
+    let (mut w, v, doc, task, _) = fixture(&owner)?;
+    let p = owner.register_peer()?;
+    let cards = proposal(&owner, &p, doc, task)?;
+    let before = owner.history(None)?;
+    let first = cards["first"].clone();
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let threads = ["决定甲", "决定乙"].map(|text| {
+        let s = owner.clone();
+        let card = first.clone();
+        let gate = gate.clone();
+        std::thread::spawn(move || {
+            gate.wait();
+            s.review(doc, &card, 2, Accept, text.into())
+        })
+    });
+    assert_eq!(
+        threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(Result::is_ok)
+            .count(),
+        1
+    );
+    let h = owner.history(None)?;
+    assert_eq!(h.seq, before.seq + 1);
+    assert_eq!(h.snapshot.docs, before.snapshot.docs);
+    assert_eq!(h.versions, before.versions);
+    let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
+    let decision = accepted.decision().unwrap().decision.unwrap();
+    assert_eq!(h.snapshot.owners[&decision], doc);
+    assert!(owner.review(doc, &first, 2, Reject, "晚到".into()).is_err());
+    owner.review(doc, &accepted, 2, Replace, "决定丙".into())?;
+    assert!(
+        owner
+            .review(doc, &accepted, 2, Withdraw, "旧版".into())
+            .is_err()
+    );
+    let h = owner.history(None)?;
+    let new = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
+    assert_eq!(new.decision().unwrap().decision, Some(decision));
+    owner.review(doc, &new, 2, Withdraw, "停止使用".into())?;
+    w.edit(v, 2, vec![Edit::Replace(task, 0..0, "修改".into())])?;
+    owner
+        .submit(owner.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    let old = cards["second"].clone();
+    assert!(owner.review(doc, &old, 2, Accept, "过期".into()).is_err());
+    assert!(owner.review(doc, &old, 3, Accept, "重试".into()).is_err());
+    owner.review(doc, &old, 3, Reject, "规则已改".into())?;
+    owner.revoke(first.child.grant)?;
+    let updated = proposal(&owner, &owner.register_peer()?, doc, task)?;
+    owner.review(doc, &updated["first"], 3, Accept, "新版本".into())?;
+    let h = owner.history(None)?;
+    assert!(
+        h.access
+            .card(cards["third"].child.id, &h.versions[&doc])
+            .unwrap()
+            .stale
+    );
+    assert_eq!(h.access.reviews[&first.child.id].len(), 3);
+    assert_eq!(h.access.reviews[&old.child.id].len(), 1);
+    let out = tempdir()?;
+    let dir2 = tempdir()?;
+    NoteService::restore_backup(&owner.backup(out.path())?, dir2.path())?;
+    drop(owner);
+    for path in [dir.path(), dir2.path()] {
+        let after = NoteService::open(path)?.history(None)?;
+        assert_eq!(after.access.reviews, h.access.reviews);
+        assert_eq!(after.snapshot, h.snapshot);
+    }
     Ok(())
 }

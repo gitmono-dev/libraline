@@ -171,6 +171,7 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            review: None,
             palette: None,
             search: None,
             source,

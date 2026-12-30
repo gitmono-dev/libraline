@@ -316,6 +316,7 @@ impl NoteService {
         };
         self.store
             .record_until(g.document, Event::Submit(Box::new(child)), Some(deadline))?;
+        self.changed();
         let receipt = self
             .audit(g.generation, g.actor, &op)?
             .context("STORE_UNAVAILABLE")?;
@@ -335,6 +336,39 @@ impl NoteService {
             .operations
             .get(&(generation, actor, op.to_owned()))
             .map(|id| h.access.children[id].clone()))
+    }
+}
+
+impl NoteService {
+    /// Owner-only CAS on the immutable proposal and current body.
+    pub fn review(
+        &self,
+        doc: Id,
+        card: &libraline_core::review::Card,
+        body: u64,
+        action: libraline_core::review::Action,
+        text: String,
+    ) -> Result<u64> {
+        use libraline_core::review::{Action, Review};
+        ensure!(card.allowed(action), "当前状态不允许此操作");
+        let decision = if action == Action::Accept {
+            Some(fresh()?)
+        } else {
+            card.decision().and_then(|r| r.decision)
+        };
+        let r = Review {
+            proposal: card.child.id,
+            task: card.child.task,
+            body,
+            expected: card.reviews.len() as u64,
+            action,
+            decision,
+            text,
+            at: now(),
+        };
+        let seq = self.store.record(doc, Event::Review(r))?;
+        self.changed();
+        Ok(seq)
     }
 }
 

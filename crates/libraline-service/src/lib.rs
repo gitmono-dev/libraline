@@ -9,21 +9,34 @@ use std::{collections::BTreeMap, path::Path};
 
 pub struct NoteService {
     store: Store,
+    notifications: std::sync::Mutex<Option<async_channel::Sender<()>>>,
     live: std::sync::Mutex<policy::Live>,
 }
 
 impl NoteService {
     pub fn create(dir: &Path) -> Result<Self> {
         Ok(Self {
+            notifications: Default::default(),
             live: Default::default(),
             store: Store::create_v2(dir)?,
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
         Ok(Self {
+            notifications: Default::default(),
             live: Default::default(),
             store: Store::open_v2(dir)?,
         })
+    }
+    pub fn listen(&self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        *self.notifications.lock().unwrap() = Some(tx);
+        rx
+    }
+    fn changed(&self) {
+        if let Some(tx) = self.notifications.lock().unwrap().as_ref() {
+            let _ = tx.try_send(());
+        }
     }
     pub fn identity(&self) -> Identity {
         self.store.identity()
@@ -90,6 +103,7 @@ impl NoteService {
         fault: std::sync::Arc<std::sync::atomic::AtomicI32>,
     ) -> Result<Self> {
         Ok(Self {
+            notifications: Default::default(),
             live: Default::default(),
             store: Store::open_with_fault(dir, fault)?,
         })

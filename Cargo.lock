@@ -3157,6 +3157,7 @@ name = "libraline-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "gpui-pre",
  "gpui-rich",
@@ -3202,6 +3203,7 @@ name = "libraline-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "getrandom 0.3.4",
  "libraline-core",
  "libraline-store",

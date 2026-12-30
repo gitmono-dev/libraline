@@ -135,6 +135,7 @@ impl Desktop {
                         if action == Intent::FirstSave {
                             h.disk.path = path;
                             h.disk.store = Some(store.into());
+                            h.watch_collaboration(cx);
                             h.save_active(w, cx)
                         } else {
                             h.attach(path, store, w, cx)
@@ -200,6 +201,7 @@ impl Desktop {
             path,
             ..Default::default()
         };
+        self.watch_collaboration(cx);
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
         self.sync(cx);
         self.focus(w, cx);
@@ -330,6 +332,12 @@ impl Desktop {
                     if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
                         h.finished(doc, request, base, outcome);
+                        if let Some((d, t)) = h.board.task
+                            && doc == d
+                            && h.open_board(d, t).is_err()
+                        {
+                            h.board.task = None;
+                        }
                         cx.notify();
                         return true;
                     }

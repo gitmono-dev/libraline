@@ -413,3 +413,16 @@ fn coordinates(t: &str) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(t)
     }
 }
+
+impl Projection {
+    pub fn attachment_top(&self, view: &RichDocumentView, task: core::Id) -> Option<f32> {
+        let rect = view.query(BlockBounds(self.target(task)?))?;
+        let port = view.query(ViewportBounds)?;
+        let bottom = f32::from(rect.origin.y + rect.size.height - port.origin.y);
+        let height = f32::from(port.size.height);
+        if bottom < 0. || bottom > height + f32::from(rect.size.height) {
+            return None;
+        }
+        Some(bottom.clamp(0., (height - 245.).max(0.)))
+    }
+}

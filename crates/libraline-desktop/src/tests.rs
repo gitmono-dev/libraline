@@ -3224,3 +3224,123 @@ fn close_or_quit_removes_waiting_endpoints(cx: &mut TestAppContext) {
         assert!(!path.exists());
     }
 }
+
+#[gpui::test]
+fn task_review_respects_split_drafts_and_ime(cx: &mut TestAppContext) {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-d cmd-j");
+    let d = f.doc(cx);
+    let task = d.blocks[0].id;
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let p = owner.register_peer().unwrap();
+    let mut preview = owner.preview(&p, d.id, task).unwrap();
+    preview.toggle_write();
+    let vector = preview.grant().vector();
+    let grant = owner.approve(preview).unwrap();
+    let submit = |suffix: &str| {
+        owner
+            .contribute(
+                &p,
+                Submission::Propose(Propose {
+                    block_id: task,
+                    expected_rev: vector[0].1,
+                    suggestion: "决定文字".into(),
+                    next_step: "再检查".into(),
+                    read_set: vector.clone(),
+                    dependency_vector: vector.clone(),
+                    op_id: format!("{grant}.{suffix}"),
+                }),
+            )
+            .unwrap()
+    };
+    let state = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let s = h.workspace.session(h.active().id).unwrap();
+        (
+            h.side,
+            s.history(),
+            h.tabs[h.tab]
+                .iter()
+                .map(|p| (s.view(p.id).unwrap().selection, p.y))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let before = f.update(cx, state);
+    f.op(cx, Op::Collaborate);
+    let id = submit("one");
+    cx.run_until_parked();
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.board.cards(d.id, task).len(), 1);
+        assert_eq!(h.board.task, Some((d.id, task)));
+    });
+    assert_eq!(before, f.update(cx, state));
+    // GPUI builds the selector map only with debug assertions.
+    #[cfg(debug_assertions)]
+    {
+        f.draw(cx);
+        let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+        let bounds = visual.debug_bounds("接受").expect("task overlay");
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        f.draw(cx);
+    }
+    #[cfg(not(debug_assertions))]
+    f.op(cx, Op::Review(id, 0, Action::Accept));
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx), d);
+    assert_eq!(owner.history(None).unwrap().access.reviews[&id].len(), 1);
+    assert_eq!(before, f.update(cx, state));
+    f.op(cx, Op::Review(id, 0, Action::Accept));
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    f.update(cx, |h, w, cx| {
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        })
+    });
+    let second = submit("two");
+    cx.run_until_parked();
+    f.update(cx, |h, w, cx| {
+        assert!(h.active().marked);
+        assert!(h.start_review(second, 0, Action::Accept, cx).is_err());
+        assert_eq!(h.board.cards(d.id, task).len(), 1);
+        h.active().view.update(cx, |v, cx| {
+            assert!(v.marked_text_range(w, cx).is_some());
+            v.replace_text_in_range(None, "你好", w, cx);
+        });
+    });
+    cx.run_until_parked();
+    f.update(cx, |h, _, cx| {
+        assert_eq!(h.board.cards(d.id, task).len(), 2);
+        assert_eq!(
+            h.start_review(second, 0, Action::Accept, cx),
+            Err(Error::Dirty)
+        );
+    });
+    assert_eq!(owner.history(None).unwrap().access.reviews.len(), 1);
+
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let third = submit("three");
+    cx.run_until_parked();
+    // Edits make the proposal stale. Test the same focus boundary on a rejection.
+    f.op(cx, Op::Review(third, 0, Action::Reject));
+    f.input(cx, "调整范围");
+    f.update(cx, |h, w, cx| {
+        assert!(h.field.as_ref().unwrap().review.is_some());
+        w.focus(
+            &h.tabs[h.tab][1 - h.side].view.read(cx).focus_handle(cx),
+            cx,
+        );
+    });
+    f.draw(cx);
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    assert_eq!(owner.history(None).unwrap().access.reviews.len(), 1);
+}

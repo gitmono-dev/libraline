@@ -67,10 +67,12 @@ pub struct Grant {
 pub enum Event {
     Approve(Grant),
     End(Id),
+    Review(crate::review::Review),
     Submit(Box<Child>),
 }
 #[derive(Default)]
 pub struct Access {
+    pub reviews: Map<Id, Vec<crate::review::Review>>,
     pub children: Map<Id, Child>,
     pub order: Vec<Id>,
     pub operations: Map<(Id, Id, String), Id>,
@@ -171,6 +173,7 @@ impl Access {
                 self.children.insert(c.id, *c);
                 true
             }
+            Event::Review(review) => self.review(review, d, v),
             Event::End(id) => {
                 self.grants.get(&id).is_some_and(|g| g.document == d.id) && self.ended.insert(id)
             }

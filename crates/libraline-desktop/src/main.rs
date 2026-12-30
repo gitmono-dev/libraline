@@ -1,3 +1,4 @@
+mod collaboration;
 mod commands;
 mod delegation;
 mod disk;
@@ -41,6 +42,9 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Collaborate,
+    HideBoard,
+    Review(Id, usize, libraline_core::review::Action),
     Delegate(delegation::Choice),
     Commands { typed_slash: bool },
     Execute(usize),
@@ -107,6 +111,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    review: Option<collaboration::Confirmation>,
     palette: Option<commands::Palette>,
     search: Option<search::Search>,
     detail: Option<media::Target>,
@@ -115,6 +120,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    board: collaboration::Board,
     delegation: Option<delegation::Panel>,
     #[cfg(target_os = "macos")]
     measurement: Option<measure::Measurement>,
@@ -156,6 +162,7 @@ impl Desktop {
         let mut this = Self {
             #[cfg(target_os = "macos")]
             measurement: None,
+            board: Default::default(),
             delegation: None,
             menu: None,
             returns: vec![],
@@ -212,6 +219,10 @@ impl Desktop {
                 .iter()
                 .position(|p| p.id == id && p.view.entity_id() == entity)
             {
+                if this.field.as_ref().is_some_and(|f| f.review.is_some()) {
+                    this.field = None;
+                    this.status = "已返回正文，取消本次审阅".into();
+                }
                 if this.side != i {
                     this.menu = None;
                 }
@@ -512,6 +523,7 @@ impl Desktop {
                 .is_ok_and(|s| s.history().1 > 0);
         if let Err(e) = self.run(op, w, cx) {
             self.status = match e {
+                Error::Dirty => "请先保存并等待写入结束".into(),
                 Error::Composing => "请先完成当前输入".into(),
                 Error::EmptyHistory => "没有更多历史记录".into(),
                 Error::Structure => "当前位置不支持该操作".into(),
@@ -529,6 +541,16 @@ impl Desktop {
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
         if let Some(f) = &self.field {
+            if f.review.is_some() {
+                return match op {
+                    Apply => self.finish_review(w, cx),
+                    Cancel => {
+                        self.field = None;
+                        Ok(())
+                    }
+                    _ => Err(Error::Stale),
+                };
+            }
             if f.palette.is_some() {
                 return self.palette_op(op, w, cx);
             }
@@ -665,6 +687,11 @@ impl Desktop {
         }
         let mut ops = vec![];
         match op {
+            Collaborate => return self.open_board(d.id, at),
+            HideBoard => self.board.task = None,
+            Review(proposal, expected, action) => {
+                return self.start_review(proposal, expected, action, cx);
+            }
             Delegate(choice) => {
                 if let Err(e) = self.delegate(choice) {
                     self.status = format!("{e:#}");
