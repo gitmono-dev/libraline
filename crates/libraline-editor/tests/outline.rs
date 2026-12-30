@@ -152,3 +152,96 @@ fn forest_replacement_preserves_boundaries_and_rolls_back_invalid_ranges() {
     w.history_step(b, 2, true).unwrap();
     assert_eq!(w.session(a).unwrap().doc().blocks, original.blocks);
 }
+
+#[test]
+fn html_ingress() {
+    let (f,lost)=html::read(r#"<h2>标题</h2><ul><li><input type="checkbox" checked><b>甲</b><ul><li><i>乙</i></li></ul></li><li>丙</li></ul><pre><code>  a
+	b  </code></pre><p><code>  raw  </code><a href="https://example.invalid">标签</a></p>"#).unwrap();
+    assert!(!lost);
+    assert_eq!(
+        f.rows
+            .iter()
+            .map(|(_, d, c)| (*d, c.body.plain()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "标题"),
+            (0, "甲"),
+            (1, "乙"),
+            (0, "丙"),
+            (0, "  a\n\tb  "),
+            (0, "  raw  标签")
+        ]
+        .map(|(i, t)| (i, t.to_string()))
+    );
+    assert_eq!(f.rows[0].2.style, Style::H2);
+    assert_eq!(f.rows[1].2.kind, Kind::Task { done: true });
+    assert!(f.rows[1].2.body.marks_at(0).bold);
+    assert!(f.rows[2].2.body.marks_at(0).italic);
+    assert!(f.rows[5].2.body.marks_at(0).code);
+    assert_eq!(
+        f.rows[5].2.body.marks_at(8).href.as_deref(),
+        Some("https://example.invalid/")
+    );
+}
+#[test]
+fn inert_html() {
+    let (f,lost)=html::read(r#"<script>ignored</script><p onmouseover="ignore()"><a href="file:///tmp/abc">本地</a><iframe src="https://example.invalid">frame</iframe><img src="https://example.invalid/a.png" alt="未下载"><style>a{}</style><foo>保留</foo></p>"#).unwrap();
+    assert!(lost);
+    assert_eq!(f.text(), "本地未下载保留");
+    assert!(f.rows[0].2.body.marks_at(0).href.is_none());
+    assert!(matches!(&f.rows[0].2.body.0[1],Span::Image{asset,..} if asset.is_empty()));
+    for url in [
+        "file:///x",
+        "javascript:void(0)",
+        "data:text/plain,x",
+        "ftp://example.org",
+        "//host/x",
+        "mailto:a@b",
+    ] {
+        assert_eq!(html::web_url(url), None)
+    }
+    assert!(html::read("<script>ignored</script>").is_err());
+}
+
+#[test]
+fn inline_code_ingress() {
+    let (forest,_)=html::read("<p><strong><code style='font-style:italic'><b>x</b><i>y</i><a href='https://example.invalid'>z</a>\n\t  b<br> </code></strong></p><code>   </code>").unwrap();
+    let bodies = forest.rows.iter().map(|r| &r.2.body);
+
+    assert_eq!(
+        bodies.clone().map(|b| b.plain()).collect::<Vec<_>>(),
+        ["xyz\n\t  b\n ", "   "]
+    );
+    for b in bodies {
+        for span in &b.0 {
+            if let libraline_core::Span::Text(_, m) = span {
+                assert_eq!(
+                    m,
+                    &libraline_core::Marks {
+                        code: true,
+                        ..Default::default()
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn html_spaces() {
+    let (forest,_)=html::read("<p><b>Hello</b>\n<i>world</i></p><ul><li data-checked='true'> <p>甲</p><ul><li>乙</li></ul></li></ul>").unwrap();
+    let rows = forest.rows.iter().map(|r| (r.1, &r.2)).collect::<Vec<_>>();
+
+    assert_eq!(
+        rows.iter()
+            .map(|(level, c)| (*level, c.body.plain()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "Hello world".to_string()),
+            (0, "甲".into()),
+            (1, "乙".into())
+        ]
+    );
+    assert_eq!(rows[1].1.kind, Kind::Task { done: true });
+    assert!(rows[0].1.body.marks_at(2).bold && rows[0].1.body.marks_at(8).italic);
+}

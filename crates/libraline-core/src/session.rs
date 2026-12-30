@@ -467,6 +467,20 @@ impl<R: Entropy> Workspace<R> {
         }
         Ok(w)
     }
+    /// Resources referenced by history are live until their branch is discarded.
+    pub fn retained_bodies(&self) -> impl Iterator<Item = &Body> {
+        self.docs.values().flat_map(|session| {
+            std::iter::once(&session.doc)
+                .chain(
+                    session
+                        .undo
+                        .iter()
+                        .chain(&session.redo)
+                        .flat_map(|r| r.changes.iter().map(|c| &c.snapshot)),
+                )
+                .flat_map(|doc| doc.blocks.iter().map(|b| &b.content.body))
+        })
+    }
     pub fn documents(&self) -> impl Iterator<Item = &Document> {
         self.docs.values().map(Session::doc)
     }

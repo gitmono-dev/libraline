@@ -1,0 +1,289 @@
+//! All external navigation and file selection originate in explicit user commands.
+use super::*;
+use libraline_core::{Span, Style};
+use libraline_editor::html::web_url;
+use std::ops::Range;
+
+pub enum Detail {
+    Formula,
+    Link,
+    Image {
+        asset: String,
+        pending: Option<Raster>,
+    },
+}
+pub struct Target {
+    pub kind: Detail,
+    block: Id,
+    range: Range<usize>,
+}
+impl Target {
+    pub fn label(&self) -> &'static str {
+        match self.kind {
+            Detail::Formula => "公式源码 · LaTeX",
+            Detail::Link => "标签 | https://…",
+            Detail::Image { .. } => "图片替代文本",
+        }
+    }
+    pub fn edit(&self, value: &str, d: &libraline_core::Document) -> Result<Edit> {
+        let text = match &self.kind {
+            Detail::Formula => Body(vec![Span::Formula(value.into())]),
+            Detail::Image { asset, .. } => Body(vec![Span::Image {
+                asset: asset.clone(),
+                alt: value.into(),
+            }]),
+            Detail::Link => {
+                // Preserve whitespace belonging to the label, including styled
+                // spaces separating a pasted link from the following word.
+                let (label, url) = value
+                    .rsplit_once(" | ")
+                    .or_else(|| value.rsplit_once('|'))
+                    .ok_or(Error::Range)?;
+                if label.trim().is_empty() {
+                    return Err(Error::Range);
+                }
+                let href = web_url(url).ok_or(Error::Range)?;
+                let mut old = d
+                    .block(self.block)?
+                    .content
+                    .body
+                    .slice(self.range.clone())?;
+                if old.plain().trim() != label.trim() {
+                    old = Body::from(label)
+                }
+                for span in &mut old.0 {
+                    let Span::Text(_, m) = span else {
+                        return Err(Error::Structure);
+                    };
+                    if m.code {
+                        return Err(Error::Structure);
+                    }
+                    m.href = Some(href.clone())
+                }
+                old
+            }
+        };
+        Ok(Edit::Replace(self.block, self.range.clone(), text))
+    }
+}
+
+pub fn selected(d: &libraline_core::Document, s: Selection) -> Result<(Id, Range<usize>)> {
+    let (a, b) = ordered(d, s)?;
+    if a.block != b.block || matches!(d.block(a.block)?.content.style, Style::Code { .. }) {
+        return Err(Error::Structure);
+    }
+    Ok((a.block, a.gap..b.gap))
+}
+fn matches_span(span: &Span, op: Op) -> bool {
+    match span {
+        Span::Text(_, m) => {
+            matches!(op, Op::Link | Op::Unlink | Op::OpenLink) && m.href.is_some() && !m.code
+        }
+        Span::Image { .. } => matches!(op, Op::ImageAlt),
+        Span::Formula(_) => matches!(op, Op::Formula),
+        _ => false,
+    }
+}
+pub fn target(
+    d: &libraline_core::Document,
+    s: Selection,
+    op: Op,
+) -> Result<(Id, Range<usize>, Body)> {
+    let (block, mut range) = selected(d, s)?;
+    let body = &d.block(block)?.content.body;
+    if range.is_empty() {
+        let mut pos = 0;
+        for (i, span) in body.0.iter().enumerate() {
+            let end = pos + span.width();
+            if range.start >= pos && range.start <= end && matches_span(span, op) {
+                range = pos..end;
+                if let Span::Text(_, marks) = span {
+                    let same =
+                        |s: &&Span| matches!(s,Span::Text(_,m) if m.href==marks.href&&!m.code);
+                    range.start -= body.0[..i]
+                        .iter()
+                        .rev()
+                        .take_while(same)
+                        .map(Span::width)
+                        .sum::<usize>();
+                    range.end += body.0[i + 1..]
+                        .iter()
+                        .take_while(same)
+                        .map(Span::width)
+                        .sum::<usize>();
+                }
+                break;
+            }
+            pos = end;
+        }
+    }
+    let part = body.slice(range.clone())?;
+    Ok((block, range, part))
+}
+pub fn href(body: &Body) -> Option<String> {
+    let Span::Text(_, m) = body.0.first()? else {
+        return None;
+    };
+    if body
+        .0
+        .iter()
+        .all(|s| matches!(s,Span::Text(_,other) if !other.code && other.href==m.href))
+    {
+        web_url(m.href.as_deref()?)
+    } else {
+        None
+    }
+}
+
+impl Desktop {
+    pub fn show_field(
+        &mut self,
+        source: Option<Id>,
+        detail: Option<Target>,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut doc = Document::new();
+        let mut body = InlineContent::empty();
+        body.push_text(&value, InlineStyle::default());
+        let local = doc.add_paragraph(body, Default::default());
+        let view = editor(doc, cx);
+        let sel = DocumentSelection::Text {
+            anchor: DocPos::top_level(local, 0),
+            focus: DocPos::top_level(local, value.len()),
+            goal_x: None,
+            stored_marks: None,
+            affinity: Affinity::Downstream,
+        };
+        view.update(cx, |v, cx| {
+            v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
+        });
+        self.field = Some(Field {
+            source,
+            detail,
+            revision: self.active().map.revision,
+            view,
+        });
+    }
+    pub fn edit_detail(&mut self, s: Selection, op: Op, cx: &mut Context<Self>) -> Result<()> {
+        let d = self.workspace.session(self.active().id)?.doc();
+        let (block, range, body) = target(d, s, op)?;
+        let (kind, value) = match op {
+            Op::Formula => {
+                if body
+                    .0
+                    .iter()
+                    .any(|s| !matches!(s, Span::Formula(_) | Span::Text(..)))
+                {
+                    return Err(Error::Structure);
+                }
+                (Detail::Formula, body.plain())
+            }
+            Op::Link => {
+                if body
+                    .0
+                    .iter()
+                    .any(|s| !matches!(s,Span::Text(_,m) if !m.code))
+                {
+                    return Err(Error::Structure);
+                }
+                (
+                    Detail::Link,
+                    format!(
+                        "{} | {}",
+                        body.plain(),
+                        href(&body).unwrap_or_else(|| "https://".into())
+                    ),
+                )
+            }
+            Op::ImageAlt => {
+                let [Span::Image { asset, alt }] = body.0.as_slice() else {
+                    return Err(Error::Range);
+                };
+                (
+                    Detail::Image {
+                        asset: asset.clone(),
+                        pending: None,
+                    },
+                    alt.clone(),
+                )
+            }
+            _ => return Err(Error::Range),
+        };
+        self.show_field(None, Some(Target { kind, block, range }), value, cx);
+        Ok(())
+    }
+    pub fn stage_image(
+        &mut self,
+        s: Selection,
+        image: Raster,
+        alt: String,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (block, range) = selected(self.workspace.session(self.active().id)?.doc(), s)?;
+        let kind = Detail::Image {
+            asset: image.key.clone(),
+            pending: Some(image),
+        };
+        self.show_field(None, Some(Target { kind, block, range }), alt, cx);
+        Ok(())
+    }
+    pub fn pick_image(&self, s: Selection, w: &mut Window, cx: &mut Context<Self>) {
+        let (id, rev) = (self.active().id, self.active().map.revision);
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择 PNG 或 JPEG".into()),
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let alt = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let image = cx
+                .background_executor()
+                .spawn(async move { Raster::read(&path) })
+                .await;
+            let _ = weak.update_in(cx, |h, w, cx| {
+                if h.active().id != id
+                    || h.active().map.revision != rev
+                    || h.field.is_some()
+                    || h.active().marked
+                    || h.workspace
+                        .session(id)
+                        .and_then(|d| d.view(id))
+                        .is_ok_and(|v| v.selection != Some(s))
+                {
+                    h.status = "编辑位置已变化，请重新选择图片".into()
+                } else if image
+                    .and_then(|img| h.stage_image(s, img, alt, cx))
+                    .is_err()
+                {
+                    h.status = "图片不可用，请选择有效的 PNG 或 JPEG".into()
+                }
+                h.focus(w, cx);
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn clipboard_html() -> Option<String> {
+    objc2_app_kit::NSPasteboard::generalPasteboard()
+        .stringForType(&objc2_foundation::NSString::from_str("public.html"))
+        .map(|s| s.to_string())
+}
+#[cfg(all(not(target_os = "macos"), not(test)))]
+pub fn clipboard_html() -> Option<String> {
+    None
+}

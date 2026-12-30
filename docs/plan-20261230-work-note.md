@@ -342,6 +342,10 @@ macOS Chrome，Roam 内置 Help 显示版本 `0.13.14-189ee8f2`。使用独立�
 
 基线 LL-05 提交 1972be35a27e5de4fc075f9831ec946171f02576ba17d7260cf2bafd06c0ef76。本机 agy Gemini Neon High 与隔离 Codex 在第三轮清单 27b08955a5cb1ed720a1a7cdc4d0749e455032695901e7a4d60968c042ab6c48 上均为 PASS。前两轮修复清空文档后创建标题、反向混合选区状态和连续撤销的方向恢复。macOS arm64 使用完整 Xcode，在冻结副本配置 LIBRALINE_BOOK_TSV 临时样本，cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings 通过，cargo test --locked --offline --workspace 及 --release 分别 51/51 和 50/50。矩阵 G/J 及 R09 的 GPUI 测试覆盖五种行内样式、H1–H3、跨块混合选区、组合输入、组合音标与家庭 emoji 拆并、两栏撤销和重做。[长文测试](../crates/libraline-desktop/README.md)使用《开源经济学》17 章共 411 块，核对文本、标题、首中尾跨段操作和身份。LL-10 复验真机字形、选区工具栏及快捷键。后续可补核心独立单测和跨块混合标题断言。
 
+### LL-05b · 2026-12-30 07:37:36 UTC
+
+基线 LL-05a 提交 ff9409c1e699583ab8494943c3f2831a353e648aaa5c88e53fb7c697f2054bbe。第五轮清单 6846683cb64a317e7c93c510f67b386b446b5be7064d4164baa3e2c9d6a0e16b，本机 agy Gemini Neon High 与隔离 Codex 同版 PASS。前四轮未同版通过，修正行内代码空白与嵌套标记、HTML 单词分隔与任务标题、跨栏代码输入及编辑外链时保留样式空格。macOS arm64、Xcode，冻结副本 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings 通过，cargo test --locked --offline --workspace 和 --release 分别为 66/66、65/65，含 GPUI 测试窗口 36/35。另在临时副本把 LL-05a 书稿还原为 h1、h2、p HTML，Release 测试窗口模拟剪贴板导入，411 块逐一核对正文和标题，另一栏一次撤销及重做后身份一致。调试包生成及签名校验通过。按[桌面复验说明](../crates/libraline-desktop/README.md)把系统剪贴板、选图、打开外链、断网与实机视觉验收留至 LL-10，补看行内代码下纯文本多行粘贴的大纲缩进。保存、搜索和导出分别由 LL-06、08、09 验收。
+
 ## 里程碑结论
 
 - Markdown 与 LibraLine 成品的对照结果尚未采集。预计风险包括候选编辑器预发布接口变化、输入法差异及redb 写入排队及富文本恢复差异，分别由 LL-02、03、05a、05b、06、06a 验证。

@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default)]
 pub struct Projection {
+    pub assets: std::rc::Rc<std::cell::RefCell<super::Assets>>,
     ids: BTreeMap<core::Id, BlockId>,
     pub rows: Vec<core::Id>,
     pub revision: u64,
@@ -24,8 +25,9 @@ pub struct Projection {
 pub fn text(node: &BlockNode) -> &str {
     node.kind().inline_content().map_or("", |c| c.text.as_ref())
 }
-fn inline(content: &core::Content) -> InlineContent {
+fn inline(content: &core::Content, assets: &mut super::Assets) -> InlineContent {
     let mut out = InlineContent::empty();
+    let code = matches!(content.style, core::Style::Code { .. });
     let color = match content.kind {
         core::Kind::Proposal => RgbaColor::rgb(92, 73, 150),
         core::Kind::Decision => RgbaColor::rgb(16, 115, 93),
@@ -48,7 +50,11 @@ fn inline(content: &core::Content) -> InlineContent {
         };
         let mut style = InlineStyle::default()
             .with_color(color)
-            .with_font_family(if m.code { "Menlo" } else { "PingFang SC" })
+            .with_font_family(if m.code || code {
+                "Menlo"
+            } else {
+                "PingFang SC"
+            })
             .with_font_size(size)
             .with_italic(m.italic)
             .with_strikethrough(
@@ -66,7 +72,24 @@ fn inline(content: &core::Content) -> InlineContent {
         if m.highlight {
             style = style.with_background(RgbaColor::rgb(255, 239, 144));
         }
-        out.push_text(span.label(), style);
+        if let Some(url) = m
+            .href
+            .as_deref()
+            .and_then(libraline_editor::html::web_url)
+            .filter(|_| !m.code && !code)
+        {
+            style = style
+                .with_color(RgbaColor::rgb(28, 103, 160))
+                .with_link(url);
+        }
+        match span {
+            core::Span::Text(..) | core::Span::Break => {
+                out.push_text(span.label(), style);
+            }
+            _ => {
+                out.push_object(assets.object(span), style);
+            }
+        }
     }
     out
 }
@@ -123,7 +146,7 @@ impl Projection {
                     list,
                     depth.min(255) as u8,
                     checked,
-                    inline(content),
+                    inline(content, &mut self.assets.borrow_mut()),
                 ),
                 style,
             ));
@@ -151,7 +174,7 @@ impl Projection {
         let pos = |p: core::Point| {
             let local = *self.ids.get(&p.block)?;
             let row = doc.blocks().iter().find(|b| b.id() == local)?;
-            let t = text(row);
+            let t = coordinates(text(row));
             let off = t
                 .grapheme_indices(true)
                 .nth(p.gap)
@@ -184,7 +207,7 @@ impl Projection {
             if self.ids.get(&id) != Some(&local) {
                 return None;
             }
-            let gap = text(b)
+            let gap = coordinates(text(b))
                 .grapheme_indices(true)
                 .take_while(|(x, _)| *x < p.offset)
                 .count();
@@ -224,11 +247,13 @@ impl Projection {
                 continue;
             }
             let row = iter.find(|r| r.id == *id).ok_or(core::Error::Missing)?;
-            let before = row.content.body.plain();
+            let before = display_text(&row.content.body);
             if before != text(b) {
                 // A diff alone cannot tell Delete from Backspace in "人人人".
                 // Read the native post-delete gap before rebasing the peer.
-                let after = text(b);
+                let before = coordinates(&before);
+                let projected = coordinates(text(b));
+                let after = projected.as_ref();
                 let mut target = sel;
                 if let Some(s) = sel
                     && s.anchor == s.focus
@@ -363,5 +388,26 @@ pub fn scroll_to(v: &mut RichDocumentView, y: f32, cx: &mut Context<RichDocument
             },
             cx,
         );
+    }
+}
+
+pub fn display_text(body: &core::Body) -> String {
+    body.0
+        .iter()
+        .map(|s| match s {
+            core::Span::Text(..) | core::Span::Break => s.label(),
+            _ => "\u{fffc}",
+        })
+        .collect()
+}
+
+// GPUI uses U+FFFC for one atomic object. Use an equal-byte-length
+// grapheme boundary in coordinate calculations so a following combining
+// mark cannot fuse to it. Never persist the surrogate.
+fn coordinates(t: &str) -> std::borrow::Cow<'_, str> {
+    if t.contains('\u{fffc}') {
+        std::borrow::Cow::Owned(t.replace('\u{fffc}', "\u{2028}"))
+    } else {
+        std::borrow::Cow::Borrowed(t)
     }
 }

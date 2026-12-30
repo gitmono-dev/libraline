@@ -89,6 +89,8 @@ impl Desktop {
             return;
         }
         let op = match (cmd, shift, key) {
+            (true, false, "k") => Op::Link,
+            (true, true, "e") => Op::CodeBlock,
             (true, false, "b") => Op::Style(Format::Bold),
             (true, false, "i") => Op::Style(Format::Italic),
             (true, true, "x") => Op::Style(Format::Strike),
@@ -232,7 +234,9 @@ impl Render for Desktop {
         if let Some(f) = &self.field {
             root = root.child(
                 bar()
-                    .child(if f.source.is_some() {
+                    .child(if let Some(detail) = &f.detail {
+                        detail.label()
+                    } else if f.source.is_some() {
                         "类型 | 标签 | 定位符"
                     } else {
                         "文档标题"
@@ -342,7 +346,26 @@ impl Render for Desktop {
                 );
                 formats = formats.child(button(label, Style(fmt), active, cx));
             }
-            root = root.child(title).child(tools).child(formats);
+            let media = bar()
+                .id("media")
+                .overflow_x_scroll()
+                .child(button(
+                    "代码块",
+                    CodeBlock,
+                    current.is_some_and(|b| {
+                        matches!(b.content.style, libraline_core::Style::Code { .. })
+                    }),
+                    cx,
+                ))
+                .child(button("链接 ⌘K", Link, marks.href.is_some(), cx))
+                .child(button("打开链接", OpenLink, false, cx))
+                .child(button("移除链接", Unlink, false, cx))
+                .child(button("公式", Formula, false, cx))
+                .child(button("本地图片", Image, false, cx))
+                .child(button("替代文本", ImageAlt, false, cx))
+                .child(button("粘贴", Paste, false, cx))
+                .child(button("粘贴纯文本", Plain, false, cx));
+            root = root.child(title).child(tools).child(formats).child(media);
             if let Some(Kind::Source {
                 category,
                 label,

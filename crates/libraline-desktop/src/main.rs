@@ -1,6 +1,10 @@
+mod assets;
+mod media;
 #[cfg(debug_assertions)]
 mod probe;
 mod projection;
+use assets::{Assets, Raster};
+use std::{cell::RefCell, rc::Rc};
 mod ui;
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, Focusable, Window,
@@ -61,8 +65,16 @@ enum Op {
     CopyTree,
     Paste,
     Plain,
+    CodeBlock,
+    Link,
+    Unlink,
+    OpenLink,
+    Formula,
+    Image,
+    ImageAlt,
 }
 struct Field {
+    detail: Option<media::Target>,
     source: Option<Id>,
     revision: u64,
     view: Entity<RichDocumentView>,
@@ -70,13 +82,17 @@ struct Field {
 struct Desktop {
     #[cfg(debug_assertions)]
     probe: bool,
+    assets: Rc<RefCell<Assets>>,
+    prune: bool,
     workspace: Workspace,
     tabs: Vec<Vec<Pane>>,
     tab: usize,
     side: usize,
     field: Option<Field>,
     status: String,
-    clipboard: Option<(String, Forest)>,
+    clipboard: Option<(String, Forest, bool)>,
+    #[cfg(test)]
+    html: Option<String>,
 }
 fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> {
     cx.new(|cx| {
@@ -94,6 +110,8 @@ impl Desktop {
         let mut this = Self {
             #[cfg(debug_assertions)]
             probe: false,
+            assets: Default::default(),
+            prune: false,
             workspace: Workspace::default(),
             tabs: vec![],
             tab: 0,
@@ -101,6 +119,8 @@ impl Desktop {
             field: None,
             status: String::new(),
             clipboard: None,
+            #[cfg(test)]
+            html: None,
         };
         this.run(Op::New, w, cx).expect("initial document");
         this.sync(cx);
@@ -122,9 +142,13 @@ impl Desktop {
     fn pane(&mut self, doc: Id, w: &mut Window, cx: &mut Context<Self>) -> Result<Pane> {
         let id = self.workspace.open(doc)?;
         let mut map = Projection::default();
+        map.assets = self.assets.clone();
         let session = self.workspace.session(id)?;
         let initial = map.build(session.doc(), session.view(id)?, None);
         let view = editor(initial, cx);
+        view.update(cx, |v, cx| {
+            v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)
+        });
         cx.on_focus(&view.read(cx).focus_handle(cx), w, move |this, _, cx| {
             if let Some(i) = this.tabs[this.tab].iter().position(|p| p.id == id) {
                 this.side = i;
@@ -237,8 +261,12 @@ impl Desktop {
         for op in changes.iter_mut().flatten() {
             match op {
                 Edit::Replace(block, range, body) if !body.is_empty() => {
-                    let original = &d.block(*block)?.content.body;
-                    let inherited = original.marks_at(range.start);
+                    let content = &d.block(*block)?.content;
+                    if matches!(content.style, libraline_core::Style::Code { .. }) {
+                        body.apply_marks(&Marks::default());
+                        continue;
+                    }
+                    let inherited = content.body.marks_at(range.start);
                     body.apply_marks(p.typing.as_ref().unwrap_or(&inherited));
                 }
                 Edit::Insert(_, c) if empty => {
@@ -261,6 +289,7 @@ impl Desktop {
             if empty && peer_marked {
                 return Err(Error::Composing);
             }
+            self.prune |= self.workspace.session(id)?.history().1 > 0;
             let next = self.workspace.edit(id, rev, changes)?;
             if empty && let Some(b) = self.workspace.session(id)?.doc().blocks.first() {
                 let caret = Selection::caret(Point::new(b.id, b.content.body.len()));
@@ -279,14 +308,33 @@ impl Desktop {
         Ok(false)
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.prune) {
+            let clip = self
+                .clipboard
+                .iter()
+                .flat_map(|(_, f, _)| f.rows.iter().map(|(_, _, c)| &c.body));
+            let dropped = self
+                .assets
+                .borrow_mut()
+                .collect(self.workspace.retained_bodies().chain(clip));
+            for asset in dropped {
+                for pane in self.tabs.iter().flatten() {
+                    pane.view.update(cx, |v, cx| v.invalidate_asset(&asset, cx));
+                }
+            }
+        }
         for (side, p) in self.tabs[self.tab].iter_mut().enumerate() {
             let session = self.workspace.session(p.id).unwrap();
             let d = session.doc();
             let state = session.view(p.id).unwrap();
             if p.typing.is_some()
-                && side != self.side
-                && p.map.selection(p.view.read(cx)).map(|s| s.focus.block)
-                    != state.selection.map(|s| s.focus.block)
+                && (state.selection.is_some_and(|s| {
+                    d.block(s.focus.block).is_ok_and(|b| {
+                        matches!(b.content.style, libraline_core::Style::Code { .. })
+                    })
+                }) || side != self.side
+                    && p.map.selection(p.view.read(cx)).map(|s| s.focus.block)
+                        != state.selection.map(|s| s.focus.block))
             {
                 p.typing = None;
             }
@@ -326,6 +374,11 @@ impl Desktop {
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.status.clear();
+        self.prune |= matches!(op, Op::Copy | Op::CopyTree)
+            || self
+                .workspace
+                .session(self.active().id)
+                .is_ok_and(|s| s.history().1 > 0);
         if let Err(e) = self.run(op, w, cx) {
             self.status = match e {
                 Error::Composing => "请先完成当前输入".into(),
@@ -345,7 +398,9 @@ impl Desktop {
                 Cancel => self.field = None,
                 Apply | Enter => {
                     let value = text(&f.view.read(cx).document().blocks()[0]);
-                    let edit = if let Some(id) = f.source {
+                    let edit = if let Some(detail) = &f.detail {
+                        detail.edit(value, self.workspace.session(self.active().id)?.doc())?
+                    } else if let Some(id) = f.source {
                         let mut fields = value.splitn(3, '|').map(str::trim);
                         let [Some(category), Some(label), Some(locator)] =
                             [fields.next(), fields.next(), fields.next()]
@@ -374,6 +429,17 @@ impl Desktop {
                     {
                         return Err(e);
                     }
+                    if let Some(media::Target {
+                        kind:
+                            media::Detail::Image {
+                                pending: Some(image),
+                                ..
+                            },
+                        ..
+                    }) = self.field.take().and_then(|f| f.detail)
+                    {
+                        self.assets.borrow_mut().insert(image);
+                    }
                     self.field = None
                 }
                 _ => return Err(Error::Range),
@@ -398,7 +464,7 @@ impl Desktop {
             self.side = 0;
             return Ok(());
         }
-        let p = self.active();
+        let p = &self.tabs[self.tab][self.side];
         let id = p.id;
         let rev = p.map.revision;
         let session = self.workspace.session(id)?;
@@ -441,9 +507,67 @@ impl Desktop {
         if matches!(op, Outdent) && p.root.is_some() && d.parent(at)? == p.root {
             return Err(Error::Structure);
         }
+        let code = d
+            .block(at)
+            .is_ok_and(|b| matches!(b.content.style, libraline_core::Style::Code { .. }));
+        if code && matches!(op, Style(_)) {
+            return Err(Error::Structure);
+        }
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            CodeBlock => {
+                if s.anchor.block != at {
+                    return Err(Error::Range);
+                }
+                if code {
+                    ops.push(Edit::SetStyle(at, libraline_core::Style::Body))
+                } else {
+                    let body = &d.block(at)?.content.body;
+                    if body.0.iter().any(|s| {
+                        !matches!(
+                            s,
+                            libraline_core::Span::Text(..) | libraline_core::Span::Break
+                        )
+                    }) {
+                        return Err(Error::Structure);
+                    }
+                    if !body.is_empty() {
+                        ops.push(Edit::Format(
+                            Selection {
+                                anchor: Point::new(at, 0),
+                                focus: Point::new(at, body.len()),
+                            },
+                            Format::Clear,
+                        ))
+                    }
+                    ops.push(Edit::SetStyle(
+                        at,
+                        libraline_core::Style::Code {
+                            language: String::new(),
+                        },
+                    ))
+                }
+            }
+            Formula | ImageAlt | Link => return self.edit_detail(s, op, cx),
+            Image => {
+                media::selected(d, s)?;
+                self.pick_image(s, w, cx)
+            }
+            Unlink | OpenLink => {
+                let (block, range, mut body) = media::target(d, s, op)?;
+                let url = media::href(&body).ok_or(Error::Range)?;
+                if matches!(op, OpenLink) {
+                    cx.open_url(&url);
+                    return Ok(());
+                }
+                for span in &mut body.0 {
+                    if let libraline_core::Span::Text(_, m) = span {
+                        m.href = None
+                    }
+                }
+                ops.push(Edit::Replace(block, range, body))
+            }
             Style(f) if s.anchor == s.focus && f.heading().is_none() => {
                 let mut marks = p.typing.clone().unwrap_or_else(|| {
                     d.block(at)
@@ -489,7 +613,6 @@ impl Desktop {
                 }
             }
             Rename | Source => {
-                let mut doc = Document::new();
                 let source = matches!(op, Source).then_some(at);
                 let value = if source.is_some() {
                     match &d.block(at)?.content.kind {
@@ -503,25 +626,7 @@ impl Desktop {
                 } else {
                     d.title.clone()
                 };
-                let mut body = InlineContent::empty();
-                body.push_text(&value, InlineStyle::default());
-                let local = doc.add_paragraph(body, Default::default());
-                let view = editor(doc, cx);
-                let sel = DocumentSelection::Text {
-                    anchor: DocPos::top_level(local, 0),
-                    focus: DocPos::top_level(local, value.len()),
-                    goal_x: None,
-                    stored_marks: None,
-                    affinity: Affinity::Downstream,
-                };
-                view.update(cx, |v, cx| {
-                    v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
-                });
-                self.field = Some(Field {
-                    source,
-                    revision: rev,
-                    view,
-                });
+                self.show_field(source, None, value, cx);
             }
             Apply | Cancel => {}
             Undo | Redo => {
@@ -581,40 +686,90 @@ impl Desktop {
                     s
                 };
                 let f = Forest::copy(d, range)?;
-                if !tree && range.anchor.block == range.focus.block {
-                    self.clipboard = None;
-                    cx.write_to_clipboard(ClipboardItem::new_string(f.text()))
-                } else {
-                    let tag = format!("libraline/{id:?}/{rev}/{at}");
-                    cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-                        f.text(),
-                        tag.clone(),
-                    ));
-                    self.clipboard = Some((tag, f))
-                }
+                let tag = format!("libraline/{id:?}/{rev}/{at}");
+                cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                    f.text(),
+                    tag.clone(),
+                ));
+                self.clipboard = Some((tag, f, !tree && range.anchor.block == range.focus.block));
                 self.status = "已复制".into();
             }
             Paste | Plain => {
-                let item = cx.read_from_clipboard().ok_or(Error::Missing)?;
-                let value = item.text().ok_or(Error::Missing)?;
-                let local = self.clipboard.as_ref().filter(|(tag, f)| {
-                    matches!(op, Paste) && item.metadata() == Some(tag) && f.text() == value
+                let item = cx.read_from_clipboard();
+                let value = item.as_ref().and_then(|i| i.text());
+                let local = self.clipboard.as_ref().filter(|(tag, f, _)| {
+                    matches!(op, Paste)
+                        && item.as_ref().and_then(|i| i.metadata()) == Some(tag)
+                        && value.as_ref() == Some(&f.text())
                 });
-                if s.anchor.block == s.focus.block
-                    && local.is_none()
-                    && !value.contains(['\n', '\r'])
-                    && !d.blocks.is_empty()
-                {
+                #[cfg(test)]
+                let html = self.html.clone();
+                #[cfg(not(test))]
+                let html = if !code && local.is_none() && matches!(op, Paste) {
+                    media::clipboard_html()
+                } else {
+                    None
+                };
+                let rich = if code || matches!(op, Plain) {
+                    None
+                } else if let Some((_, f, partial)) = local {
+                    Some((f.clone(), *partial))
+                } else if let Some(raw) = html {
+                    match libraline_editor::html::read(&raw) {
+                        Ok((f, lost)) => {
+                            if lost {
+                                self.status = "部分格式已简化，外部图片未下载".into()
+                            }
+                            let partial = f.rows.len() == 1
+                                && f.rows[0].2.kind == Kind::Paragraph
+                                && f.rows[0].2.style == libraline_core::Style::Body;
+                            Some((f, partial))
+                        }
+                        Err(e) if value.as_ref().is_none_or(String::is_empty) => return Err(e),
+                        Err(_) => {
+                            self.status = "HTML 无法导入，已使用纯文本".into();
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let single = s.anchor.block == s.focus.block && !d.blocks.is_empty();
+                if code {
                     let (a, b) = ordered(d, s)?;
-                    if a.block != b.block {
+                    if !single {
                         return Err(Error::Range);
                     }
-                    let mut body = Body::from(value.as_str());
-                    let inherited = d.block(at)?.content.body.marks_at(a.gap);
-                    body.apply_marks(p.typing.as_ref().unwrap_or(&inherited));
+                    let raw = value
+                        .ok_or(Error::Missing)?
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
+                    ops.push(Edit::Replace(
+                        at,
+                        a.gap..b.gap,
+                        libraline_editor::text_body(&raw),
+                    ))
+                } else if single && rich.as_ref().is_some_and(|(_, partial)| *partial) {
+                    let (a, b) = ordered(d, s)?;
+                    let (f, _) = rich.unwrap();
+                    ops.push(Edit::Replace(at, a.gap..b.gap, f.rows[0].2.body.clone()))
+                } else if single
+                    && rich.is_none()
+                    && value.as_ref().is_some_and(|v| !v.contains(['\n', '\r']))
+                {
+                    let (a, b) = ordered(d, s)?;
+                    let mut body = Body::from(value.unwrap().as_str());
+                    body.apply_marks(
+                        p.typing
+                            .as_ref()
+                            .unwrap_or(&d.block(at)?.content.body.marks_at(a.gap)),
+                    );
                     ops.push(Edit::Replace(at, a.gap..b.gap, body));
                 } else {
-                    let f = local.map_or_else(|| Forest::plain(&value), |(_, f)| f.clone());
+                    let f = match rich {
+                        Some((f, _)) => f,
+                        None => Forest::plain(&value.ok_or(Error::Missing)?),
+                    };
                     if d.blocks.is_empty() {
                         ops.push(Edit::Paste(Slot::default(), f.source, f.rows))
                     } else {
@@ -630,7 +785,7 @@ impl Desktop {
                 if a.block != b.block {
                     return Err(Error::Range);
                 }
-                if matches!(op, Break) {
+                if code || matches!(op, Break) {
                     ops.push(Edit::Replace(
                         at,
                         a.gap..b.gap,

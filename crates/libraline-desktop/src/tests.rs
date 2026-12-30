@@ -45,7 +45,7 @@ impl Fixture {
                 let base = p.root.map_or(0, |r| d.block(r).unwrap().depth);
                 for (row, id) in native.document().blocks().iter().zip(&p.map.rows) {
                     let b = d.block(*id).unwrap();
-                    assert_eq!(text(row), b.content.body.plain());
+                    assert_eq!(text(row), projection::display_text(&b.content.body));
                     let list = row.kind().list_item_data().unwrap();
                     assert_eq!(usize::from(list.indent_level), (b.depth - base).min(255));
                     assert_eq!(
@@ -1069,4 +1069,365 @@ fn original_selection_across_format_split_merge(cx: &mut TestAppContext) {
             .selection(h.active().view.read(cx))),
         Some(reverse)
     );
+}
+
+#[gpui::test]
+fn html_paste_and_code(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    f.update(cx,|h,_,cx|{
+        h.html=Some(r#"<h2>标题</h2><ul><li><input type="checkbox" checked><b>任务</b><ul><li><a href="https://example.invalid/path">说明</a></li></ul></li></ul><p><img src="https://example.invalid/blocked" alt="图"></p>"#.into());
+        cx.write_to_clipboard(ClipboardItem::new_string("plain".into()));
+    });
+    let old = f.doc(cx);
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    assert_eq!(d.revision, old.revision + 1);
+    assert_eq!(d.blocks.len(), 4);
+    assert_eq!(d.blocks[1].content.kind, Kind::Task { done: true });
+    assert!(d.blocks[1].content.body.marks_at(1).bold);
+    assert_eq!(d.blocks[2].depth, 1);
+    assert_eq!(
+        d.blocks[2].content.body.marks_at(1).href.as_deref(),
+        Some("https://example.invalid/path")
+    );
+    f.compare_styles(cx);
+    f.update(cx,|h,_,cx|{
+        assert!(h.assets.borrow().images.is_empty());
+        for p in &h.tabs[0]{
+            let rows=p.view.read(cx).document().blocks();
+            assert!(matches!(&rows[3].kind().inline_content().unwrap().objects[0].object,InlineObject::SmartChip{label,..} if label.contains("图")))
+        }
+    });
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+    f.keys(cx, "cmd-z cmd-shift-v");
+    assert_eq!(f.state(cx).1, ["plain"]);
+    f.keys(cx, "cmd-a cmd-shift-e");
+    let sample = "  [[x]]\n\t  **abc**  ";
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(sample.into())));
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.state(cx).1, [sample]);
+    let code = f.doc(cx);
+    assert!(matches!(
+        code.blocks[0].content.style,
+        libraline_core::Style::Code { .. }
+    ));
+    f.keys(cx, "cmd-a cmd-b");
+    assert_eq!(f.doc(cx), code);
+    f.keys(cx, "right enter");
+    assert_eq!(f.state(cx).1, [format!("{sample}\n")]);
+}
+
+#[gpui::test]
+fn link_edit_and_remove(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-k");
+    f.input(cx, "文档 | file:///tmp/deny");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_some()));
+    f.keys(cx, "escape cmd-k");
+    f.input(cx, "文档 | https://example.invalid");
+    f.keys(cx, "enter");
+    let d = f.doc(cx);
+    assert_eq!(d.blocks[0].content.body.plain(), "文档");
+    assert_eq!(
+        media::href(&d.blocks[0].content.body).as_deref(),
+        Some("https://example.invalid/")
+    );
+    f.keys(cx, "cmd-k");
+    f.input(cx, "指南 | http://example.invalid/guide");
+    f.keys(cx, "enter");
+    assert_eq!(f.state(cx).1, ["指南"]);
+    f.op(cx, Op::Unlink);
+    assert_eq!(f.doc(cx).blocks[0].content.body, Body::from("指南"));
+    f.keys(cx, "cmd-z");
+    assert_eq!(
+        media::href(&f.doc(cx).blocks[0].content.body).as_deref(),
+        Some("http://example.invalid/guide")
+    );
+}
+
+#[gpui::test]
+fn offline_formula(cx: &mut TestAppContext) {
+    use libraline_core::Span;
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    f.op(cx, Op::Formula);
+    f.input(cx, "x^2");
+    f.keys(cx, "enter");
+    let original = f.doc(cx);
+    assert_eq!(
+        original.blocks[0].content.body.0,
+        [Span::Formula("x^2".into())]
+    );
+    f.update(cx, |h, _, cx| {
+        for p in &h.tabs[0] {
+            let node = &p.view.read(cx).document().blocks()[0];
+            assert!(matches!(
+                node.kind().inline_content().unwrap().objects[0].object,
+                InlineObject::Image { .. }
+            ))
+        }
+    });
+    f.op(cx, Op::Formula);
+    f.input(cx, "x^{");
+    f.keys(cx, "enter");
+    assert_eq!(
+        f.doc(cx).blocks[0].content.body.0,
+        [Span::Formula("x^{".into())]
+    );
+    f.update(cx,|h,_,cx|{
+        let b=&h.active().view.read(cx).document().blocks()[0];
+        assert!(matches!(&b.kind().inline_content().unwrap().objects[0].object,InlineObject::SmartChip{label,..} if label.contains("公式错误")));
+    });
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, original.blocks);
+    f.input(cx, "中文");
+    f.keys(cx, "home right backspace");
+    assert_eq!(f.doc(cx).blocks[0].content.body, Body::from("中文"));
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks[0].content.body.len(), 3);
+}
+
+#[gpui::test]
+fn local_png_jpeg_atomic(cx: &mut TestAppContext) {
+    use libraline_core::Span;
+    assert!(Raster::decode(vec![137, 80, 78, 71]).is_err());
+    let f = Fixture::new(cx);
+    for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+        f.keys(cx, "cmd-n cmd-d");
+        let before = f.doc(cx);
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::DynamicImage::new_rgb8(3, 4)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        let bytes = bytes.into_inner();
+        let image = Raster::decode(bytes.clone()).unwrap();
+        let key = image.key.clone();
+        let stage = |h: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>| {
+            let s = h
+                .workspace
+                .session(h.active().id)
+                .unwrap()
+                .view(h.active().id)
+                .unwrap()
+                .selection
+                .unwrap();
+            h.stage_image(s, image.clone(), "alt".into(), cx).unwrap();
+            h.focus(w, cx)
+        };
+        f.update(cx, stage);
+        f.keys(cx, "escape");
+        assert!(!f.update(cx, |h, _, _| h.assets.borrow().images.contains_key(&key)));
+        assert_eq!(f.doc(cx), before);
+        f.update(cx, stage);
+        f.input(cx, "蓝色");
+        f.keys(cx, "enter");
+        let d = f.doc(cx);
+        assert_eq!(
+            d.blocks[0].content.body.0,
+            [Span::Image {
+                asset: key.clone(),
+                alt: "蓝色".into()
+            }]
+        );
+        f.update(cx,|h,_,cx|{
+            assert_eq!(h.assets.borrow().images[&key].bytes,bytes);
+            for p in &h.tabs[h.tab]{
+                let b=&p.view.read(cx).document().blocks()[0];
+                assert!(matches!(&b.kind().inline_content().unwrap().objects[0].object,InlineObject::Image{alt,..} if alt=="蓝色"));
+            }
+        });
+        f.op(cx, Op::ImageAlt);
+        f.input(cx, "新标签");
+        f.keys(cx, "enter");
+        assert_eq!(f.doc(cx).blocks[0].content.body.plain(), "新标签");
+        f.keys(cx, "cmd-j cmd-z cmd-z");
+        assert_eq!(f.doc(cx).blocks, before.blocks);
+        f.keys(cx, "cmd-shift-z");
+        assert_eq!(f.doc(cx).blocks, d.blocks);
+    }
+}
+#[gpui::test]
+fn image_released_on_discarded_redo_branch(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(3, 4)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    f.update(cx, |h, w, cx| {
+        let s = h
+            .workspace
+            .session(h.active().id)
+            .unwrap()
+            .view(h.active().id)
+            .unwrap()
+            .selection
+            .unwrap();
+        h.stage_image(
+            s,
+            Raster::decode(bytes.into_inner()).unwrap(),
+            "alt".into(),
+            cx,
+        )
+        .unwrap();
+        h.focus(w, cx)
+    });
+    f.keys(cx, "enter cmd-z");
+    assert_eq!(f.update(cx, |h, _, _| h.assets.borrow().images.len()), 1);
+    f.input(cx, "branch");
+    assert_eq!(f.update(cx, |h, _, _| h.assets.borrow().images.len()), 0);
+}
+
+#[gpui::test]
+fn inline_code_ingress(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    let old = f.doc(cx);
+    f.update(cx,|h,_,cx|{h.html=Some("<p><strong><code style='font-style:italic'><b>x</b><i>y</i><a href='https://example.invalid'>z</a>\n\t  b<br> </code></strong></p><code>   </code>".into());cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));});
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    f.compare_styles(cx);
+    let bodies = d.blocks.iter().map(|b| &b.content.body);
+
+    assert_eq!(
+        bodies.clone().map(|b| b.plain()).collect::<Vec<_>>(),
+        ["xyz\n\t  b\n ", "   "]
+    );
+    for b in bodies {
+        for span in &b.0 {
+            if let libraline_core::Span::Text(_, m) = span {
+                assert_eq!(
+                    m,
+                    &libraline_core::Marks {
+                        code: true,
+                        ..Default::default()
+                    }
+                );
+            }
+        }
+    }
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+    f.compare_styles(cx);
+}
+
+#[gpui::test]
+fn html_spaces(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    let old = f.doc(cx);
+    f.update(cx,|h,_,cx|{h.html=Some("<p><b>Hello</b>\n<i>world</i></p><ul><li data-checked='true'> <p>甲</p><ul><li>乙</li></ul></li></ul>".into());cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));});
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    f.compare_styles(cx);
+    let rows = d
+        .blocks
+        .iter()
+        .map(|b| (b.depth, &b.content))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rows.iter()
+            .map(|(level, c)| (*level, c.body.plain()))
+            .collect::<Vec<_>>(),
+        [
+            (0, "Hello world".to_string()),
+            (0, "甲".into()),
+            (1, "乙".into())
+        ]
+    );
+    assert_eq!(rows[1].1.kind, Kind::Task { done: true });
+    assert!(rows[0].1.body.marks_at(2).bold && rows[0].1.body.marks_at(8).italic);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+    f.compare_styles(cx);
+}
+#[gpui::test]
+fn html_fallback_and_atom_guard(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.update(cx, |h, _, cx| {
+        h.html = Some("<script>ignored()</script>".into());
+        cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));
+    });
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.state(cx).1, ["fallback"]);
+    f.update(cx, |h, _, _| {
+        h.html = Some("<img src='https://example.invalid' alt='preview'>".into())
+    });
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    assert!(matches!(
+        d.blocks[0].content.body.0.last(),
+        Some(libraline_core::Span::Image { .. })
+    ));
+    f.keys(cx, "cmd-shift-e");
+    assert_eq!(f.doc(cx), d);
+}
+#[gpui::test]
+fn code_clears_peer_format(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-b cmd-d cmd-shift-e cmd-j");
+    let old = f.doc(cx);
+    f.input(cx, "x");
+    assert_eq!(f.state(cx).1, ["x"]);
+    assert_eq!(f.doc(cx).blocks[0].content.body, Body::from("x"));
+    f.compare_styles(cx);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
+}
+#[gpui::test]
+fn task_heading_html(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    let old = f.doc(cx);
+    f.update(cx, |h, _, cx| {
+        h.html = Some("<ul><li data-checked='true'><h2>甲</h2></li></ul>".into());
+        cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));
+    });
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    f.compare_styles(cx);
+    assert_eq!(d.blocks.len(), 1);
+    let c = &d.blocks[0].content;
+    assert_eq!(c.body.plain(), "甲");
+    assert_eq!(c.style, libraline_core::Style::H2);
+    assert_eq!(c.kind, Kind::Task { done: true });
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
+}
+#[gpui::test]
+fn link_keeps_styled_space(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    f.update(cx, |h, _, cx| {
+        h.html = Some("<p><a href='https://example.invalid'><b>Hello </b></a>world</p>".into());
+        cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));
+    });
+    f.keys(cx, "cmd-v");
+    let old = f.doc(cx);
+    f.select(cx, Selection::caret(Point::new(old.blocks[0].id, 2)));
+    f.keys(cx, "cmd-k enter");
+    assert_eq!(f.doc(cx), old);
+    f.keys(cx, "cmd-k");
+    f.input(cx, "Hello  | https://example.invalid/new|page");
+    f.keys(cx, "enter");
+    let mut expect = old.blocks[0].content.body.clone();
+    let libraline_core::Span::Text(t, m) = &mut expect.0[0] else {
+        panic!()
+    };
+    assert!(m.bold);
+    assert_eq!(t, "Hello ");
+    m.href = Some("https://example.invalid/new|page".into());
+    assert_eq!(f.doc(cx).blocks[0].content.body, expect);
+    f.compare_styles(cx);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, old.blocks);
 }

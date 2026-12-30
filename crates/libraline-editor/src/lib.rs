@@ -1,4 +1,5 @@
 //! Outline commands between native text input and the revisioned workspace.
+pub mod html;
 use libraline_core::*;
 use std::collections::BTreeSet;
 use unicode_segmentation::UnicodeSegmentation;

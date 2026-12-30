@@ -7,6 +7,8 @@ root=$(mktemp -d "${TMPDIR:-/tmp}/ll05.XXXXXXXX")
 bundle="$root/LibraLine Prototype.app"
 mkdir -p "$bundle/Contents/MacOS"
 cp "${CARGO_TARGET_DIR:-target}/debug/libraline-desktop" "$bundle/Contents/MacOS/"
+mkdir -p "$bundle/Contents/Resources/KaTeX"
+cp LICENSES/KaTeX/*.txt "$bundle/Contents/Resources/KaTeX/"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
