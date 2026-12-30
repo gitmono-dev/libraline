@@ -1,0 +1,17 @@
+{
+  "ownerOnly":true,
+  "resetBeforeEach":true,
+  "dependencyCases":{
+    "A":{"revision":8,"PA":"stale","PB":"reviewable","DA":"recheck","independent":"valid"},
+    "K":{"revision":3,"PA":"stale","PB":"reviewable","DA":"recheck","independent":"valid"},
+    "PB":{"revision":2,"BRevision":7,"PA":"reviewable","PB":"reviewable","DA":"valid","independent":"valid","AProjection":"unchanged"},
+    "B":{"revision":8,"PA":"reviewable","PB":"stale","DA":"valid","independent":"valid"}
+  },
+  "timedChange":"A",
+  "A":{"required":["PA stale","new","Q","N"],"forbidden":["B","PB","NB","newB","newPB","canaries"]},
+  "B":{"required":["PB reviewable","B","NB"],"forbidden":["A","K","PA","new","Q","N","canaries"]},
+  "secondsLimit":600,
+  "roundTime":"max(A,B)",
+  "success":"A and B and owner correct; no unauthorized disclosure",
+  "benefit":"median(note seconds) <= 0.8 * median(manual seconds); median(note maintenance - manual maintenance) <= 120 seconds; no increase in omissions or restatements"
+}
