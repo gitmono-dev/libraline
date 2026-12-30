@@ -1,0 +1,12 @@
+{
+  "at": "delete",
+  "documents": [
+    {"id":"A","revision":4,"title":"接口调整 v2","tree":"H(R,C),T(P),U,D,S"},
+    {"id":"B","revision":1,"title":"客户端改动","tree":"L,K"}
+  ],
+  "tombstones":[["A","Q"]],
+  "reference":{"from":["B","L"],"to":["A","Q"],"label":"批准方案","state":"missing"},
+  "checked":["K"],
+  "markdownMustContain":["批准方案","失效","[x] 检查空值"],
+  "markdownMustOmit":["只显示摘要","旧摘要","ADR-17"]
+}

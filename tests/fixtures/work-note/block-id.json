@@ -1,0 +1,13 @@
+{
+  "alphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-",
+  "inputBytes": [0, 25, 26, 51, 52, 61, 62, 63, 64, 127, 128, 255],
+  "expected": "AZaz09_-A-A-",
+  "accept": ["zK7QQWAdv_12", "AZaz09_-A-A-"],
+  "reject": [null, 123, "", "zK7QQWAdv", "abcdefghijklM", "abcdef!hijkl", "abcdefghijkl\n", "573ddfe6-ee19-4015-89dd-558f7a5e44db"],
+  "aliases": {
+    "H": "H00000000001", "R": "R00000000001", "C": "C00000000001",
+    "T": "T00000000001", "P": "P00000000001", "U": "U00000000001",
+    "Q": "Q00000000001", "D": "D00000000001", "S": "S00000000001",
+    "L": "L00000000001", "K": "K00000000001", "M": "M00000000001"
+  }
+}

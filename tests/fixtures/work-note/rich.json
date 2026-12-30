@@ -1,0 +1,46 @@
+{
+  "heading": 2,
+  "spans": [
+    {
+      "text": "中文🧭格式",
+      "marks": [
+        "bold",
+        "italic",
+        "highlight",
+        "strike"
+      ]
+    },
+    {
+      "softBreak": true
+    },
+    {
+      "text": "é👨‍👩‍👧‍👦"
+    },
+    {
+      "code": "**raw**"
+    },
+    {
+      "label": "说明",
+      "href": "https://example.invalid/api"
+    },
+    {
+      "formula": "x^2"
+    },
+    {
+      "image": "pixel",
+      "alt": "蓝点"
+    },
+    {
+      "reference": [
+        "A",
+        "Q"
+      ]
+    }
+  ],
+  "codeBlock": "  first\n\tsecond\n",
+  "clipboard": "<p>中文 <b>粗体</b> <i>斜体</i> <a href=\"https://example.invalid/api\">链接</a></p>",
+  "pixel": {
+    "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQdq0AAAE/ANEH+4KnAAAAAElFTkSuQmCC",
+    "sha256": "eb4a04b279b7e5e0f9349520b3758b3d3788bcac28c901947a5514a3d6c5f5f6"
+  }
+}

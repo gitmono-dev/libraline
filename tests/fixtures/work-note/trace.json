@@ -1,0 +1,20 @@
+{
+  "schema": "LL-01/1",
+  "source": ["B", "L"],
+  "target": ["A", "Q"],
+  "query": "只显示摘要",
+  "steps": [
+    {"op":"open",   "rev":1, "title":"接口调整",   "tree":"H(R,C),T(P),U(Q),D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"rename", "rev":2, "title":"接口调整 v2","tree":"H(R,C),T(P),U(Q),D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"move",   "rev":3, "title":"接口调整 v2","tree":"H(R,C),T(P,Q),U,D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"stale",  "rev":3, "title":"接口调整 v2","tree":"H(R,C),T(P,Q),U,D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"delete", "rev":4, "title":"接口调整 v2","tree":"H(R,C),T(P),U,D,S",   "caret":["U",0], "jump":null,"hits":["P"]},
+    {"op":"undo",   "rev":5, "title":"接口调整 v2","tree":"H(R,C),T(P,Q),U,D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"redo",   "rev":6, "title":"接口调整 v2","tree":"H(R,C),T(P),U,D,S",   "caret":["U",0], "jump":null,"hits":["P"]},
+    {"op":"undo",   "rev":7, "title":"接口调整 v2","tree":"H(R,C),T(P,Q),U,D,S", "caret":["Q",2], "jump":"Q", "hits":["P","Q"]},
+    {"op":"reopen", "rev":7, "title":"接口调整 v2","tree":"H(R,C),T(P,Q),U,D,S", "caret":null,    "jump":"Q", "hits":["P","Q"]}
+  ],
+  "stale": {"document":"A","expectedRevision":2,"operations":[["replace","Q","旧摘要"],["delete","P"]],"result":"conflict"},
+  "negative": {"jump":"P","result":"wrong target"},
+  "pageOnly": {"from":["B","M"],"to":"A","pageBacklinks":[["B","M"]],"blockBacklinks":[]}
+}
