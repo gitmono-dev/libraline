@@ -157,6 +157,18 @@ fn child() -> Result<()> {
         return Ok(());
     }
     let s = Store::open(Path::new(&dir))?;
+    if mode == "lost" {
+        let mut q = Request::new(s.identity(), None, doc(1))?;
+        q.id = Id::encode([56; 12]);
+        let ticket = s.submit(q.clone())?;
+        let start = Instant::now();
+        while s.confirm(&q)?.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::yield_now();
+        }
+        drop(ticket);
+        std::process::exit(43)
+    }
     let mut d = doc(1);
     d.revision = 2;
     d.title = "新版".into();
@@ -411,5 +423,240 @@ fn deleted_before_commit_is_still_rejected_on_reopen() -> Result<()> {
     let s = Store::open(dir.path())?;
     assert!(s.receipt(req.id)?.is_none());
     assert_eq!(s.snapshot()?, old);
+    Ok(())
+}
+
+fn count(s: &Store) -> Result<u64> {
+    use redb::ReadableTableMetadata;
+    Ok(s.db.begin_read()?.open_table(RECEIPTS)?.len()?)
+}
+fn version(n: u8, revision: u64, caller: u8) -> Document {
+    let mut d = doc(n);
+    d.revision = revision;
+    d.title = format!("writer {caller}, revision {revision}");
+    Arc::make_mut(&mut d.blocks[0]).content.body = Body::from(d.title.as_str());
+    d
+}
+fn matrix(shared: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let store = Store::create(dir.path())?;
+    let gate = std::sync::Barrier::new(8);
+    let finished = AtomicBool::new(false);
+    let (calls, reads) = thread::scope(|scope| {
+        let s = &store;
+        let observer = scope.spawn(|| -> Result<usize> {
+            let mut n = 0;
+            while !finished.load(Ordering::Acquire) {
+                let snap = s.snapshot()?;
+                for d in snap.docs.values() {
+                    assert_eq!(d.blocks.len(), 3);
+                    assert_eq!(d.blocks[0].content.body.plain(), d.title);
+                    assert!(d.title.ends_with(&format!("revision {}", d.revision)));
+                    n += 1;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(n)
+        });
+        let gate = &gate;
+        let handles = (0..8u8)
+            .map(|caller| {
+                scope.spawn(move || {
+                    let mut results = vec![];
+                    for revision in 1..=50 {
+                        let d = version(if shared { 1 } else { caller * 5 }, revision, caller);
+                        let q =
+                            Request::new(s.identity(), (revision != 1).then_some(revision - 1), d)
+                                .unwrap();
+                        gate.wait();
+                        let result = s.submit(q.clone()).and_then(|t| t.recv_blocking()?);
+                        results.push((q, result));
+                    }
+                    results
+                })
+            })
+            .collect::<Vec<_>>();
+        let replies = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>();
+        finished.store(true, Ordering::Release);
+        (replies, observer.join().unwrap())
+    });
+    assert!(reads? > 0);
+    let mut ids = Set::new();
+    let mut winners = Map::new();
+    for round in 0..50 {
+        let mut wins = 0;
+        for list in &calls {
+            let (q, out) = &list[round];
+            assert!(ids.insert(q.id));
+            let confirmed = store.confirm(q)?;
+            match out {
+                Ok(r) => {
+                    wins += 1;
+                    assert_eq!(confirmed.as_ref(), Some(r));
+                    winners.insert(q.doc.id, q.doc.clone());
+                }
+                Err(e) => {
+                    assert!(e.to_string().contains("修订冲突"), "{e}");
+                    assert_eq!(confirmed, None);
+                }
+            }
+        }
+        assert_eq!(wins, if shared { 1 } else { 8 });
+    }
+    assert_eq!(ids.len(), 400);
+    let expected = if shared { 50 } else { 400 };
+    assert_eq!(count(&store)?, expected);
+    drop(store);
+    let reopened = Store::open(dir.path())?;
+    assert_eq!(reopened.snapshot()?.docs, winners);
+    assert_eq!(count(&reopened)?, expected);
+    Ok(())
+}
+#[test]
+fn matrix_h_independent() -> Result<()> {
+    matrix(false)
+}
+#[test]
+fn matrix_h_shared() -> Result<()> {
+    matrix(true)
+}
+fn wait_started(t: &Ticket) {
+    let clock = Instant::now();
+    while !t.started() {
+        assert!(clock.elapsed() < Duration::from_secs(3));
+        thread::yield_now();
+    }
+}
+#[test]
+fn queue_limits_and_pending_confirmation() -> Result<()> {
+    let dir = tempdir()?;
+    let s = Store::create(dir.path())?;
+    let barrier = s.db.begin_write()?;
+    let q = Request::new(s.identity(), None, doc(1))?;
+    let first = s.submit(q.clone())?;
+    wait_started(&first);
+    let mut queued = vec![];
+    for _ in 0..64 {
+        let req = Request::new(s.identity(), None, doc(6))?;
+        queued.push((req.id, s.submit(req)?));
+    }
+    let start = Instant::now();
+    let rejected = Request::new(s.identity(), None, doc(20))?;
+    assert!(
+        s.submit(rejected.clone())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("队列忙")
+    );
+    assert!(start.elapsed() < Duration::from_millis(200));
+    thread::sleep(LIMIT + Duration::from_millis(50));
+    assert!(first.overdue());
+    assert!(first.poll(&s).is_none());
+    assert_eq!(s.confirm(&q)?, None);
+    assert!(s.snapshot()?.docs.is_empty());
+    drop(barrier);
+    let r = first.recv_blocking()??;
+    assert_eq!(s.confirm(&q)?, Some(r.clone()));
+    for (id, ticket) in queued {
+        assert!(
+            ticket
+                .recv_blocking()?
+                .unwrap_err()
+                .to_string()
+                .contains("排队超时")
+        );
+        assert!(!ticket.started());
+        assert_eq!(s.receipt(id)?, None);
+    }
+    assert_eq!(s.receipt(rejected.id)?, None);
+    assert_eq!(s.submit(q)?.recv_blocking()??, r);
+    assert_eq!(count(&s)?, 1);
+    assert_eq!(s.snapshot()?.docs, Map::from([(r.doc, doc(1))]));
+    Ok(())
+}
+#[test]
+fn disconnected_replay() -> Result<()> {
+    let dir = tempdir()?;
+    let s = Store::create(dir.path())?;
+    let req = Request::new(s.identity(), None, doc(1))?;
+    let barrier = s.db.begin_write()?;
+    let t = s.submit(req.clone())?;
+    wait_started(&t);
+    drop(t);
+    drop(barrier);
+    // Joining the worker must drain accepted work even after the listener disappears.
+    drop(s);
+    let s = Store::open(dir.path())?;
+    let r = s.confirm(&req)?.unwrap();
+    assert_eq!(count(&s)?, 1);
+    let two = version(1, 2, 0);
+    submit(&s, &two, Some(1))?;
+    assert_eq!(s.submit(req.clone())?.recv_blocking()??, r);
+    let mut change = req.clone();
+    change.doc.title.push('!');
+    assert!(s.confirm(&change).is_err());
+    assert!(s.submit(change)?.recv_blocking()?.is_err());
+    let mut stale = req;
+    stale.identity.generation = fresh()?;
+    assert!(s.confirm(&stale).is_err());
+    assert!(s.submit(stale)?.recv_blocking()?.is_err());
+    assert_eq!(count(&s)?, 2);
+    assert_eq!(s.snapshot()?.docs[&two.id], two);
+    Ok(())
+}
+#[test]
+fn fatal_io_stops_admission() -> Result<()> {
+    let dir = tempdir()?;
+    drop(Store::create(dir.path())?);
+    let fault = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let db = Database::builder().create_with_backend(Fault(
+        File::options()
+            .read(true)
+            .write(true)
+            .open(dir.path().join(FILE))?,
+        fault.clone(),
+    ))?;
+    let s = Store::start(db, exclusive(dir.path())?)?;
+    let barrier = s.db.begin_write()?;
+    let q = Request::new(s.identity(), None, doc(1))?;
+    let first = s.submit(q.clone())?;
+    wait_started(&first);
+    let second = s.submit(Request::new(s.identity(), None, doc(6))?)?;
+    fault.store(28, Ordering::SeqCst);
+    drop(barrier);
+    assert!(first.recv_blocking()?.is_err());
+    assert!(second.recv_blocking()?.is_err());
+    assert!(!second.started());
+    assert!(s.submit(q.clone()).is_err());
+    drop(s);
+    let s = Store::open(dir.path())?;
+    assert!(s.snapshot()?.docs.is_empty());
+    assert_eq!(s.confirm(&q)?, None);
+    s.submit(q)?.recv_blocking()??;
+    Ok(())
+}
+#[test]
+fn process_lost_response() -> Result<()> {
+    let dir = tempdir()?;
+    let s = Store::create(dir.path())?;
+    let mut q = Request::new(s.identity(), None, doc(1))?;
+    q.id = Id::encode([56; 12]);
+    drop(s);
+    let code = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "tests::child"])
+        .env("LL06_CHILD_DIR", dir.path())
+        .env("LL06_ACTION", "lost")
+        .status()?
+        .code();
+    assert_eq!(code, Some(43));
+    let s = Store::open(dir.path())?;
+    let receipt = s.confirm(&q)?.unwrap();
+    assert_eq!(s.submit(q)?.recv_blocking()??, receipt);
+    assert_eq!(count(&s)?, 1);
+    assert_eq!(s.snapshot()?.docs[&receipt.doc], doc(1));
     Ok(())
 }

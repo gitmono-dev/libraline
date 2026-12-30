@@ -477,8 +477,10 @@ impl Render for Desktop {
                         .file_name()
                         .and_then(|v| v.to_str())
                         .unwrap_or("未选工作区"),
-                    if self.disk.pending.contains_key(&d.id) {
-                        "保存中"
+                    if self.disk.uncertain.contains(&d.id) {
+                        "结果待确认 · 未保存"
+                    } else if self.disk.pending.contains_key(&d.id) {
+                        "保存中 · 未保存"
                     } else if session.dirty() {
                         "未保存"
                     } else {

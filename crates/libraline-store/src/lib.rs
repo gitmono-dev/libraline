@@ -492,14 +492,68 @@ fn init(db: &Database, meta: &Meta, snap: &Snapshot) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::{
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
-type Job = (Instant, Request, async_channel::Sender<Result<Receipt>>);
-pub type Ticket = async_channel::Receiver<Result<Receipt>>;
+const LIMIT: Duration = Duration::from_secs(2);
+struct Job {
+    enqueued: Instant,
+    started: Arc<OnceLock<Instant>>,
+    request: Arc<Request>,
+    reply: async_channel::Sender<Result<Receipt>>,
+}
+pub struct Ticket {
+    started: Arc<OnceLock<Instant>>,
+    request: Arc<Request>,
+    rx: async_channel::Receiver<Result<Receipt>>,
+}
+impl Ticket {
+    pub fn recv_blocking(&self) -> Result<Result<Receipt>> {
+        Ok(self.rx.recv_blocking()?)
+    }
+    pub fn started(&self) -> bool {
+        self.started.get().is_some()
+    }
+    pub fn overdue(&self) -> bool {
+        self.started
+            .get()
+            .is_some_and(|time| time.elapsed() >= LIMIT)
+    }
+    /// No receipt while the writer is running is inconclusive. Never retry with a fresh ID.
+    pub fn poll(&self, store: &Store) -> Option<Result<Receipt>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(async_channel::TryRecvError::Empty) if !self.overdue() => None,
+            Err(async_channel::TryRecvError::Closed) => Some(
+                store
+                    .confirm(&self.request)
+                    .and_then(|r| r.context("写入通道已关闭，未提交")),
+            ),
+            Err(_) => match store.confirm(&self.request) {
+                Ok(Some(confirmed)) => Some(Ok(confirmed)),
+                // A missing or temporarily unreadable receipt is not a negative
+                // acknowledgement while the writer still owns this request.
+                _ => None,
+            },
+        }
+    }
+}
+fn fatal(e: &anyhow::Error) -> bool {
+    e.is::<redb::CommitError>()
+        || e.is::<redb::StorageError>()
+        || e.is::<redb::TransactionError>()
+        || e.is::<redb::TableError>()
+        || e.is::<std::io::Error>()
+}
+
 pub struct Store {
+    stopped: Arc<AtomicBool>,
     sender: Option<mpsc::SyncSender<Job>>,
     worker: Option<thread::JoinHandle<()>>,
     db: Arc<Database>,
@@ -571,19 +625,28 @@ impl Store {
         let db = Arc::new(db);
         let (sender, rx) = mpsc::sync_channel::<Job>(64);
         let writer = db.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let halted = stopped.clone();
         let worker = thread::Builder::new()
             .name("libraline-store".into())
             .spawn(move || {
-                for (time, q, reply) in rx {
-                    let result = if time.elapsed() > Duration::from_secs(2) {
+                for job in rx {
+                    let result = if halted.load(Ordering::Acquire) {
+                        Err(anyhow::anyhow!("写入故障，未提交"))
+                    } else if job.enqueued.elapsed() > LIMIT {
                         Err(anyhow::anyhow!("排队超时，未提交"))
                     } else {
-                        save(&writer, &q, &mut revivals, || Ok(()))
+                        let _ = job.started.set(Instant::now());
+                        save(&writer, &job.request, &mut revivals, || Ok(()))
                     };
-                    let _ = reply.try_send(result);
+                    if result.as_ref().is_err_and(fatal) {
+                        halted.store(true, Ordering::Release);
+                    }
+                    let _ = job.reply.try_send(result);
                 }
             })?;
         Ok(Self {
+            stopped,
             sender: Some(sender),
             worker: Some(worker),
             db,
@@ -605,15 +668,39 @@ impl Store {
             .map(|g| decode(g.value()))
             .transpose()
     }
+    pub fn confirm(&self, q: &Request) -> Result<Option<Receipt>> {
+        ensure!(q.identity == self.identity, "工作区或世代不符");
+        let receipt = self.receipt(q.id)?;
+        if let Some(r) = &receipt {
+            ensure!(
+                r.identity == self.identity
+                    && r.doc == q.doc.id
+                    && r.revision == q.doc.revision
+                    && r.hash == digest(&encode(q)?),
+                "请求 ID 内容不一致"
+            )
+        }
+        Ok(receipt)
+    }
     pub fn submit(&self, q: Request) -> Result<Ticket> {
+        ensure!(
+            !self.stopped.load(Ordering::Acquire),
+            "写入故障，停止接单，请重开确认"
+        );
+        let request = Arc::new(q);
+        let started = Arc::new(OnceLock::new());
         let (reply, rx) = async_channel::bounded(1);
-        match self
-            .sender
-            .as_ref()
-            .context("已关闭")?
-            .try_send((Instant::now(), q, reply))
-        {
-            Ok(()) => Ok(rx),
+        match self.sender.as_ref().context("已关闭")?.try_send(Job {
+            enqueued: Instant::now(),
+            request: request.clone(),
+            started: started.clone(),
+            reply,
+        }) {
+            Ok(()) => Ok(Ticket {
+                request,
+                started,
+                rx,
+            }),
             Err(mpsc::TrySendError::Full(_)) => bail!("队列忙"),
             Err(_) => bail!("写入已停止"),
         }

@@ -15,6 +15,7 @@ pub struct Disk {
     pub store: Option<Store>,
     pub path: PathBuf,
     pub pending: BTreeMap<Id, Id>,
+    pub uncertain: std::collections::BTreeSet<Id>,
     pub confirm: Option<Intent>,
     pub choosing: bool,
 }
@@ -244,35 +245,34 @@ impl Desktop {
         self.disk.confirm = None;
         self.status = "保存中…".into();
         cx.spawn(async move |weak, cx| {
-            let result = loop {
-                if let Ok(reply) = ticket.try_recv() {
-                    break Ok(reply);
-                }
-                if ticket.is_closed() {
-                    break ticket.try_recv();
+            loop {
+                let done = weak.update(cx, |h, cx| {
+                    if h.disk.pending.get(&doc) != Some(&request) {
+                        return true;
+                    }
+                    if let Some(outcome) = ticket.poll(h.disk.store.as_ref().unwrap()) {
+                        h.disk.uncertain.remove(&doc);
+                        h.finished(doc, request, base, outcome);
+                        cx.notify();
+                        return true;
+                    }
+                    if ticket.overdue() && h.disk.uncertain.insert(doc) {
+                        h.status = format!("结果待确认 · {request} · 已保留草稿");
+                        cx.notify();
+                    }
+                    false
+                });
+                if done.unwrap_or(true) {
+                    break;
                 }
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(16))
+                    .timer(std::time::Duration::from_millis(if ticket.overdue() {
+                        200
+                    } else {
+                        16
+                    }))
                     .await;
-            };
-            let _ = weak.update(cx, |h, cx| {
-                if h.disk.pending.get(&doc) != Some(&request) {
-                    return;
-                }
-                let outcome = match result {
-                    Ok(value) => value,
-                    Err(_) => match h.disk.store.as_ref().unwrap().receipt(request) {
-                        Ok(Some(receipt)) => Ok(receipt),
-                        _ => {
-                            h.status = "写入结果待确认，草稿已保留".into();
-                            cx.notify();
-                            return;
-                        }
-                    },
-                };
-                h.finished(doc, request, base, outcome);
-                cx.notify()
-            });
+            }
         })
         .detach();
         Ok(())

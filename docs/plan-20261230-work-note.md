@@ -350,6 +350,10 @@ macOS Chrome，Roam 内置 Help 显示版本 `0.13.14-189ee8f2`。使用独立�
 
 基线 LL-05b 提交 503180bf0ec84cdce3b9c822c1a3384407151fb5cd13a568ede5e34aec52ac91。第二轮清单 4d7fb5b6392a6c1c8645f80428c0a1e86af740218efdcff1f7948146cfeeff80，隔离 Codex 和本机 agy Gemini Neon High 同版 PASS。首轮修正删除后墓碑复用与失效资源写入，新增会话撤销与普通请求对照、拒绝后的回执和重开检查。macOS arm64、Xcode，冻结副本 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings、cargo test --locked --offline --workspace 和 --release 全通过，Debug 76 项，Release 75 项，不重复计数子进程。覆盖矩阵 C、I、J 与 R07、R10 存储层。提交前子进程退出保留 r1，确认后立即退出重开为 r2 且回执可读。真实 redb 写入边界注入权限和空间错误，原快照不变，重开可重试。损坏、未来版本、测试版 v0 迁移中断均验证原件摘要。GPUI 测试窗口验证工作区切换、双栏在途保存、脏标记、关栏、失败后撤销重试。书稿 411 块写入 redb 并重开，文档相等。调试包验签通过。[存储说明](../crates/libraline-store/README.md)记录版本与复验。LL-06a 复核队列与未决写入。LL-10 核验实际目录对话框、进程重启、占用、退出及故障解除后的桌面重试。
 
+### LL-06a · 2026-12-30 07:54:59 UTC
+
+基线 LL-06 提交 0c5a36e63660428494c4dab84b7abcf6d1e9aaa188f859acded49c0502eb8925。第一轮清单 51b31c47d5c41797ac0083fecd4ab88fffdc1c0d016bb43cc5344725872b62df，隔离 Codex 与本机 agy Gemini Neon High 同版 PASS。macOS arm64、Xcode，冻结副本 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings，cargo test --locked --offline --workspace 和 --release 分别 83/83、82/82，另用 Release 重复三轮 matrix_h。每轮独立文档 8×50 全部成功，共享修订 50 成功、350 冲突，核对每笔回执和重开内容。64 个排队位置、超时拒绝、写入中暂时无回执后成功、进程退出重放、同 ID 异内容、世代隔离和磁盘故障停收均通过。GPUI 测试窗口验证写入满两秒显示待确认，期间继续编辑并关栏，确认后仍保留新草稿。无真实 Agent。见[验证说明](../crates/libraline-store/README.md)。LL-10 核验桌面待确认状态并关注大图查证时的输入延迟。
+
 ## 里程碑结论
 
 - Markdown 与 LibraLine 成品的对照结果尚未采集。预计风险包括候选编辑器预发布接口变化、输入法差异及redb 写入排队及富文本恢复差异，分别由 LL-02、03、05a、05b、06、06a 验证。

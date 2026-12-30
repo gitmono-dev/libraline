@@ -1629,3 +1629,56 @@ fn disk_image_formula_and_retry(cx: &mut TestAppContext) {
         assert_eq!(h.assets.borrow().images[&key].bytes, bytes)
     });
 }
+
+#[gpui::test]
+fn disk_inflight_timeout(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "已提交批次");
+    f.keys(cx, "cmd-d");
+    let old = f.doc(cx);
+    let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+    f.keys(cx, "cmd-s cmd-j");
+    let start = std::time::Instant::now();
+    while !f.update(cx, |h, _, _| h.disk.uncertain.contains(&old.id)) {
+        assert!(start.elapsed().as_secs() < 5);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(30));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let req = f.update(cx, |h, _, _| h.disk.pending[&old.id]);
+    f.input(cx, "新修改");
+    f.keys(cx, "cmd-s cmd-w");
+    assert!(f.dirty(cx));
+    f.update(cx, |h, w, cx| {
+        assert_eq!(h.disk.pending[&old.id], req);
+        assert!(
+            h.disk
+                .store
+                .as_ref()
+                .unwrap()
+                .receipt(req)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!h.request_exit(w, cx));
+    });
+    drop(hold);
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        assert!(h.disk.uncertain.is_empty());
+        assert_eq!(
+            h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&old.id],
+            old
+        );
+        assert_eq!(
+            h.workspace.session(h.active().id).unwrap().saved_revision(),
+            Some(old.revision)
+        );
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+}
