@@ -6,6 +6,7 @@ mod format;
 pub mod graph;
 pub use format::Format;
 mod id;
+pub mod memory;
 pub mod review;
 pub mod revision;
 mod session;

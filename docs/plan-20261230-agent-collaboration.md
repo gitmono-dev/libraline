@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-19a 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:39:24 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-20 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:50:48 UTC |
 
 ## 目标与事实基线
 
@@ -239,13 +239,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-20 · 按批准范围召回同文档决定
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　A 的确认决定、B 的受限用途与 C
 - 改动范围　core 批准状态、store 派生表、service 投影、desktop 摘要预览和 ll_memory_recall
 - 验收条件
-  - [ ] 确认后明确批准 A→B，B 的新委派仅召回钉住的摘要，C 无结果。
-  - [ ] 替代、撤销、来源变化、索引落后及重启都不能召回旧项，关联提案标旧。
-  - [ ] 清空派生表后只从 Note 重建，未撤销项一致，未改权威历史，无独立记忆写工具。
+  - [x] 确认后明确批准 A→B，B 的新委派仅召回钉住的摘要，C 无结果。
+  - [x] 替代、撤销、来源变化、索引落后及重启都不能召回旧项，关联提案标旧。
+  - [x] 清空派生表后只从 Note 重建，未撤销项一致，未改权威历史，无独立记忆写工具。
 - 验证方法　对每次事件比对批准版本、索引水位、召回结果及重建摘要。
 - 回滚　关闭召回，隔离派生表，复核 Note 历史仍完整。
 
@@ -347,6 +347,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 16:06:34 UTC | LL-18 · 基线 2f49b57160370e0a737e33e7bee6419809f39273576dd21e0aed276c069167da | macOS arm64 · 同版清单 60bceef8716d4337dcb8300d22d2376a7c732ba1ec801530ed6c6c6989dc86e2 | fmt、Clippy、Debug 168/168、Release 166/166，另各通过真实双客户端读写隔离。两路各 50 次，100 条记录无重复，断线、撤权、备份与在途保存通过。R1–3 agy PASS，Codex FAIL，依次补第 2 版基线回执、严格参数类型和整帧对象校验。R4 全量复验。rustix 1.1.7 沿用 Apache-2.0，开启 net 只检查本地连接。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:19:32 UTC | LL-19 · 基线 f93196f0ac472ea0db8cee3b49ab76e4f6d430c6343a091a5dce7c42060b20f3 | macOS arm64 · 同版清单 c0bc6e5579c90d838660a443e71e7c51ebed6d82c27c61c5e46b8265cc6cb75a | R1 agy PASS，Codex 发现切焦误批，另修 Release 不提供按钮定位。R2 fmt、Clippy、Debug 170/170、Release 168/168，另各离线双客户端通过。GPUI 双栏异步审批、组合输入、切焦与并发重提、重开恢复通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:39:24 UTC | LL-19a · 基线 5f4b1f10161819c96fdc2661d6a04044c56f1380a28f692be70a402ed3d7b65e | macOS arm64 · 同版清单 9875bd998e9a36708d8b31bc4554ca5eceec6bbc0d43ccc233f6dc7f8625fd78 | R1 至 R3 修正改稿隐含依赖、重派状态、备份跨世代及修改要求可交付校验。R4 fmt、Clippy、Debug 174/174、Release 172/172，另各离线双客户端通过。双栏原子完成和重开、两轮改稿、恢复和重派通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 16:50:48 UTC | LL-20 · 基线 1dd587a9ce99e50abd42c1e0baa4da6694d13fc1df611ebbda6f010c18fd8d07 | macOS arm64 · 同版清单 0f01ce5ac96c0f99a7c132f46590a29165af502c2c97ae3a760eaa92074cc5d0 | R1 agy PASS，Codex 发现空闲连接未关闭，另更新审批版本断言。R2 fmt、Clippy、Debug 177/177、Release 175/175，另各离线双客户端通过。验证预览、受限召回、索引缺失及重建、撤回、替代、重启与空闲断开。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

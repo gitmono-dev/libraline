@@ -69,6 +69,8 @@ pub struct Grant {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Approve(Grant),
+    Share(crate::memory::Share),
+    Unshare(Id),
     End(Id),
     Review(crate::review::Review),
     Transition(crate::workflow::Transition),
@@ -76,6 +78,10 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Access {
+    /// A read-only overlay for owner views. Never replayed as a withdrawal.
+    pub frozen: Set<Id>,
+    pub shares: Map<Id, crate::memory::Share>,
+    pub withdrawn: Set<Id>,
     pub transitions: Map<Id, Vec<crate::workflow::Transition>>,
     pub replies: Map<Id, crate::review::Review>,
     pub delivered: Set<Id>,
@@ -136,11 +142,19 @@ impl Access {
                 pins.insert((c.block, c.revision))
                     && ((d.block(c.block).is_ok()
                         && self.catalog.get(&(c.block, c.revision)) == Some(c))
-                        || self.reply_clip(g.task, c.block, v).as_ref() == Some(c))
+                        || self.reply_clip(g.task, c.block, v).as_ref() == Some(c)
+                        || self
+                            .active_share(c.block, v)
+                            .is_some_and(|s| s.target == g.task && s.clip() == *c))
             })
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
+            Event::Share(s) => self.publish(s, d, v),
+            Event::Unshare(id) => {
+                self.shares.get(&id).is_some_and(|s| s.document == d.id)
+                    && self.withdrawn.insert(id)
+            }
             Event::Approve(g) => {
                 if self.stopped(g.task)
                     || g.generation != generation

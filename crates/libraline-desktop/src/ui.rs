@@ -544,6 +544,37 @@ impl Render for Desktop {
             }
             root = root.child(header).child(results);
         }
+        if let Some(collaboration::Confirmation {
+            intent: collaboration::Intent::Share(card, target, rev, preview),
+            ..
+        }) = self.field.as_ref().and_then(|f| f.review.as_ref())
+        {
+            root = root.child(
+                div()
+                    .id("share-preview")
+                    .max_h(px(175.))
+                    .overflow_y_scroll()
+                    .bg(rgb(0xe8f5f1))
+                    .px_4()
+                    .py_2()
+                    .child(format!(
+                        "决定 v{} → 仅限 {} r{} · {}",
+                        card.reviews.len(),
+                        target,
+                        rev,
+                        d.block(*target)
+                            .map(|b| b.content.body.plain())
+                            .unwrap_or_default()
+                    ))
+                    .child(
+                        div().child(
+                            preview
+                                .clone()
+                                .unwrap_or_else(|| "仅交付脱敏文字，请先删除敏感内容".into()),
+                        ),
+                    ),
+            );
+        }
         if self
             .field
             .as_ref()
@@ -1064,7 +1095,55 @@ fn task_records(
                 }
             )));
         }
+        for share in access.shares.values().filter(|s| s.proposal == id) {
+            let active = access
+                .active_share(share.id, &history.versions[&doc])
+                .is_some();
+            let mut line = div().text_sm().child(format!(
+                "摘要 v{} → {}　{}",
+                share.version, share.target, share.summary
+            ));
+            if !active {
+                line = line.child(" · 已失效")
+            } else {
+                if !h
+                    .disk
+                    .store
+                    .as_ref()
+                    .is_some_and(|o| o.share_enabled(share.id))
+                {
+                    line = line.child(" · 已冻结，需重新批准")
+                }
+                line = line.child(button(
+                    format!("撤销分享 {}", share.id),
+                    Op::Unshare(share.id),
+                    false,
+                    cx,
+                ));
+            }
+            row = row.child(line);
+        }
         if !dirty && !access.stopped(task) {
+            if card.decision().is_some() && !card.stale {
+                let mut recipients = bar().id(format!("target-{id}")).overflow_x_scroll();
+                for b in &history.snapshot.docs[&doc].blocks {
+                    if b.id != task && b.content.kind == (Kind::Task { done: false }) {
+                        let name = b.content.body.plain().chars().take(16).collect::<String>();
+                        recipients = recipients.child(button(
+                            format!("分享给 {name} · {}", b.id),
+                            Op::Share(
+                                id,
+                                card.reviews.len(),
+                                b.id,
+                                history.versions[&doc].block(b.id).unwrap(),
+                            ),
+                            false,
+                            cx,
+                        ));
+                    }
+                }
+                row = row.child(recipients);
+            }
             let mut controls = bar().id(format!("review-{id}")).overflow_x_scroll();
             for (action, label) in [
                 (Action::Reply, "回复"),

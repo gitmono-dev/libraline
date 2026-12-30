@@ -8,6 +8,7 @@ use libraline_core::{review::Action, workflow::Change};
 use redb::ReadTransaction;
 
 pub(crate) mod archive;
+mod recall;
 const LOG: Table = TableDefinition::new("ll_journal");
 const HEADS: Table = TableDefinition::new("ll_heads");
 const TAIL: &str = "journal_tail";
@@ -49,6 +50,7 @@ struct Entry {
 
 #[derive(Default)]
 pub struct History {
+    pub recall: Option<Map<Id, libraline_core::access::Clip>>,
     pub access: Access,
     pub seq: u64,
     pub snapshot: Snapshot,
@@ -70,6 +72,7 @@ pub(super) fn metadata(db: &Database) -> Result<Meta> {
 }
 
 pub(super) fn init(tx: &redb::WriteTransaction, snap: &Snapshot) -> Result<()> {
+    History::default().project(tx)?;
     let origin = archive::Origin::new(snap);
     put(tx, META, "origin", &origin)?;
     put(tx, META, "inherited", &Vec::<(u64, Id)>::new())?;
@@ -157,6 +160,7 @@ pub(super) fn append(
         }),
     };
     write_entry(tx, &entry)?;
+    recall::advance(tx, seq, &versions)?;
     put(
         tx,
         HEADS,
@@ -201,6 +205,7 @@ fn fingerprint(identity: Identity, c: &Child) -> Result<String> {
 }
 fn created(event: &Event) -> Result<Option<Id>> {
     match event {
+        Event::Share(s) => Ok(Some(s.id)),
         Event::Review(r) if r.action == Action::Accept => {
             Ok(Some(r.decision.context("缺少决定身份")?))
         }
@@ -274,7 +279,11 @@ pub(super) fn record(
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
     }
-    if matches!(&event, Event::Transition(_) | Event::Review(_)) {
+    h.project(&tx)?;
+    if matches!(
+        &event,
+        Event::Transition(_) | Event::Review(_) | Event::Share(_) | Event::Unshare(_)
+    ) {
         put(
             &tx,
             HEADS,
@@ -333,6 +342,16 @@ impl History {
                 toggle = Some((t.task, t.change == Change::Complete))
             }
         }
+        let changed = match &event {
+            Event::Review(r) => r.decision.map(|id| (id, r.expected + 1)),
+            Event::Unshare(id) => Some((*id, 2)),
+            _ => None,
+        };
+        let share = if let Event::Share(s) = &event {
+            Some(s.id)
+        } else {
+            None
+        };
         let reply = if let Event::Review(r) = &event {
             r.reply
         } else {
@@ -351,6 +370,16 @@ impl History {
             "权限事件与当前版本冲突"
         );
         let versions = self.versions.get_mut(&doc).context("缺少版本")?;
+        if let Some((id, version)) = changed {
+            versions.record_revision(id, version)
+        }
+        if let Some(id) = share {
+            let s = &self.access.shares[&id];
+            versions.register_share(
+                s,
+                &self.access.grants[&self.access.children[&s.proposal].grant],
+            );
+        }
         if let Some(id) = reply {
             let source = self.access.replies[&id].proposal;
             versions.register_reply(
@@ -363,6 +392,7 @@ impl History {
             self.access.observe(&next, versions);
             self.snapshot.docs.insert(doc, next);
         }
+        self.access.close_revoked(doc, versions);
         self.seq = self.seq.checked_add(1).context("事务溢出")?;
         self.note_revisions.insert(doc, self.seq);
         Ok(())
@@ -398,6 +428,7 @@ impl History {
                 .iter()
                 .all(|id| !self.access.children.contains_key(id)
                     && !self.access.replies.contains_key(id)
+                    && !self.access.shares.contains_key(id)
                     && !self
                         .access
                         .reviews
@@ -469,6 +500,7 @@ impl History {
             "重复保存回执"
         );
         self.access.observe(&doc, versions);
+        self.access.close_revoked(id, versions);
         self.snapshot.docs.insert(id, doc);
         self.note_revisions.insert(id, seq);
         self.seq = seq;
@@ -563,6 +595,7 @@ pub(super) fn rebuild(db: &Database) -> Result<()> {
         tx.delete_table(table)?;
         tx.open_table(table)?;
     }
+    state.project(&tx)?;
     for (id, owner) in &state.snapshot.owners {
         put(&tx, IDS, id.as_str(), owner)?;
     }
@@ -587,9 +620,24 @@ pub(super) fn rebuild(db: &Database) -> Result<()> {
 }
 
 impl Store {
+    pub fn committed_sequence(&self) -> Result<u64> {
+        let tx = self.database()?.begin_read()?;
+        Ok(decode::<Tail>(
+            tx.open_table(META)?
+                .get(TAIL)?
+                .context("缺少日志尾")?
+                .value(),
+        )?
+        .seq)
+    }
     /// Owner-only. A single redb read transaction pins history and blobs.
     pub fn history(&self, seq: Option<u64>) -> Result<History> {
-        History::replay(&self.database()?.begin_read()?, seq)
+        let tx = self.database()?.begin_read()?;
+        let mut h = History::replay(&tx, seq)?;
+        if seq.is_none() {
+            h.load_projection(&tx)
+        }
+        Ok(h)
     }
 }
 

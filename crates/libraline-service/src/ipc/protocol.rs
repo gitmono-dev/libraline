@@ -255,7 +255,10 @@ impl Rpc {
                 }) =>
             {
                 let name = self.params["name"].as_str().unwrap();
-                if !matches!(name, "ll_block_search" | "ll_block_get" | "ll_task_context") {
+                if !matches!(
+                    name,
+                    "ll_block_search" | "ll_block_get" | "ll_task_context" | "ll_memory_recall"
+                ) {
                     json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32601,"message":"unsupported"}})
                 } else {
                     self.result(queries.call(view, name, self.params["arguments"].clone()))

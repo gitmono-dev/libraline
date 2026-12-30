@@ -23,10 +23,13 @@ pub struct Confirmation {
 pub enum Intent {
     Review(Box<Card>, Action),
     Transition(u64, Change),
+    Share(Box<Card>, Id, u64, Option<String>),
 }
 impl Confirmation {
     pub fn label(&self) -> &'static str {
         let action = match self.intent {
+            Intent::Share(_, _, _, None) => return "编辑脱敏摘要 · 回车预览",
+            Intent::Share(_, _, _, Some(_)) => return "回车批准所示摘要",
             Intent::Review(_, action) => action,
             Intent::Transition(_, change) => {
                 return match change {
@@ -185,6 +188,31 @@ impl Desktop {
         });
         Ok(())
     }
+    pub fn start_share(
+        &mut self,
+        proposal: Id,
+        version: usize,
+        target: Id,
+        rev: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (document, task) = self.board.task.ok_or(Error::Missing)?;
+        self.can_review(document, task)?;
+        let card = self
+            .board
+            .cards(document, task)
+            .into_iter()
+            .find(|c| c.child.id == proposal && !c.stale && c.reviews.len() == version)
+            .ok_or(Error::Stale)?;
+        let value = card.decision().ok_or(Error::Stale)?.text.clone();
+        self.show_field(None, None, value, cx);
+        self.field.as_mut().unwrap().review = Some(Confirmation {
+            document,
+            task,
+            intent: Intent::Share(Box::new(card), target, rev, None),
+        });
+        Ok(())
+    }
     pub fn check_task(&mut self, doc: Id, task: Id, cx: &mut Context<Self>) -> Result<bool> {
         let Some(owner) = self.disk.store.as_ref() else {
             return Ok(false);
@@ -262,7 +290,30 @@ impl Desktop {
             self.status = "修改要求无法交付，请去除斜线、路径和链接并缩短至 8177 字节以内".into();
             return Ok(());
         }
+        if let Intent::Share(_, _, _, preview) = &confirmation.intent
+            && preview.as_ref() != Some(&value)
+        {
+            if libraline_core::access::safe_text(&value).as_ref() != Some(&value)
+                || value.chars().any(|c| c.is_control() && c != '\n')
+            {
+                self.status = "请去除路径、链接和首尾空白，摘要最多 8192 字节".into();
+                return Ok(());
+            }
+            if let Intent::Share(_, _, _, shown) =
+                &mut self.field.as_mut().unwrap().review.as_mut().unwrap().intent
+            {
+                *shown = Some(value);
+            }
+            self.status = "请核对接收任务和全部文字。编辑后须再次预览".into();
+            return Ok(());
+        }
         self.status = match &confirmation.intent {
+            Intent::Share(card, target, rev, _) => {
+                match owner.share(doc, card, *target, *rev, value) {
+                    Ok(_) => "已批准摘要。请在新委派中明确选入".into(),
+                    Err(e) => format!("未分享，请重新核对 · {e:#}"),
+                }
+            }
             Intent::Review(card, action) => match owner.review(doc, card, body, *action, value) {
                 Ok(_) => "已记录审阅，正文未改动".into(),
                 Err(e) => format!("未确认，请重新核对 · {e:#}"),

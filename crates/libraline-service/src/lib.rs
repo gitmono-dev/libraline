@@ -42,7 +42,12 @@ impl NoteService {
         self.store.identity()
     }
     pub fn history(&self, as_of: Option<u64>) -> Result<History> {
-        self.store.history(as_of)
+        let live = self.live.lock().unwrap();
+        let mut h = self.store.history(as_of)?;
+        if as_of.is_none() {
+            live.freeze(&mut h)
+        }
+        Ok(h)
     }
     pub fn prepare(&self, session: &Session, images: BTreeMap<String, Vec<u8>>) -> Result<Request> {
         let mut req = Request::from_session(self.identity(), session)?;
@@ -57,6 +62,7 @@ impl NoteService {
     }
     pub fn recover(&mut self) -> Result<Option<(Option<u64>, Receipt)>> {
         self.lock_access();
+        self.live.lock().unwrap().reset_shares();
         self.store.recover()
     }
 }

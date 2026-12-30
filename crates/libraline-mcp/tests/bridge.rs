@@ -196,7 +196,7 @@ fn two_streams_bind_once_then_revoke_or_disconnect() {
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}),
         );
         c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 4);
         c.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fake","arguments":{"actor":"wrong"}}}));
         assert_eq!(c.recv()["error"]["code"], -32601);
     }
@@ -462,7 +462,7 @@ impl Client {
         c.recv();
         c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 6);
         let context = c.read_tool("ll_task_context", json!({"task_block_id":s.tasks[index]}));
         let context = &context["data"];
         let base = json!({"parent_block_id":s.tasks[index],"expected_rev":context["task"]["revision"],"kind":"progress","text":"处理中","dependency_vector":context["dependency_vector"],"op_id":context["op_prefix"]});
@@ -663,4 +663,92 @@ fn positional_rpc_envelope_cannot_append() {
     assert_eq!(after.seq, before.seq);
     assert_eq!(after.access.children, before.access.children);
     assert_eq!(after.snapshot, before.snapshot);
+}
+
+#[test]
+fn recall_is_an_explicit_same_task_wire_projection() {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action,
+    };
+    let s = setup();
+    let owner = &s.service;
+    let [a, b] = s.tasks;
+    let p = owner.register_peer().unwrap();
+    let mut preview = owner.preview(&p, s.doc, a).unwrap();
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    owner.approve(preview).unwrap();
+    let id = owner
+        .contribute(
+            &p,
+            Submission::Propose(Propose {
+                block_id: a,
+                expected_rev: 1,
+                suggestion: "CANARY-SOURCE".into(),
+                next_step: "检查".into(),
+                op_id: format!("{}.draft", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )
+        .unwrap();
+    let card = || {
+        let h = owner.history(None).unwrap();
+        h.access.card(id, &h.versions[&s.doc]).unwrap()
+    };
+    owner
+        .review(s.doc, &card(), 1, Action::Accept, "CANARY-private".into())
+        .unwrap();
+    let summary = owner
+        .share(s.doc, &card(), b, 1, "采用绿色".into())
+        .unwrap();
+    let mut client = Client::local(&s);
+    client.send(hello());
+    let (mut host, code) = client.check();
+    host.write_all(&code).unwrap();
+    wait(|| matches!(client.pair.stage(), Stage::Matched));
+    let mut preview = client.pair.preview(s.doc, b).unwrap();
+    preview
+        .toggle(
+            preview
+                .options()
+                .iter()
+                .position(|c| c.block == summary)
+                .unwrap(),
+        )
+        .unwrap();
+    client.pair.approve(preview).unwrap();
+    client.recv();
+    client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let recall = "ll_memory_recall";
+    let data = client.read_tool(recall, json!({"task_block_id":b,"query":"绿色"}));
+    assert_eq!(data["data"]["hits"][0]["text"], "采用绿色");
+    for secret in [a, id, s.doc] {
+        assert!(!data.to_string().contains(secret.as_str()))
+    }
+    assert_eq!(
+        client.read_tool(recall, json!({"task_block_id":a,"query":"绿色"}))["error"]["code"],
+        "NOT_FOUND_OR_FORBIDDEN"
+    );
+    assert_eq!(
+        client.read_tool(
+            recall,
+            json!({"task_block_id":b,"query":"绿色","write":true})
+        )["error"]["code"],
+        "INVALID_INPUT"
+    );
+    let mut other = Client::local(&s);
+    other.send(hello());
+    other.approve(&s, 0);
+    other.recv();
+    other.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    owner.unshare(s.doc, summary).unwrap();
+    wait(|| matches!(client.pair.stage(), Stage::Closed));
+    assert_eq!(
+        other.read_tool(recall, json!({"task_block_id":a,"query":"绿色"}))["data"]["hits"],
+        json!([])
+    );
+    other.stop();
+    client.stop();
 }

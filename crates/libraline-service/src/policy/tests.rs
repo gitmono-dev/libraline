@@ -360,10 +360,12 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
     let h = owner.history(None)?;
     assert_eq!(h.seq, before.seq + 1);
     assert_eq!(h.snapshot.docs, before.snapshot.docs);
-    assert_eq!(h.versions, before.versions);
     let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
     let decision = accepted.decision().unwrap().decision.unwrap();
     assert_eq!(h.snapshot.owners[&decision], doc);
+    let mut expected = before.versions;
+    expected.get_mut(&doc).unwrap().record_revision(decision, 1);
+    assert_eq!(h.versions, expected);
     assert!(owner.review(doc, &first, 2, Reject, "晚到".into()).is_err());
     owner.review(doc, &accepted, 2, Replace, "决定丙".into())?;
     assert!(
@@ -712,5 +714,163 @@ fn restore_ends_inherited_answer_delivery_before_reassignment() -> Result<()> {
         "已核对".into(),
     )?;
     assert_eq!(done.access.state(task, &done.versions[&doc]), State::Done);
+    Ok(())
+}
+
+#[test]
+fn recall_scope_watermark_rebuild_and_revocation() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action::*,
+    };
+    use serde_json::{Value, json};
+    for change in ["unshare", "replace", "edit", "restart", "withdraw"] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let (mut w, v, doc, a, b) = fixture(&s)?;
+        w.edit(
+            v,
+            2,
+            vec![Edit::Insert(
+                Default::default(),
+                Content {
+                    kind: Kind::Task { done: false },
+                    ..Content::from("C")
+                },
+            )],
+        )?;
+        let c = w.session(v)?.doc().blocks[0].id;
+        s.submit(s.prepare(w.session(v)?, Default::default())?)?
+            .recv_blocking()??;
+        w.acknowledge(doc, Some(2), 3)?;
+        let cards = proposal(&s, &s.register_peer()?, doc, a)?;
+        let proposal = &cards["first"];
+        s.review(doc, proposal, 3, Accept, "CANARY-private".into())?;
+        let h = s.history(None)?;
+        let accepted = h.access.card(proposal.child.id, &h.versions[&doc]).unwrap();
+        assert!(s.share(doc, &accepted, b, 99, "摘要".into()).is_err());
+        let id = s.share(doc, &accepted, b, 1, "采用绿色".into())?;
+        let read = |peer: &Peer, task: Id| -> Option<Value> {
+            s.project(peer, |v| {
+                let wire = crate::query::Queries::default().call(
+                    &v,
+                    "ll_memory_recall",
+                    json!({"task_block_id":task,"query":"绿色"}),
+                );
+                serde_json::from_str(wire["content"][0]["text"].as_str().unwrap()).unwrap()
+            })
+        };
+        for task in [b, c] {
+            let peer = s.register_peer()?;
+            let preview = s.preview(&peer, doc, task)?;
+            assert_eq!(
+                preview.options().iter().any(|clip| clip.block == id),
+                task == b
+            );
+            s.approve(preview)?;
+            assert_eq!(read(&peer, task).unwrap()["data"]["hits"], json!([]));
+        }
+        let p = s.register_peer()?;
+        let mut preview = s.preview(&p, doc, b)?;
+        preview.toggle(
+            preview
+                .options()
+                .iter()
+                .position(|clip| clip.block == id)
+                .unwrap(),
+        )?;
+        preview.toggle_write();
+        let g = preview.grant().clone();
+        s.approve(preview)?;
+        let result = read(&p, b).unwrap();
+        assert_eq!(result["data"]["hits"][0]["text"], "采用绿色");
+        assert!(!result.to_string().contains("CANARY") && !result.to_string().contains(a.as_str()));
+        assert_eq!(
+            read(&p, a).unwrap()["error"]["code"],
+            "NOT_FOUND_OR_FORBIDDEN"
+        );
+        let related = s.contribute(
+            &p,
+            Submission::Propose(Propose {
+                block_id: b,
+                expected_rev: 1,
+                suggestion: "执行".into(),
+                next_step: "检查".into(),
+                op_id: format!("{}.follow", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )?;
+        let before = s.history(None)?;
+        s.store.clear_recall()?;
+        let frozen = s.history(None)?;
+        assert!(
+            frozen
+                .access
+                .card(related, &frozen.versions[&doc])
+                .unwrap()
+                .stale
+        );
+        assert!(
+            s.review(
+                doc,
+                &before.access.card(related, &before.versions[&doc]).unwrap(),
+                3,
+                Accept,
+                "迟到".into()
+            )
+            .is_err()
+        );
+        assert_eq!(read(&p, b).unwrap()["error"]["code"], "INDEX_STALE");
+        assert!(s.visible(&p, id, None).is_none());
+        s.rebuild_recall()?;
+        let after = s.history(None)?;
+        assert_eq!(before.seq, after.seq);
+        assert_eq!(before.snapshot, after.snapshot);
+        assert_eq!(before.recall, after.recall);
+        assert_eq!(read(&p, b), Some(result));
+        match change {
+            "unshare" => s.unshare(doc, id)?,
+            "replace" => {
+                s.review(doc, &accepted, 3, Replace, "新决定".into())?;
+            }
+            "withdraw" => {
+                s.review(doc, &accepted, 3, Withdraw, "终止".into())?;
+            }
+            "edit" => {
+                w.edit(v, 3, vec![Edit::Replace(a, 0..0, "新".into())])?;
+                s.submit(s.prepare(w.session(v)?, Default::default())?)?
+                    .recv_blocking()??;
+            }
+            _ => {
+                let out = tempdir()?;
+                let copy = tempdir()?;
+                NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
+                drop(s);
+                for path in [dir.path(), copy.path()] {
+                    let restored = NoteService::open(path)?;
+                    assert!(restored.visible(&p, id, None).is_none());
+                    let preview = restored.preview(&restored.register_peer()?, doc, b)?;
+                    assert!(!preview.options().iter().any(|c| c.block == id));
+                    let frozen = restored.history(None)?;
+                    assert!(
+                        frozen
+                            .access
+                            .card(related, &frozen.versions[&doc])
+                            .unwrap()
+                            .stale
+                    );
+                    assert_eq!(frozen.recall, after.recall);
+                }
+                continue;
+            }
+        }
+        assert!(read(&p, b).is_none());
+        assert!(s.visible(&p, id, None).is_none());
+        s.rebuild_recall()?;
+        let h = s.history(None)?;
+        assert!(!h.recall.unwrap().contains_key(&id));
+        assert!(h.access.card(related, &h.versions[&doc]).unwrap().stale);
+    }
     Ok(())
 }

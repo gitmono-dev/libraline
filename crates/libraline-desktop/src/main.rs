@@ -44,6 +44,8 @@ struct Pane {
 enum Op {
     Collaborate,
     HideBoard,
+    Share(Id, usize, Id, u64),
+    Unshare(Id),
     Transition(libraline_core::workflow::Change),
     Review(Id, usize, libraline_core::review::Action),
     Delegate(delegation::Choice),
@@ -699,6 +701,20 @@ impl Desktop {
         match op {
             Collaborate => return self.open_board(d.id, at),
             Transition(change) => return self.begin_transition(change, cx),
+            Share(proposal, version, target, rev) => {
+                return self.start_share(proposal, version, target, rev, cx);
+            }
+            Unshare(id) => {
+                let (doc, task) = self.board.task.ok_or(Error::Missing)?;
+                self.disk
+                    .store
+                    .as_ref()
+                    .ok_or(Error::Missing)?
+                    .unshare(doc, id)
+                    .map_err(|_| Error::Stale)?;
+                self.status = "已停止分享，外部已有副本无法收回".into();
+                return self.open_board(doc, task);
+            }
             HideBoard => self.board.task = None,
             Review(proposal, expected, action) => {
                 return self.start_review(proposal, expected, action, cx);

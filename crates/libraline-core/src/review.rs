@@ -74,7 +74,9 @@ impl Access {
             child: c.clone(),
             basis: g.clips.clone(),
             reviews: self.reviews.get(&id).cloned().unwrap_or_default(),
-            stale: c.stale(g, v),
+            stale: c.stale(g, v)
+                || (!self.frozen.is_empty()
+                    && !self.restrictions(v, &g.clips).is_disjoint(&self.frozen)),
         })
     }
     pub(crate) fn review(&mut self, r: Review, d: &Document, v: &Versions) -> bool {

@@ -78,7 +78,7 @@ fn pinned_hosts() {
         );
         assert_eq!(status["data"][0]["name"], "ll");
         let tools = status["data"][0]["tools"].as_object().unwrap();
-        assert_eq!(tools.len(), if i == 0 { 5 } else { 3 });
+        assert_eq!(tools.len(), if i == 0 { 6 } else { 4 });
         let value=c.call(4,"mcpServer/tool/call",json!({"threadId":id,"server":"ll","tool":"ll_task_context","arguments":{"task_block_id":s.tasks[i]}}));
         let body: Value =
             serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();

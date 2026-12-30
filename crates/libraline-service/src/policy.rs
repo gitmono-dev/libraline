@@ -37,12 +37,26 @@ struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Live {
+    checked: Option<u64>,
+    shares: std::collections::BTreeSet<Id>,
     peers: BTreeMap<Id, Binding>,
     last: u64,
     #[cfg(test)]
     clock: Option<u64>,
 }
 impl Live {
+    pub(crate) fn freeze(&self, h: &mut History) {
+        h.access.frozen.extend(
+            h.access
+                .shares
+                .keys()
+                .copied()
+                .filter(|id| !self.shares.contains(id) || h.recall.is_none()),
+        );
+    }
+    pub(crate) fn reset_shares(&mut self) {
+        self.shares.clear()
+    }
     fn time(&self) -> u64 {
         #[cfg(test)]
         if let Some(t) = self.clock {
@@ -103,7 +117,31 @@ impl NoteService {
     pub(crate) fn connected(&self, p: &Peer) -> bool {
         let mut live = self.live.lock().unwrap();
         live.tick();
-        !self.stopped() && live.find(p).is_some_and(|b| b.grant.is_some())
+        if self.stopped() || live.find(p).is_none() {
+            return false;
+        }
+        let Ok(seq) = self.store.committed_sequence() else {
+            return false;
+        };
+        if live.checked != Some(seq) {
+            let Ok(h) = self.store.history(None) else {
+                return false;
+            };
+            let Live { shares, peers, .. } = &mut *live;
+            peers.retain(|_, b| {
+                b.grant.is_none_or(|id| {
+                    let Some(g) = h.access.grants.get(&id) else {
+                        return false;
+                    };
+                    !h.access.ended.contains(&id)
+                        && h.access
+                            .restrictions(&h.versions[&g.document], &g.clips)
+                            .is_subset(shares)
+                })
+            });
+            live.checked = Some(h.seq);
+        }
+        live.find(p).is_some_and(|b| b.grant.is_some())
     }
     pub fn lock_access(&self) {
         self.live.lock().unwrap().peers.clear();
@@ -145,10 +183,10 @@ impl NoteService {
         }
     }
     pub fn preview(&self, p: &Peer, doc: Id, task: Id) -> Result<Preview> {
-        let h = self.history(None)?;
+        let h = self.store.history(None)?;
         let d = h.snapshot.docs.get(&doc).context("请先保存")?;
         let v = &h.versions[&doc];
-        let options = h.access.choices(d, task, v);
+        let mut options = h.access.choices(d, task, v);
         let target = options
             .iter()
             .find(|c| c.block == task && c.task && Some(c.revision) == v.block(task))
@@ -156,6 +194,22 @@ impl NoteService {
             .clone();
         let mut live = self.live.lock().unwrap();
         let issued = live.tick();
+        if let Some(rows) = &h.recall {
+            options.extend(
+                rows.values()
+                    .filter(|c| h.access.shares[&c.block].target == task)
+                    .cloned(),
+            );
+        }
+        options.retain(|c| {
+            h.access
+                .restrictions(v, std::slice::from_ref(c))
+                .iter()
+                .all(|id| {
+                    live.shares.contains(id)
+                        && h.recall.as_ref().is_some_and(|r| r.contains_key(id))
+                })
+        });
         let binding = live.find(p).context("连接失效")?;
         ensure!(binding.grant.is_none(), "连接已绑定");
         let grant = Grant {
@@ -187,6 +241,15 @@ impl NoteService {
                 && g.expires <= binding.until,
             "预览已失效"
         );
+        let h = self.store.history(None)?;
+        ensure!(
+            h.access
+                .restrictions(&h.versions[&g.document], &g.clips)
+                .iter()
+                .all(|id| live.shares.contains(id)
+                    && h.recall.as_ref().is_some_and(|r| r.contains_key(id))),
+            "分享失效或索引未就绪"
+        );
         self.store.record(g.document, Event::Approve(g.clone()))?;
         let b = live.peers.get_mut(&g.actor).unwrap();
         b.grant = Some(g.id);
@@ -198,7 +261,7 @@ impl NoteService {
     pub fn revoke(&self, id: Id) -> Result<()> {
         let mut live = self.live.lock().unwrap();
         live.peers.retain(|_, b| b.grant != Some(id));
-        let h = self.history(None)?;
+        let h = self.store.history(None)?;
         let g = h.access.grants.get(&id).context("找不到委派")?;
         if !h.access.ended.contains(&id) {
             self.store.record(g.document, Event::End(id))?;
@@ -209,7 +272,10 @@ impl NoteService {
     /// Keep the permission lock through delivery. Only the filtered grant is
     /// passed to the transport. No global clock, count, or document metadata.
     pub fn deliver<T>(&self, p: &Peer, send: impl FnOnce(&[Clip], bool) -> T) -> Option<T> {
-        self.project(p, |view| send(view.clips, view.write))
+        self.project(p, |view| {
+            (!view.unavailable).then(|| send(view.clips, view.write))
+        })
+        .flatten()
     }
     pub(crate) fn project<T>(
         &self,
@@ -229,12 +295,27 @@ impl NoteService {
                 {
                     return None;
                 }
-                let stamp = g
+                let pins = h.access.restrictions(&h.versions[&g.document], &g.clips);
+                if !pins.is_subset(&live.shares) {
+                    return None;
+                }
+                let unavailable = !pins.is_empty() && h.recall.is_none();
+                let memory = g
+                    .clips
+                    .iter()
+                    .filter_map(|c| h.recall.as_ref()?.get(&c.block))
+                    .collect();
+                let mut stamp: Vec<_> = g
                     .clips
                     .iter()
                     .map(|c| h.versions[&g.document].block(c.block))
                     .collect();
+                if unavailable {
+                    stamp.push(None)
+                }
                 Some(send(crate::query::View {
+                    memory,
+                    unavailable,
                     namespace: g.id,
                     own: h
                         .access
@@ -244,7 +325,7 @@ impl NoteService {
                         .filter(|c| c.grant == g.id)
                         .collect(),
                     clips: &g.clips,
-                    write: g.write,
+                    write: g.write && !unavailable,
                     stamp,
                 }))
             })
@@ -291,7 +372,7 @@ impl NoteService {
                 )
             }),
         };
-        let h = self.history(None)?;
+        let h = self.store.history(None)?;
         let g = h
             .access
             .grants
@@ -333,7 +414,7 @@ impl NoteService {
         actor: Id,
         op: &str,
     ) -> Result<Option<libraline_core::collaboration::Child>> {
-        let h = self.history(None)?;
+        let h = self.store.history(None)?;
         Ok(h.access
             .operations
             .get(&(generation, actor, op.to_owned()))
@@ -343,6 +424,55 @@ impl NoteService {
 
 impl NoteService {
     /// Owner-only CAS on the immutable proposal and current body.
+    pub fn share(
+        &self,
+        doc: Id,
+        card: &libraline_core::review::Card,
+        target: Id,
+        target_rev: u64,
+        summary: String,
+    ) -> Result<Id> {
+        let mut live = self.live.lock().unwrap();
+        let id = fresh()?;
+        let s = libraline_core::memory::Share {
+            id,
+            document: doc,
+            proposal: card.child.id,
+            decision: card.decision().and_then(|r| r.decision).context("未确认")?,
+            version: card.reviews.len() as u64,
+            target,
+            target_rev,
+            summary,
+            at: now(),
+        };
+        let mut h = self.store.history(None)?;
+        live.freeze(&mut h);
+        let current = h
+            .access
+            .card(card.child.id, h.versions.get(&doc).context("文档失效")?)
+            .context("记录缺失")?;
+        ensure!(!current.stale && &current == card, "请先复核来源分享");
+        self.store.record(doc, Event::Share(s))?;
+        live.shares.insert(id);
+        self.changed();
+        Ok(id)
+    }
+    pub fn share_enabled(&self, id: Id) -> bool {
+        self.live.lock().unwrap().shares.contains(&id)
+    }
+    pub fn unshare(&self, doc: Id, id: Id) -> Result<()> {
+        let mut live = self.live.lock().unwrap();
+        live.shares.remove(&id);
+        live.checked = None;
+        self.store.record(doc, Event::Unshare(id))?;
+        self.changed();
+        Ok(())
+    }
+    pub fn rebuild_recall(&self) -> Result<()> {
+        self.store.rebuild_recall()?;
+        self.changed();
+        Ok(())
+    }
     pub fn transition(
         &self,
         doc: Id,
@@ -363,7 +493,7 @@ impl NoteService {
             }),
         )?;
         self.changed();
-        let h = self.history(Some(seq))?;
+        let h = self.store.history(Some(seq))?;
         live.peers
             .retain(|_, b| b.grant.is_none_or(|g| !h.access.ended.contains(&g)));
         Ok(h)
@@ -378,6 +508,19 @@ impl NoteService {
     ) -> Result<u64> {
         use libraline_core::review::{Action, Review};
         ensure!(card.allowed(action), "当前状态不允许此操作");
+        let live = self.live.lock().unwrap();
+        if matches!(
+            action,
+            Action::Accept | Action::Replace | Action::Reply | Action::Changes
+        ) {
+            let mut h = self.store.history(None)?;
+            live.freeze(&mut h);
+            let current = h
+                .access
+                .card(card.child.id, h.versions.get(&doc).context("文档失效")?)
+                .context("记录缺失")?;
+            ensure!(current.allowed(action), "请复核授权与索引");
+        }
         let decision = if action == Action::Accept {
             Some(fresh()?)
         } else {

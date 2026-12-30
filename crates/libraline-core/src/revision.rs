@@ -148,7 +148,7 @@ pub struct Versions {
     body: Option<u64>,
     tree: u64,
     #[serde(default)]
-    replies: Vec<(Id, crate::collaboration::Vector)>,
+    dependencies: Vec<(Id, crate::collaboration::Vector)>,
     blocks: BTreeMap<Id, u64>,
     children: BTreeMap<Id, u64>,
 }
@@ -190,7 +190,7 @@ impl Versions {
             document,
             body: None,
             tree: 0,
-            replies: vec![],
+            dependencies: vec![],
             blocks: BTreeMap::new(),
             children: BTreeMap::new(),
         }
@@ -204,7 +204,7 @@ impl Versions {
             document: doc.id,
             body: Some(doc.revision),
             tree: 1,
-            replies: vec![],
+            dependencies: vec![],
             blocks: layout.parents.keys().map(|id| (*id, 1)).collect(),
             children: layout.children.keys().map(|id| (*id, 1)).collect(),
         })
@@ -288,7 +288,7 @@ impl Versions {
         }
         advance(&mut next.blocks, touched)?;
         advance(&mut next.children, parents)?;
-        next.revalidate_replies();
+        next.revalidate_records();
         Ok(next)
     }
 }
@@ -300,13 +300,34 @@ impl Versions {
             let latest = pins.entry(c.block).or_default();
             *latest = (*latest).max(c.revision);
         }
-        self.replies.push((id, pins.into_iter().collect()));
+        self.dependencies.push((id, pins.into_iter().collect()));
         self.blocks.insert(id, 1);
     }
-    // Replies can only refer to earlier records. Insertion order propagates
+    pub fn ancestors(&self, items: &[crate::access::Clip]) -> BTreeSet<Id> {
+        let mut ids = items.iter().map(|c| c.block).collect::<BTreeSet<_>>();
+        for (id, pins) in self.dependencies.iter().rev() {
+            if ids.contains(id) {
+                ids.extend(pins.iter().map(|p| p.0))
+            }
+        }
+        ids
+    }
+    pub fn register_share(&mut self, s: &crate::memory::Share, grant: &crate::access::Grant) {
+        self.register_reply(s.id, grant);
+        self.dependencies
+            .last_mut()
+            .unwrap()
+            .1
+            .extend([(s.decision, s.version), (s.target, s.target_rev)]);
+    }
+    pub fn record_revision(&mut self, id: Id, version: u64) {
+        self.blocks.insert(id, version);
+        self.revalidate_records();
+    }
+    // Approvals and replies can only refer to earlier records. Insertion order propagates
     // invalidation through successive revision rounds without disclosing pins.
-    fn revalidate_replies(&mut self) {
-        for (id, pins) in &self.replies {
+    fn revalidate_records(&mut self) {
+        for (id, pins) in &self.dependencies {
             if pins
                 .iter()
                 .any(|(key, rev)| self.blocks.get(key) != Some(rev))

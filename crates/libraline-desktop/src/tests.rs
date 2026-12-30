@@ -3415,3 +3415,68 @@ fn task_completion_reloads_both_panes_and_stops_undo(cx: &mut TestAppContext) {
         assert_eq!(after, f.doc(cx));
     }
 }
+
+#[gpui::test]
+fn summary_requires_preview_of_exact_bytes(cx: &mut TestAppContext) {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "接收任务");
+    f.keys(cx, "cmd-enter enter");
+    f.input(cx, "来源任务");
+    f.op(cx, Op::Task);
+    if !matches!(f.doc(cx).blocks[1].content.kind, Kind::Task { done: false }) {
+        f.op(cx, Op::Task);
+        f.op(cx, Op::Task);
+    }
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let (a, b) = (d.blocks[1].id, d.blocks[0].id);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let p = owner.register_peer().unwrap();
+    let mut preview = owner.preview(&p, d.id, a).unwrap();
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    owner.approve(preview).unwrap();
+    let id = owner
+        .contribute(
+            &p,
+            Submission::Propose(Propose {
+                block_id: a,
+                expected_rev: 1,
+                suggestion: "内部信息".into(),
+                next_step: "检查".into(),
+                op_id: format!("{}.draft", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )
+        .unwrap();
+    f.op(cx, Op::Collaborate);
+    f.op(cx, Op::Review(id, 0, Action::Accept));
+    f.keys(cx, "enter");
+    f.op(cx, Op::Share(id, 1, b, 1));
+    f.input(cx, "绿色");
+    f.keys(cx, "enter");
+    f.input(cx, "方案");
+    f.keys(cx, "enter");
+    assert!(owner.history(None).unwrap().access.shares.is_empty());
+    f.keys(cx, "enter");
+    let h = owner.history(None).unwrap();
+    let share = h.access.shares.values().next().unwrap();
+    assert_eq!(share.summary, "绿色方案");
+    f.op(cx, Op::Unshare(share.id));
+    assert!(
+        owner
+            .history(None)
+            .unwrap()
+            .access
+            .withdrawn
+            .contains(&share.id)
+    );
+}
