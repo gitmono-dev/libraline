@@ -133,6 +133,12 @@ impl<'a> Graph<'a> {
             })
             .collect()
     }
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        if query.trim().is_empty() {
+            return vec![];
+        }
+        self.hits(true, true, query)
+    }
     pub fn hits(&self, pages: bool, blocks: bool, query: &str) -> Vec<Hit> {
         let q = query.to_ascii_lowercase();
         let mut result = vec![];
@@ -218,4 +224,67 @@ mod tests {
         assert!(!graph.exists(target));
         assert!(graph.label(target, "别名").contains("失效"));
     }
+}
+
+#[test]
+fn search_rich_text_and_unicode() {
+    use crate::{Block, Content, Marks};
+    let id = Id::encode([1; 12]);
+    let row = Id::encode([2; 12]);
+    let body = Body(vec![
+        Span::Text(
+            "中".into(),
+            Marks {
+                bold: true,
+                ..Default::default()
+            },
+        ),
+        Span::Text(
+            "文AbC".into(),
+            Marks {
+                href: Some("https://hidden.invalid/".into()),
+                ..Default::default()
+            },
+        ),
+        Span::Break,
+        Span::Formula("x^2".into()),
+        Span::Image {
+            asset: "asset-hidden".into(),
+            alt: "示意图".into(),
+        },
+        Span::Text("e\u{301} É".into(), Default::default()),
+    ]);
+    let d = Document {
+        id,
+        title: "Search".into(),
+        revision: 7,
+        blocks: vec![std::sync::Arc::new(Block {
+            id: row,
+            depth: 0,
+            content: Content {
+                body,
+                ..Default::default()
+            },
+        })],
+    };
+    let graph = Graph::new(std::iter::once(&d));
+    for q in ["中文aBc", "示意", "x^2", "e\u{301}", "É"] {
+        assert_eq!(
+            graph.search(q).iter().map(|h| h.target).collect::<Vec<_>>(),
+            [Target::row(id, row)]
+        );
+    }
+    for q in [
+        "",
+        " ",
+        "hidden",
+        "é",
+        "bold",
+        "asset-hidden",
+        "**中",
+        "abcx",
+    ] {
+        assert!(graph.search(q).is_empty());
+    }
+    assert_eq!(graph.search("searCH")[0].target, Target::page(id));
 }

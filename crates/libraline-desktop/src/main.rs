@@ -1,5 +1,6 @@
 mod disk;
 mod links;
+mod search;
 use disk::{Disk, Intent};
 mod assets;
 mod media;
@@ -36,6 +37,9 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Search,
+    SearchPage(bool),
+    Found(libraline_core::graph::Target),
     Choose(usize),
     Backlinks(bool),
     CopyRef,
@@ -90,6 +94,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    search: Option<search::Search>,
     detail: Option<media::Target>,
     source: Option<Id>,
     revision: u64,
@@ -466,6 +471,9 @@ impl Desktop {
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
         if let Some(f) = &self.field {
+            if f.search.is_some() {
+                return self.search_op(op, cx);
+            }
             match op {
                 Cancel => self.field = None,
                 Apply | Enter => {
@@ -597,6 +605,8 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            Search => return self.start_search(w, cx),
+            SearchPage(_) | Found(_) => return Err(Error::Stale),
             Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
                 return self.links(op, cx);
             }

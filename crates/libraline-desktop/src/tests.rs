@@ -803,6 +803,24 @@ fn book_import(cx: &mut TestAppContext) {
     f.attach(cx, &dir, false);
     assert!(f.doc(cx) == expected);
     eprintln!("redb reopen and compare {:?}", clock.elapsed());
+    let term = if count > 100 { "开源" } else { "中文" };
+    let ids = input
+        .lines()
+        .zip(&expected.blocks)
+        .filter(|(l, _)| l.split_once('\t').unwrap().1.contains(term))
+        .map(|(_, b)| libraline_core::graph::Target::row(expected.id, b.id))
+        .collect::<Vec<_>>();
+    let t = std::time::Instant::now();
+    assert_eq!(f.search(cx, term), ids);
+    eprintln!("search {} hits {:?}", ids.len(), t.elapsed());
+    if ids.len() > 8 {
+        f.op(cx, Op::SearchPage(true));
+        f.keys(cx, "enter");
+        assert_eq!(Some(f.focus_point(cx).block), ids[8].block);
+    } else {
+        f.keys(cx, "escape");
+    }
+    assert_eq!(f.doc(cx), expected);
     f.keys(cx, "cmd-d");
     f.compare_styles(cx);
 }
@@ -2333,4 +2351,244 @@ fn backlink_same_selection(cx: &mut TestAppContext) {
             - h.active().y
     });
     assert!((0.0..800.0).contains(&y), "offset {y}");
+}
+impl Fixture {
+    fn search(&self, cx: &mut TestAppContext, q: &str) -> Vec<libraline_core::graph::Target> {
+        self.keys(cx, "cmd-f");
+        if !q.is_empty() {
+            self.input(cx, q)
+        }
+        self.update(cx, |h, _, _| {
+            h.field
+                .as_ref()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .map(|hit| hit.target)
+                .collect()
+        })
+    }
+}
+#[gpui::test]
+fn search_paths_jump_back(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let f = Fixture::new(cx);
+    f.title(cx, "项目进展");
+    cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            "甲\n    乙\n        进展\n丙\n    进展".into(),
+        ))
+    });
+    f.keys(cx, "cmd-v cmd-d cmd-j");
+    let d = f.doc(cx);
+    for i in [1, 0] {
+        f.select(cx, Selection::caret(Point::new(d.blocks[i].id, 0)));
+        f.keys(cx, "cmd-up")
+    }
+    let before = f.focus_point(cx);
+    let targets = f.search(cx, "进展");
+    assert_eq!(
+        targets,
+        [
+            Target::page(d.id),
+            Target::row(d.id, d.blocks[2].id),
+            Target::row(d.id, d.blocks[4].id)
+        ]
+    );
+    f.update(cx, |h, _, _| {
+        let hits = &h.field.as_ref().unwrap().search.as_ref().unwrap().hits;
+        assert_eq!(hits[1].path, ["甲", "乙"]);
+        assert_eq!(hits[2].path, ["丙"]);
+    });
+    f.keys(cx, "down enter");
+    assert_eq!(f.focus_point(cx).block, d.blocks[2].id);
+    assert_eq!(f.update(cx, |h, _, _| h.active().map.rows.len()), 5);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.focus_point(cx), before);
+    assert_eq!(f.update(cx, |h, _, _| h.active().map.rows.len()), 3);
+    assert_eq!(f.doc(cx), d);
+    f.search(cx, "进展");
+    f.op(cx, Op::Found(targets[2]));
+    assert_eq!(f.focus_point(cx).block, d.blocks[4].id);
+    f.keys(cx, "cmd-enter cmd-enter");
+    assert!(matches!(
+        f.doc(cx).blocks[4].content.kind,
+        Kind::Task { done: true }
+    ));
+    f.keys(cx, "cmd-z cmd-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+}
+#[gpui::test]
+fn search_live_and_reopen(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.update(cx,|h,_,cx|{
+ h.html=Some("<h1><strong>跨样</strong><i>式</i><a href='https://hidden.invalid'>RoAm</a>研究</h1><p>研究</p>".into());
+ cx.write_to_clipboard(ClipboardItem::new_string("fallback".into()));
+ });
+    f.keys(cx, "cmd-v cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let first = Target::row(d.id, d.blocks[0].id);
+    let last = Target::row(d.id, d.blocks[1].id);
+    for (q, want) in [
+        ("", vec![]),
+        ("  ", vec![]),
+        ("hidden.invalid", vec![]),
+        ("strong", vec![]),
+        ("跨样式roAM研", vec![first]),
+        ("研究", vec![first, last]),
+    ] {
+        assert_eq!(f.search(cx, q), want);
+        f.keys(cx, "escape");
+        assert_eq!(f.doc(cx), d);
+        assert!(!f.dirty(cx));
+    }
+    f.search(cx, "研究");
+    f.keys(cx, "down enter cmd-shift-backspace");
+    assert_eq!(f.search(cx, "研究"), [first]);
+    f.keys(cx, "escape cmd-z");
+    assert_eq!(f.search(cx, "研究"), [first, last]);
+    f.keys(cx, "escape");
+    f.input(cx, "更新");
+    assert_eq!(f.search(cx, "更新"), [last]);
+    f.keys(cx, "escape cmd-s");
+    f.settle(cx);
+    let expected = f.doc(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.search(cx, "研究"), [first, last]);
+    f.keys(cx, "escape");
+    assert_eq!(f.doc(cx), expected);
+    assert!(!f.dirty(cx));
+}
+
+#[gpui::test]
+fn search_references(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "Source");
+    f.input(cx, "初稿");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    let source = Target::row(a.id, a.blocks[0].id);
+    f.keys(cx, "cmd-shift-l cmd-n cmd-v");
+    let b = f.doc(cx);
+    let referring = Target::row(b.id, b.blocks[0].id);
+    assert_eq!(
+        f.search(cx, "初稿")
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        [source, referring].into()
+    );
+    f.keys(cx, "escape");
+    f.op(cx, Op::Alias);
+    f.input(cx, "说明");
+    f.keys(cx, "enter");
+    assert_eq!(f.search(cx, "初稿"), [source]);
+    f.keys(cx, "escape");
+    assert_eq!(f.search(cx, "说明"), [referring]);
+    f.keys(cx, "escape");
+    f.op(cx, Op::Alias);
+    f.keys(cx, "backspace enter");
+    assert_eq!(f.chip(cx), "初稿");
+    f.keys(cx, "cmd-l");
+    f.input(cx, "修订");
+    assert_eq!(f.search(cx, "修订").len(), 2);
+    f.keys(cx, "escape cmd-shift-backspace");
+    assert!(f.search(cx, "修订").is_empty());
+    f.keys(cx, "escape");
+    assert_eq!(f.search(cx, "失效引用"), [referring]);
+    f.keys(cx, "escape cmd-z");
+    assert_eq!(f.search(cx, "修订").len(), 2);
+    f.keys(cx, "escape");
+    assert_eq!(f.search(cx, "soURCe"), [Target::page(a.id)]);
+    f.keys(cx, "escape");
+    f.title(cx, "改名");
+    assert!(f.search(cx, "Source").is_empty());
+    f.keys(cx, "escape");
+    f.op(cx, Op::Show(1));
+    assert_eq!(f.search(cx, "改名"), [Target::page(a.id)]);
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).id, a.id);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx).id, b.id);
+}
+
+#[gpui::test]
+fn search_preedit(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "你好");
+    let d = f.doc(cx);
+    f.keys(cx, "cmd-f");
+    f.update(cx, |h, w, cx| {
+        h.field.as_ref().unwrap().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        });
+    });
+    f.update(cx, |h, w, cx| {
+        let field = h.field.as_ref().unwrap();
+        assert!(field.search.as_ref().unwrap().composing);
+        assert!(field.search.as_ref().unwrap().hits.is_empty());
+        field
+            .view
+            .update(cx, |v, cx| v.replace_text_in_range(None, "你好", w, cx))
+    });
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .field
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .hits
+            .len()),
+        1
+    );
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx), d);
+}
+use gpui_rich::gpui::view::{CaretBounds as SearchCaret, ViewportBounds as SearchViewport};
+#[gpui::test]
+fn search_thousand(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (1..=1000)
+        .map(|i| format!("Block {i:04} 研发样本"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v cmd-d cmd-j");
+    let old = f.doc(cx);
+    assert_eq!(old.blocks.len(), 1000);
+    for i in [0, 499, 999, 500, 0] {
+        let ids = f.search(cx, &format!("{:04} 研", i + 1));
+        let expected = old.blocks[i].id;
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0].block, Some(expected));
+        f.keys(cx, "enter");
+        f.draw(cx);
+        f.draw(cx);
+        f.draw(cx);
+        assert_eq!(f.focus_point(cx).block, expected);
+        f.update(cx, |h, _, cx| {
+            let v = h.active().view.read(cx);
+            let caret = v.query(SearchCaret).unwrap();
+            let viewport = v.query(SearchViewport).unwrap();
+            assert!(
+                caret.origin.y >= viewport.origin.y
+                    && caret.origin.y + caret.size.height
+                        <= viewport.origin.y + viewport.size.height + px(0.1)
+            );
+        });
+    }
+    assert!(f.doc(cx) == old);
 }

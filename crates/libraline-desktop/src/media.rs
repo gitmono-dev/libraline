@@ -169,6 +169,7 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            search: None,
             source,
             detail,
             revision: self.active().map.revision,

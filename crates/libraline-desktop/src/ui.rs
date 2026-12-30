@@ -46,6 +46,14 @@ impl Desktop {
         if self.active().marked {
             return;
         }
+        if let Some(search) = self.field.as_mut().and_then(|f| f.search.as_mut()) {
+            if !search.composing {
+                search.cycle(down);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         if let Some(m) = &mut self.menu {
             let n = m.items.len();
             if n > 0 {
@@ -88,6 +96,7 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
+                (false, "up" | "down") if f.search.is_some() => self.cycle_menu(key == "down", cx),
                 (false, "escape") => self.act(Op::Cancel, w, cx),
                 (_, "enter") => self.act(Op::Apply, w, cx),
                 (true, "v") => {
@@ -127,6 +136,7 @@ impl Desktop {
             return;
         }
         let op = match (cmd, shift, key) {
+            (true, false, "f") => Op::Search,
             (true, false, "l") => Op::Follow,
             (true, true, "l") => Op::CopyRef,
 
@@ -242,6 +252,7 @@ impl Render for Desktop {
             .overflow_x_scroll()
             .bg(rgb(0xf2f5f7))
             .child(div().px_2().text_lg().child("LibraLine"))
+            .child(button("查找 ⌘F", Search, false, cx))
             .child(button("新工作区", CreateWorkspace, false, cx))
             .child(button("打开 ⌘O", OpenWorkspace, false, cx))
             .child(button("保存 ⌘S", Save, false, cx))
@@ -309,7 +320,9 @@ impl Render for Desktop {
         if let Some(f) = &self.field {
             root = root.child(
                 bar()
-                    .child(if let Some(detail) = &f.detail {
+                    .child(if f.search.is_some() {
+                        "搜索工作区"
+                    } else if let Some(detail) = &f.detail {
                         detail.label()
                     } else if f.source.is_some() {
                         "类型 | 标签 | 定位符"
@@ -500,6 +513,59 @@ impl Render for Desktop {
                         .child(format!("{category}  /  {label}    {locator}")),
                 );
             }
+        }
+        if let Some(search) = self.field.as_ref().and_then(|f| f.search.as_ref()) {
+            let total = search.hits.len();
+            let summary = if search.composing {
+                "正在输入".into()
+            } else if search.query.trim().is_empty() {
+                "输入标题或正文片段".into()
+            } else if total == 0 {
+                "没有匹配项".into()
+            } else {
+                format!(
+                    "第 {} / {total} 项    ↑↓ 选择   ↵ 打开    Esc 取消",
+                    search.index + 1
+                )
+            };
+            let mut header = bar().px_3().text_sm().child(summary);
+            if total > 8 {
+                header = header
+                    .child(button("上一页", SearchPage(false), false, cx))
+                    .child(button("下一页", SearchPage(true), false, cx))
+            }
+            let mut results = div()
+                .id("search-results")
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px_3();
+            for (i, hit) in search
+                .hits
+                .iter()
+                .enumerate()
+                .skip(search.index / 8 * 8)
+                .take(8)
+            {
+                let kind = if hit.target.block.is_some() {
+                    "块"
+                } else {
+                    "页面"
+                };
+                let label = format!(
+                    "{}  {kind}   {}",
+                    i + 1,
+                    search.describe(hit).replace(['\r', '\n'], " ")
+                );
+                results = results.child(bar().id(("result", i)).overflow_x_scroll().child(button(
+                    label,
+                    Found(hit.target),
+                    i == search.index,
+                    cx,
+                )));
+            }
+            root = root.child(header).child(results);
         }
         if self.field.is_some() {
             return root.child(bar().text_sm().child(self.status.clone()));
