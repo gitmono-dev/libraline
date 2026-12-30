@@ -536,6 +536,35 @@ impl Render for Desktop {
                 cx,
             ));
             match panel {
+                Panel::Pending(pair, _, task) => {
+                    use libraline_service::ipc::Stage;
+                    header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));
+                    match pair.stage() {
+                        Stage::Listening => {
+                            header = header.child(format!(
+                                "私密终端运行 libraline-mcp host {}",
+                                pair.path().display()
+                            ))
+                        }
+                        Stage::Check { label, proof } => {
+                            header = header.child(format!(
+                                "核对终端 {} · 仅在该终端输入 {} · 60 秒内完成授权",
+                                String::from_utf8_lossy(&label),
+                                String::from_utf8_lossy(&proof)
+                            ))
+                        }
+                        Stage::Matched => {
+                            header = header.child(button(
+                                format!("确认配对并预览任务 {task}"),
+                                Delegate(C::Match),
+                                true,
+                                cx,
+                            ))
+                        }
+                        _ => header = header.child("连接已关闭，请重试"),
+                    }
+                    root = root.child(header);
+                }
                 Panel::Locked(grants) => {
                     header = header.child("已锁定 · 待核对的历史授权");
                     for (id, task) in grants {
@@ -554,14 +583,24 @@ impl Render for Desktop {
                         .child(button("确认转为任务", Delegate(C::Convert), true, cx));
                     root = root.child(header);
                 }
-                Panel::Task { preview, previous } => {
+                Panel::Task {
+                    preview,
+                    previous,
+                    pair,
+                } => {
                     let g = preview.grant();
-                    header = header.child(format!("仅本机 · {}", g.actor)).child(button(
-                        "允许追加",
-                        Delegate(C::Write),
-                        g.write,
-                        cx,
-                    ));
+                    header = header
+                        .child(format!(
+                            "{} · {} · 任务 {}",
+                            if pair.is_some() {
+                                "已核对"
+                            } else {
+                                "仅本机"
+                            },
+                            g.actor,
+                            g.task
+                        ))
+                        .child(button("允许追加", Delegate(C::Write), g.write, cx));
                     for (seconds, label) in [(600, "10 分钟"), (1800, "30 分钟"), (3600, "1 小时")]
                     {
                         header = header.child(button(

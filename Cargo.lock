@@ -3188,12 +3188,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "libraline-mcp"
+version = "0.1.0"
+dependencies = [
+ "libraline-core",
+ "libraline-service",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "libraline-service"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "getrandom 0.3.4",
  "libraline-core",
  "libraline-store",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

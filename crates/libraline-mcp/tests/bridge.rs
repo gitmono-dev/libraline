@@ -1,0 +1,316 @@
+use libraline_core::{Content, Edit, Id, Kind, Workspace};
+use libraline_service::{
+    NoteService,
+    ipc::{Pairing, Stage},
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixListener,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+const BIN: &str = env!("CARGO_BIN_EXE_libraline-mcp");
+fn wait(mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !f() {
+        assert!(t.elapsed() < Duration::from_secs(10), "timeout");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+struct Setup {
+    service: Arc<NoteService>,
+    doc: Id,
+    tasks: [Id; 2],
+    _dir: tempfile::TempDir,
+}
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Arc::new(NoteService::create(dir.path()).unwrap());
+    let mut w = Workspace::default();
+    let doc = w.create("private").unwrap();
+    let view = w.open(doc).unwrap();
+    w.edit(
+        view,
+        0,
+        ["A", "B"]
+            .map(|s| {
+                Edit::Insert(
+                    Default::default(),
+                    Content {
+                        kind: Kind::Task { done: false },
+                        ..Content::from(s)
+                    },
+                )
+            })
+            .to_vec(),
+    )
+    .unwrap();
+    let session = w.session(view).unwrap();
+    let tasks = [0, 1].map(|i| session.doc().blocks[i].id);
+    service
+        .submit(service.prepare(session, Default::default()).unwrap())
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    Setup {
+        service,
+        doc,
+        tasks,
+        _dir: dir,
+    }
+}
+fn hello() -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client","version":"0.180.0"},"capabilities":{}}})
+}
+struct Client {
+    child: Child,
+    reader: BufReader<std::process::ChildStdout>,
+    host: UnixListener,
+    pair: Pairing,
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Client {
+    fn new(s: &Setup, launch: impl FnOnce(&Pairing) -> Command) -> Self {
+        let pair = Pairing::start(&s.service).unwrap();
+        let host = UnixListener::bind(pair.path().join("host")).unwrap();
+        host.set_nonblocking(true).unwrap();
+        let mut child = launch(&pair)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            reader,
+            host,
+            pair,
+        }
+    }
+    fn local(s: &Setup) -> Self {
+        Self::new(s, |p| {
+            let mut c = Command::new(BIN);
+            c.arg("serve").arg(p.path());
+            c
+        })
+    }
+    fn send(&mut self, v: Value) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{v}").unwrap();
+    }
+    fn recv(&mut self) -> Value {
+        let mut text = String::new();
+        assert!(self.reader.read_line(&mut text).unwrap() > 0);
+        serde_json::from_str(&text).unwrap()
+    }
+    fn check(&self) -> (std::os::unix::net::UnixStream, [u8; 8]) {
+        let mut socket = None;
+        wait(|| {
+            assert!(!matches!(self.pair.stage(), Stage::Closed), "desk closed");
+            socket = self.host.accept().ok();
+            socket.is_some()
+        });
+        let mut socket = socket.unwrap().0;
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut display = [0; 16];
+        socket.read_exact(&mut display).unwrap();
+        let Stage::Check { label, proof } = self.pair.stage() else {
+            panic!("no challenge")
+        };
+        assert!(display == label);
+        (socket, proof)
+    }
+    fn approve(&self, s: &Setup, index: usize) -> Id {
+        let (mut connection, code) = self.check();
+        connection.write_all(&code).unwrap();
+        wait(|| matches!(self.pair.stage(), Stage::Matched));
+        let preview = self.pair.preview(s.doc, s.tasks[index]).unwrap();
+        self.pair.approve(preview).unwrap()
+    }
+    fn stop(&mut self) {
+        drop(self.child.stdin.take());
+        wait(|| self.child.try_wait().unwrap().is_some());
+        wait(|| matches!(self.pair.stage(), Stage::Closed));
+    }
+}
+#[test]
+fn crossed_and_replayed_codes_and_frames() {
+    let s = setup();
+    let mut a = Client::local(&s);
+    let mut b = Client::local(&s);
+    a.send(hello());
+    b.send(hello());
+    let (mut ca, aa) = a.check();
+    let (mut cb, bb) = b.check();
+    assert!(aa != bb);
+    ca.write_all(&bb).unwrap();
+    cb.write_all(&aa).unwrap();
+    for c in [&mut a, &mut b] {
+        wait(|| matches!(c.pair.stage(), Stage::Closed));
+        assert!(!c.pair.path().exists());
+        assert!(c.reader.fill_buf().unwrap().is_empty());
+    }
+    let mut replay = Client::local(&s);
+    replay.send(hello());
+    let (mut host, _) = replay.check();
+    host.write_all(&aa).unwrap();
+    wait(|| matches!(replay.pair.stage(), Stage::Closed));
+    for bad in [
+        json!({"actor":"forged"}),
+        json!({"jsonrpc":"2.0","method":"initialize","params":{"protocolVersion":"old"},"id":1}),
+        json!("x".repeat(65536)),
+    ] {
+        let mut c = Client::local(&s);
+        c.send(bad);
+        wait(|| c.child.try_wait().unwrap().is_some());
+        assert!(c.reader.fill_buf().unwrap().is_empty());
+    }
+    assert_eq!(s.service.history(None).unwrap().seq, 1);
+}
+#[test]
+fn two_streams_bind_once_then_revoke_or_disconnect() {
+    let s = setup();
+    let mut a = Client::local(&s);
+    let mut b = Client::local(&s);
+    for c in [&mut a, &mut b] {
+        c.send(hello());
+    }
+    let grant = a.approve(&s, 0);
+    b.approve(&s, 1);
+    for c in [&mut a, &mut b] {
+        assert_eq!(c.recv()["result"]["protocolVersion"], "2025-06-18");
+        assert!(c.pair.preview(s.doc, s.tasks[0]).is_err());
+        c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        c.send(
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}),
+        );
+        c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+        assert_eq!(c.recv()["result"]["tools"], json!([]));
+        c.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fake","arguments":{"actor":"wrong"}}}));
+        assert_eq!(c.recv()["error"]["code"], -32601);
+    }
+    s.service.revoke(grant).unwrap();
+    wait(|| a.child.try_wait().unwrap().is_some());
+    b.send(json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
+    assert_eq!(b.recv()["result"], json!({}));
+    b.stop();
+    let path = b.pair.path().to_owned();
+    drop(b);
+    assert!(!path.exists());
+    assert_eq!(s.service.history(None).unwrap().seq, 4);
+}
+
+#[cfg(target_os = "macos")]
+mod codex;
+
+#[test]
+fn abort_while_waiting_for_host_or_owner() {
+    let s = setup();
+    for matched in [false, true] {
+        let mut c = Client::local(&s);
+        c.send(hello());
+        let (mut host, proof) = c.check();
+        if matched {
+            host.write_all(&proof).unwrap();
+            wait(|| matches!(c.pair.stage(), Stage::Matched));
+        }
+        c.stop();
+        assert_eq!(s.service.history(None).unwrap().seq, 1);
+    }
+    let mut c = Client::local(&s);
+    c.send(hello());
+    let (_host, _proof) = c.check();
+    let pending = std::mem::replace(&mut c.pair, Pairing::start(&s.service).unwrap());
+    drop(pending);
+    wait(|| c.child.try_wait().unwrap().is_some());
+    assert_eq!(s.service.history(None).unwrap().seq, 1);
+}
+
+#[test]
+fn cancelled_before_first_or_second_frame() {
+    let s = setup();
+    for discover in [false, true] {
+        let mut c = Client::local(&s);
+        if discover {
+            c.send(json!({"jsonrpc":"2.0","method":"server/discover","id":0}));
+            assert_eq!(c.recv()["error"]["code"], -32601);
+        } else {
+            thread::sleep(Duration::from_millis(100));
+        }
+        drop(std::mem::replace(
+            &mut c.pair,
+            Pairing::start(&s.service).unwrap(),
+        ));
+        wait(|| c.child.try_wait().unwrap().is_some());
+        assert!(c.child.stdin.is_some());
+    }
+}
+
+#[test]
+fn rate_includes_discovery_and_init_and_rejects_actor() {
+    let s = setup();
+    let mut c = Client::local(&s);
+    c.send(json!({"jsonrpc":"2.0","method":"server/discover","id":0}));
+    assert_eq!(c.recv()["error"]["code"], -32601);
+    c.send(hello());
+    c.approve(&s, 0);
+    c.recv();
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    c.send(json!({"jsonrpc":"2.0","method":"ping","id":4,"params":{"actor":"x"}}));
+    assert!(c.recv().get("error").is_some());
+    for n in 5..=60 {
+        c.send(json!({"jsonrpc":"2.0","method":"ping","id":n}));
+        assert_eq!(c.recv()["id"], n);
+    }
+    c.send(json!({"jsonrpc":"2.0","method":"ping","id":61}));
+    wait(|| c.child.try_wait().unwrap().is_some());
+    assert!(c.reader.fill_buf().unwrap().is_empty());
+    let mut bad = Client::local(&s);
+    bad.send(hello());
+    bad.approve(&s, 1);
+    bad.recv();
+    bad.send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{"actor":"x"}}));
+    wait(|| bad.child.try_wait().unwrap().is_some());
+    assert!(bad.reader.fill_buf().unwrap().is_empty());
+    assert_eq!(s.service.history(None).unwrap().seq, 3);
+}
+
+#[test]
+fn stopped_reader_cannot_pin_bridge_after_lock() {
+    let s = setup();
+    let mut c = Client::local(&s);
+    c.send(hello());
+    c.approve(&s, 0);
+    c.recv();
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let mut stdin = c.child.stdin.take().unwrap();
+    let input = thread::spawn(move || {
+        for _ in 0..10 {
+            if writeln!(
+                stdin,
+                "{}",
+                json!({"jsonrpc":"2.0","id":"x".repeat(49152),"method":"ping"})
+            )
+            .is_err()
+            {
+                break;
+            }
+        }
+        stdin
+    });
+    thread::sleep(Duration::from_millis(150));
+    s.service.lock_access();
+    wait(|| c.child.try_wait().unwrap().is_some());
+    drop(input.join().unwrap());
+}

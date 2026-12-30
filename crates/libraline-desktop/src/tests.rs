@@ -3173,3 +3173,54 @@ fn delegate_conversion_preview_copy_and_lock(cx: &mut TestAppContext) {
     f.op(cx, Op::Delegate(End(g.id)));
     assert!(service.history(None).unwrap().access.ended.contains(&g.id));
 }
+
+#[gpui::test]
+fn private_endpoint_cancel_and_offline_edit(cx: &mut TestAppContext) {
+    use delegation::Choice::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "任务");
+    f.op(cx, Op::Task);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let before = f.doc(cx);
+    f.op(cx, Op::Delegate(Connect));
+    let endpoint = f.update(cx, |h, _, _| match &h.delegation {
+        Some(delegation::Panel::Pending(pair, ..)) => pair.path().to_owned(),
+        _ => panic!("missing private endpoint"),
+    });
+    assert!(endpoint.join("desk").exists());
+    f.op(cx, Op::Delegate(Cancel));
+    assert!(!endpoint.exists());
+    assert_eq!(f.doc(cx), before);
+    f.input(cx, "离线");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+}
+
+#[gpui::test]
+fn close_or_quit_removes_waiting_endpoints(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "待配对");
+    f.op(cx, Op::Task);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    for keyboard in [false, true] {
+        f.op(cx, Op::Delegate(delegation::Choice::Connect));
+        let path = f.update(cx, |h, _, _| match &h.delegation {
+            Some(delegation::Panel::Pending(pair, ..)) => pair.path().to_owned(),
+            _ => panic!(),
+        });
+        assert!(path.join("desk").exists());
+        if keyboard {
+            f.keys(cx, "cmd-q");
+        } else {
+            assert!(f.update(cx, |h, w, cx| h.request_exit(w, cx)));
+        }
+        assert!(!path.exists());
+    }
+}

@@ -148,6 +148,11 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
 }
 impl Desktop {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.on_app_quit(|desktop, _| {
+            desktop.shutdown_connections();
+            std::future::ready(())
+        })
+        .detach();
         let mut this = Self {
             #[cfg(target_os = "macos")]
             measurement: None,

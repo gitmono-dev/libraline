@@ -47,8 +47,15 @@ impl Desktop {
                     && s.doc().blocks[0].content == Content::default()
             })
     }
+    pub(super) fn shutdown_connections(&mut self) {
+        self.delegation = None;
+        if let Some(owner) = &self.disk.store {
+            owner.lock_access();
+        }
+    }
     pub fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.blocked() && (self.dirty_tab().is_none() || self.pristine()) {
+            self.shutdown_connections();
             return true;
         }
         self.intent(Intent::Quit, false, w, cx);
@@ -74,6 +81,7 @@ impl Desktop {
         }
         self.disk.confirm = None;
         if action == Intent::Quit {
+            self.shutdown_connections();
             cx.quit();
             return;
         }
@@ -186,10 +194,7 @@ impl Desktop {
         self.menu = None;
         self.returns.clear();
         self.prune = false;
-        self.delegation = None;
-        if let Some(old) = &self.disk.store {
-            old.lock_access();
-        }
+        self.shutdown_connections();
         self.disk = Disk {
             store: Some(store.into()),
             path,

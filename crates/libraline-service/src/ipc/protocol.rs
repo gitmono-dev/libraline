@@ -1,0 +1,188 @@
+//! Strict newline JSON-RPC profile for the pinned client.
+use anyhow::{Result, bail, ensure};
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Value, json};
+use std::fmt;
+struct Unique(Value);
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Unique;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("unique JSON keys")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Unique, M::Error> {
+                let mut out = serde_json::Map::new();
+                while let Some((k, Unique(v))) = map.next_entry::<String, Unique>()? {
+                    if out.insert(k, v).is_some() {
+                        return Err(M::Error::custom("duplicate key"));
+                    }
+                }
+                Ok(Unique(Value::Object(out)))
+            }
+            fn visit_seq<S: SeqAccess<'de>>(self, mut s: S) -> Result<Unique, S::Error> {
+                let mut out = vec![];
+                while let Some(Unique(v)) = s.next_element()? {
+                    out.push(v)
+                }
+                Ok(Unique(Value::Array(out)))
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Unique, E> {
+                Ok(Unique(s.into()))
+            }
+            fn visit_i64<E>(self, n: i64) -> Result<Unique, E> {
+                Ok(Unique(n.into()))
+            }
+            fn visit_u64<E>(self, n: u64) -> Result<Unique, E> {
+                Ok(Unique(n.into()))
+            }
+            fn visit_bool<E>(self, b: bool) -> Result<Unique, E> {
+                Ok(Unique(b.into()))
+            }
+            fn visit_unit<E>(self) -> Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+fn depth(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+        Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Rpc {
+    jsonrpc: String,
+    id: Option<Value>,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+// These two profiles are the minimal test client and the pinned local
+// app-server. Never interpret arbitrary nested host metadata as authority.
+fn capabilities() -> Value {
+    json!({"elicitation":{"form":{},"url":{}},"experimental":{"codex/auth-change":{}},"extensions":{"codex/connection-lease":{}}})
+}
+fn client() -> Value {
+    json!({"name":"codex-mcp-client","version":"0.180.0","title":"Codex"})
+}
+fn allowed_meta(method: &str, meta: &Value) -> bool {
+    if method == "server/discover" {
+        return *meta
+            == json!({"io.modelcontextprotocol/clientCapabilities":capabilities(),"io.modelcontextprotocol/clientInfo":client(),"io.modelcontextprotocol/protocolVersion":"2026-07-28"});
+    }
+    meta.as_object().is_some_and(|m| {
+        m.iter()
+            .all(|(k, v)| k == "progressToken" && (v.is_string() || v.is_i64() || v.is_u64()))
+    })
+}
+impl Rpc {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+        let Unique(value) = serde_json::from_slice(bytes)?;
+        ensure!(
+            depth(&value) <= 12
+                && value
+                    .get("id")
+                    .is_none_or(|id| id.is_i64() || id.is_u64() || id.is_string()),
+            "frame"
+        );
+        let rpc: Self = serde_json::from_value(value)?;
+        ensure!(
+            rpc.jsonrpc == "2.0"
+                && (rpc.params.is_object() || rpc.params.is_null())
+                && rpc
+                    .params
+                    .get("_meta")
+                    .is_none_or(|m| allowed_meta(&rpc.method, m)),
+            "protocol"
+        );
+        Ok(rpc)
+    }
+    fn empty_params(&self) -> bool {
+        self.params.is_null()
+            || self
+                .params
+                .as_object()
+                .is_some_and(|p| p.keys().all(|k| k == "_meta"))
+    }
+    fn result(&self, result: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":self.id,"result":result})
+    }
+    pub(super) fn discovery(&self) -> Option<Value> {
+        (self.method=="server/discover" && self.id.is_some() && self.empty_params()).then(||json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32601,"message":"unsupported"}}))
+    }
+    pub(super) fn hello(&self) -> Result<Value> {
+        let p = &self.params;
+        ensure!(
+            self.method == "initialize"
+                && self.id.is_some()
+                && p["protocolVersion"] == "2025-06-18"
+                && (p["clientInfo"] == client()
+                    || p["clientInfo"] == json!({"name":"codex-mcp-client","version":"0.180.0"}))
+                && (p["capabilities"] == json!({}) || p["capabilities"] == capabilities()),
+            "client version"
+        );
+        ensure!(
+            p.as_object().unwrap().keys().all(|k| matches!(
+                k.as_str(),
+                "protocolVersion" | "clientInfo" | "capabilities" | "_meta"
+            )),
+            "unknown initialization fields"
+        );
+        Ok(self.result(json!({"protocolVersion":"2025-06-18","serverInfo":{"name":"libraline","version":"0.1.0"},"capabilities":{"tools":{}}})))
+    }
+    pub(super) fn dispatch(&self, ready: &mut bool) -> Result<Option<Value>> {
+        if self.id.is_none() {
+            match self.method.as_str() {
+                "notifications/initialized" if !*ready && self.empty_params() => *ready = true,
+                "notifications/cancelled"
+                    if *ready
+                        && self.params.as_object().is_some_and(|p| {
+                            p.keys()
+                                .all(|k| matches!(k.as_str(), "requestId" | "reason" | "_meta"))
+                                && p.get("requestId")
+                                    .is_some_and(|i| i.is_string() || i.is_i64() || i.is_u64())
+                                && p.get("reason").is_none_or(Value::is_string)
+                        }) => {}
+                _ => bail!("unexpected notification"),
+            }
+            return Ok(None);
+        }
+        ensure!(*ready, "not initialized");
+        Ok(Some(match self.method.as_str() {
+            "ping" if self.empty_params() => self.result(json!({})),
+            "tools/list" if self.empty_params() => self.result(json!({"tools":[]})),
+            _ => {
+                json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32601,"message":"unsupported"}})
+            }
+        }))
+    }
+}
+
+#[test]
+fn reject_nested_impersonation() {
+    let mut hello = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":client(),"capabilities":capabilities()}});
+    assert!(
+        Rpc::parse(hello.to_string().as_bytes())
+            .unwrap()
+            .hello()
+            .is_ok()
+    );
+    hello["params"]["capabilities"]["actor"] = "forged".into();
+    assert!(
+        Rpc::parse(hello.to_string().as_bytes())
+            .unwrap()
+            .hello()
+            .is_err()
+    );
+    let bad = json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{"_meta":{"actor":"forged"}}});
+    assert!(Rpc::parse(bad.to_string().as_bytes()).is_err());
+}

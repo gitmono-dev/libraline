@@ -75,6 +75,11 @@ const ENTRIES: &[Entry] = &[
         "lock collaboration",
         Op::Delegate(delegation::Choice::Lock),
     ),
+    (
+        "连接 Agent",
+        "connect mcp",
+        Op::Delegate(delegation::Choice::Connect),
+    ),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
 ];

@@ -1,10 +1,13 @@
 use super::*;
 use anyhow::{Context as _, ensure};
-use libraline_service::policy::Preview;
+use libraline_service::{ipc::Pairing, policy::Preview};
 
 #[derive(Clone, Copy)]
 pub enum Choice {
     Start,
+    Connect,
+    Refresh,
+    Match,
     Lock,
     Convert,
     Toggle(usize),
@@ -16,8 +19,13 @@ pub enum Choice {
 }
 pub enum Panel {
     Convert(Id, Id, u64),
+    Pending(Pairing, Id, Id),
     Locked(Vec<(Id, Id)>),
-    Task { preview: Preview, previous: Vec<Id> },
+    Task {
+        preview: Preview,
+        previous: Vec<Id>,
+        pair: Option<Pairing>,
+    },
 }
 impl Desktop {
     pub fn delegate(&mut self, choice: Choice) -> anyhow::Result<()> {
@@ -92,9 +100,28 @@ impl Desktop {
         }
         ensure!(!s.dirty(), "请先保存当前文档");
         let service = self.disk.store.as_ref().context("请先保存")?;
-        if matches!(choice, Start) {
-            let peer = service.register_peer()?;
-            let preview = service.preview(&peer, d.id, task)?;
+        if matches!(choice, Connect) {
+            ensure!(
+                matches!(b.content.kind, Kind::Task { done: false }),
+                "请定位未完成任务"
+            );
+            self.delegation = Some(Panel::Pending(Pairing::start(service)?, d.id, task));
+            return Ok(());
+        }
+        if matches!(choice, Refresh) {
+            return Ok(());
+        }
+        if matches!(choice, Start | Match) {
+            let (preview, pair) = if matches!(choice, Match) {
+                let Some(Panel::Pending(p, doc, id)) = self.delegation.take() else {
+                    anyhow::bail!("请重新连接")
+                };
+                ensure!(doc == d.id && id == task, "目标已切换");
+                (p.preview(doc, id)?, Some(p))
+            } else {
+                let peer = service.register_peer()?;
+                (service.preview(&peer, d.id, task)?, None)
+            };
             let h = service.history(None)?;
             let previous = h
                 .access
@@ -103,7 +130,11 @@ impl Desktop {
                 .filter(|g| g.task == task && !h.access.ended.contains(&g.id))
                 .map(|g| g.id)
                 .collect();
-            self.delegation = Some(Panel::Task { preview, previous });
+            self.delegation = Some(Panel::Task {
+                preview,
+                previous,
+                pair,
+            });
             return Ok(());
         }
         let Some(Panel::Task { preview, .. }) = &mut self.delegation else {
@@ -118,11 +149,16 @@ impl Desktop {
             Write => preview.toggle_write(),
             Duration(seconds) => preview.lifetime(seconds)?,
             Approve => {
-                let Some(Panel::Task { preview, .. }) = self.delegation.take() else {
+                let Some(Panel::Task { preview, pair, .. }) = self.delegation.take() else {
                     unreachable!()
                 };
-                let id = service.approve(preview)?;
-                self.status = format!("本地委派已记录 · {id} · 未连接外部 Agent");
+                if let Some(p) = pair {
+                    let id = p.approve(preview)?;
+                    self.status = format!("已批准连接 · {id} · /锁定协作 可断开");
+                } else {
+                    let id = service.approve(preview)?;
+                    self.status = format!("本地委派已记录 · {id} · 未连接外部 Agent");
+                }
             }
             _ => unreachable!(),
         }

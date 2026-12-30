@@ -99,6 +99,11 @@ impl Preview {
     }
 }
 impl NoteService {
+    pub(crate) fn connected(&self, p: &Peer) -> bool {
+        let mut live = self.live.lock().unwrap();
+        live.tick();
+        !self.stopped() && live.find(p).is_some_and(|b| b.grant.is_some())
+    }
     pub fn lock_access(&self) {
         self.live.lock().unwrap().peers.clear();
     }

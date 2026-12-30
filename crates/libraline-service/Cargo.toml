@@ -10,7 +10,9 @@ anyhow = "1"
 libraline-core = { path = "../libraline-core" }
 libraline-store = { path = "../libraline-store" }
 
-[dev-dependencies]
+serde_json.workspace=true
+serde.workspace=true
+getrandom.workspace=true
 tempfile = "3"
 
 [features]

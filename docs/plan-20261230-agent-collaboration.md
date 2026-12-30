@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-15 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:20:31 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-16 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:41:04 UTC |
 
 ## 目标与事实基线
 
@@ -179,13 +179,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-16 · 接通本地 MCP 桥
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-11 宿主记录及 LL-15 策略
 - 改动范围　新 libraline-mcp 二进制、service 本地连接、desktop 配对和退出；只接协议与工具注册框架
 - 验收条件
-  - [ ] 用户确认两条连接后各绑定一个委派；退出即断开，桥不占 redb 句柄。
-  - [ ] 交换核对码、重放、超时、伪造字段和超限帧均被拒绝，stdout 仅协议消息。
-  - [ ] 未连接、未安装宿主或客户端版本不合时仍能离线编辑，不修改全局配置。
+  - [x] 用户确认两条连接后各绑定一个委派；退出即断开，桥不占 redb 句柄。
+  - [x] 交换核对码、重放、超时、伪造字段和超限帧均被拒绝，stdout 仅协议消息。
+  - [x] 未连接、未安装宿主或客户端版本不合时仍能离线编辑，不修改全局配置。
 - 验证方法　用真实握手样本回放初始化、取消、断线、并发和配对失败，检查残留进程及临时端点。
 - 回滚　禁用桥并关闭端点，重开工作区检查单锁。
 
@@ -342,6 +342,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 14:57:43 UTC | LL-13 · 基线 0a692f351a73c567f3fd81214bf0947dad6fbc3ed086702685789ca5f42ea006 | macOS arm64 · 同版清单 c20abaa527e96a61492dceb1b973998f5327e8420fcb930da419fe0b19a1ddbe | fmt、Clippy、Debug 141/141、Release 139/139。子进程提交边界、队列满、ENOSPC、删表重建与历史图片通过，额外在隔离副本验证恢复后两份文档并发重试、重开及回执。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:09:46 UTC | LL-14 · 基线 0ffa0463b96d8cde19296c2b37b85fa3218d11a745b57c8af8b651239dbd64d6 | macOS arm64 · 同版清单 732282bffc9c1095c9d7b968f9171a5d01e1aa809d7628c9762ca3c59406636d | fmt、Clippy、Debug 145/145、Release 143/143。R1 Codex PASS，agy FAIL，补空白重名标题校验与回归、更新模块说明。R2 两种一期输入、连续两次恢复、旧回执隔离、失败不覆盖与桌面取消通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:20:31 UTC | LL-15 · 基线 0f57280ef2d232f0e6f8ac90bec7cde408e230eec82d0433155c6ed6888a8d32 | macOS arm64 · 同版清单 dc4c44310048f63edd89f06478921ed9f6078268f1ffdf3bdb8a8d17ee4c3080 | fmt、Clippy、Debug 150/150、Release 148/148。R1 agy PASS，Codex FAIL，修正连续隐藏附件计数，1、2、7 项预览与读取相同。R2 覆盖精确版本、错主体、过期、复制、备份、撤权 ENOSPC 后强退。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 15:41:04 UTC | LL-16 · 基线 0332a1d7eabdbc3f740e11a0ef5c1770c31c695caa1dc5e2438477adb211e450 | macOS arm64 · 同版清单 77cc34e243e452187fcccc1b9d595a3683f398e9d270e4aec15ed924d8072b22 | fmt、Clippy、Debug 161/161、Release 159/159，另各通过双 Codex 0.180.0 app-server 禁网握手，自动核对，无模型回合。R1–2 agy PASS、Codex FAIL，修正取消退出、限流、嵌套字段与临时端点。R3 双 FAIL，修正停读阻塞和退出清理，R4 复验通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
