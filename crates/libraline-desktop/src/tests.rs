@@ -1782,6 +1782,7 @@ fn page_link_flow(cx: &mut TestAppContext) {
     f.input(cx, "[[");
     f.input(cx, "章节");
     f.choose(cx, Target::page(a.id));
+    assert!(!f.update(cx, |h, _, _| h.can_slash()));
     assert_eq!(f.chip(cx), "章节A");
     let b = f.doc(cx);
     f.keys(cx, "cmd-l");
@@ -2077,14 +2078,7 @@ fn long_jump_to_block(cx: &mut TestAppContext) {
     assert_eq!(f.focus_point(cx).block, id);
     f.draw(cx);
     f.draw(cx);
-    let y = f.update(cx, |h, _, cx| {
-        h.active()
-            .map
-            .position(h.active().view.read(cx), id, 0.)
-            .unwrap()
-            - h.active().y
-    });
-    assert!((0.0..800.0).contains(&y), "offset {y}");
+    f.assert_caret_visible(cx);
 }
 
 #[gpui::test]
@@ -2311,14 +2305,7 @@ fn jump_same_selection(cx: &mut TestAppContext) {
     assert_eq!(f.focus_point(cx).block, id);
     f.draw(cx);
     f.draw(cx);
-    let y = f.update(cx, |h, _, cx| {
-        h.active()
-            .map
-            .position(h.active().view.read(cx), id, 0.)
-            .unwrap()
-            - h.active().y
-    });
-    assert!((0.0..800.0).contains(&y), "offset {y}");
+    f.assert_caret_visible(cx);
 }
 
 #[gpui::test]
@@ -2353,14 +2340,7 @@ fn backlink_same_selection(cx: &mut TestAppContext) {
     assert_eq!(f.focus_point(cx).block, id);
     f.draw(cx);
     f.draw(cx);
-    let y = f.update(cx, |h, _, cx| {
-        h.active()
-            .map
-            .position(h.active().view.read(cx), id, 0.)
-            .unwrap()
-            - h.active().y
-    });
-    assert!((0.0..800.0).contains(&y), "offset {y}");
+    f.assert_caret_visible(cx);
 }
 impl Fixture {
     fn search(&self, cx: &mut TestAppContext, q: &str) -> Vec<libraline_core::graph::Target> {
@@ -2663,4 +2643,393 @@ fn exchange_pickers_and_dirty_guards(cx: &mut TestAppContext) {
     }
     let copy = libraline_store::Store::open(restored.path()).unwrap();
     assert_eq!(copy.snapshot().unwrap().docs[&saved.id], saved);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn measurement_fixture_matches_ll01(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.update(cx, |h, _, cx| {
+        assert!(h.measurement.is_none());
+        h.measure(std::time::Instant::now(), cx)
+    });
+    let d = f.doc(cx);
+    assert_eq!(d.revision, 2);
+    for i in [499, 999] {
+        assert!(
+            matches!(d.blocks[i].content.body.0.last(),Some(libraline_core::Span::Reference{block,document,..}) if *block==d.blocks[0].id && *document==d.id)
+        );
+    }
+    let md = d
+        .blocks
+        .iter()
+        .map(|b| format!("- {}\n", b.content.body.plain()))
+        .collect::<String>();
+    assert_eq!(
+        md,
+        include_str!("../../../tests/fixtures/work-note/long.md")
+    );
+    assert_eq!(
+        f.focus_point(cx),
+        Point::new(d.blocks[0].id, d.blocks[0].content.body.len())
+    );
+}
+#[gpui::test]
+fn acceptance_story_offline(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    use std::time::Instant;
+    let start = Instant::now();
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "接口调整");
+    f.update(cx,|h,_,cx|{
+        h.html=Some(r#"<h2>展示约束</h2><p><b>仅返回</b> <mark>脱敏摘要</mark></p><p>调用 <a href="https://example.invalid/api">接口说明</a> 时使用 <code>summary</code>。</p><p>核查 API</p><p>只显示摘要</p><p>客户端</p><p>只显示摘要</p><p>遵循当前展示约束</p><p>资料</p>"#.into());
+        cx.write_to_clipboard(ClipboardItem::new_string("plain".into()));
+    });
+    f.keys(cx, "cmd-v");
+    let a = f.doc(cx);
+    assert_eq!(a.blocks.len(), 9);
+    let point = |i: usize| Selection::caret(Point::new(a.blocks[i].id, 0));
+    for (i, key) in [
+        (1, "tab"),
+        (2, "tab"),
+        (3, "cmd-enter"),
+        (4, "tab"),
+        (6, "tab"),
+    ] {
+        f.select(cx, point(i));
+        f.keys(cx, key)
+    }
+    for (i, op) in [
+        (4, Op::Proposal),
+        (6, Op::Proposal),
+        (7, Op::Decision),
+        (8, Op::Source),
+    ] {
+        f.select(cx, point(i));
+        f.op(cx, op);
+    }
+    f.input(cx, "ADR | 17 | §2");
+    f.keys(cx, "enter cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    let q = Target::row(a.id, a.blocks[6].id);
+    let p = Target::row(a.id, a.blocks[4].id);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "客户端改动");
+    f.input(cx, "((只显示摘要");
+    f.choose(cx, q);
+    f.op(cx, Op::Alias);
+    f.input(cx, "批准方案");
+    f.keys(cx, "enter end enter");
+    f.input(cx, "检查空值");
+    f.keys(cx, "cmd-enter cmd-enter cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    assert_eq!(b.blocks[1].content.kind, Kind::Task { done: true });
+    assert!(!f.dirty(cx));
+    let setup = start.elapsed();
+    let steps = Instant::now();
+    f.select(cx, Selection::caret(Point::new(b.blocks[0].id, 0)));
+    f.keys(cx, "cmd-l");
+    assert_eq!(Some(f.focus_point(cx).block), q.block);
+    f.title(cx, "接口调整 v2");
+    f.keys(cx, "shift-tab cmd-shift-up tab");
+    assert_eq!(
+        f.doc(cx).parent(q.block.unwrap()).unwrap(),
+        Some(a.blocks[3].id)
+    );
+    for (key, live) in [
+        ("cmd-shift-backspace", false),
+        ("cmd-z", true),
+        ("cmd-shift-z", false),
+        ("cmd-z", true),
+    ] {
+        f.keys(cx, key);
+        f.op(cx, Op::Show(1));
+        f.keys(cx, "cmd-l");
+        if live {
+            assert_eq!(Some(f.focus_point(cx).block), q.block)
+        } else {
+            assert_eq!(f.doc(cx).id, b.id);
+            assert!(f.chip(cx).contains("失效"));
+            f.op(cx, Op::Show(0))
+        }
+    }
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    let s = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let md = std::fs::read_to_string(s.export_markdown(b.id, out.path()).unwrap()).unwrap();
+    assert!(
+        md.contains("批准方案") && md.contains("[x] 检查空值") && !md.contains("只显示摘要"),
+        "{md}"
+    );
+    let source = std::fs::read_to_string(s.export_markdown(a.id, out.path()).unwrap()).unwrap();
+    for marker in [
+        "## 展示约束",
+        "**仅返回**",
+        "高亮",
+        "接口说明",
+        "summary",
+        "提案",
+        "决定",
+        "资料 · ADR",
+        "§2",
+    ] {
+        assert!(source.contains(marker), "{source}");
+    }
+    let archive = s.backup(out.path()).unwrap();
+    libraline_store::Store::restore_backup(&archive, restored.path()).unwrap();
+    let snapshot = s.snapshot().unwrap();
+    f.attach(cx, &restored, false);
+    assert_eq!(
+        snapshot,
+        f.update(cx, |h, _, _| h
+            .disk
+            .store
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap())
+    );
+    assert_eq!(f.search(cx, "只显示摘要"), [p, q]);
+    f.keys(cx, "down enter");
+    assert_eq!(Some(f.focus_point(cx).block), q.block);
+    f.op(cx, Op::Backlinks(false));
+    f.choose(cx, Target::row(b.id, b.blocks[0].id));
+    assert_eq!(f.doc(cx), b);
+    f.keys(cx, "cmd-l");
+    assert_eq!(Some(f.focus_point(cx).block), q.block);
+    eprintln!("offline setup={setup:?} steps={:?}", steps.elapsed());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn click_second_search_page(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (0..12)
+        .map(|n| format!("项目{n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    let hits = f.search(cx, "项目");
+    assert_eq!(hits.len(), 12);
+    let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+    let mut click = |s: &'static str, cx: &mut TestAppContext| {
+        let bounds = visual
+            .debug_bounds(s)
+            .unwrap_or_else(|| panic!("没有绘制 {s}"));
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        f.draw(cx);
+    };
+    click("下一页", cx);
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .field
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .index),
+        8
+    );
+    click("search-hit-10", cx);
+    assert_eq!(f.focus_point(cx).block, d.blocks[9].id);
+    assert_eq!(f.doc(cx), d);
+}
+
+#[gpui::test]
+fn rapid_typing_and_held_arrows(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d");
+    let start = f.doc(cx);
+    let text = "abcdefghij".repeat(10);
+    cx.simulate_input(f.window, &text);
+    f.draw(cx);
+    let d = f.doc(cx);
+    assert_eq!(d.blocks[0].content.body.plain(), text);
+    assert_eq!(d.revision, start.revision + 100);
+    let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+    for (key, count, expected) in [("left", 60, 40), ("right", 40, 80)] {
+        for i in 0..count {
+            visual.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: i > 0,
+                prefer_character_input: false,
+            });
+        }
+        f.draw(cx);
+        assert_eq!(f.focus_point(cx).gap, expected);
+    }
+    f.keys(cx, "cmd-j");
+    assert_eq!(f.doc(cx), d);
+    assert_eq!(f.state(cx).1, [text]);
+}
+
+#[gpui::test]
+fn slash_commands(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "中文");
+    f.keys(cx, "cmd-d");
+    let block = f.doc(cx).blocks[0].id;
+    f.select(cx, Selection::caret(Point::new(block, 0)));
+    let before = f.doc(cx);
+    f.keys(cx, "/");
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.palette.is_some())
+    }));
+    f.input(cx, "h2");
+    assert_eq!(f.doc(cx), before);
+    f.keys(cx, "enter");
+    let after = f.doc(cx);
+    assert_eq!(after.revision, before.revision + 1);
+    assert_eq!(after.blocks[0].content.style, libraline_core::Style::H2);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, before.blocks);
+    f.keys(cx, "home /");
+    f.input(cx, "提案");
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).blocks[0].content.kind, Kind::Proposal);
+    let old = f.doc(cx);
+    f.keys(cx, "home / down escape");
+    assert_eq!(old, f.doc(cx));
+    f.keys(cx, "home / /");
+    assert_eq!(f.state(cx).1, ["/中文"]);
+    f.keys(cx, "end /");
+    assert_eq!(f.state(cx).1, ["/中文/"]);
+}
+
+impl Fixture {
+    fn assert_caret_visible(&self, cx: &mut TestAppContext) {
+        self.update(cx, |h, _, cx| {
+            let v = h.active().view.read(cx);
+            let c = v.query(SearchCaret).unwrap();
+            let port = v.query(SearchViewport).unwrap();
+            assert!(
+                c.origin.y >= port.origin.y && c.bottom() <= port.bottom() + px(0.1),
+                "caret {c:?} viewport {port:?}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn slash_native_input(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let old = f.doc(cx);
+    let native = |cx: &mut TestAppContext| {
+        cx.update_window(f.window, |_, _, cx| {
+            let h = f.host.read(cx);
+            let v = h
+                .field
+                .as_ref()
+                .map_or(&h.active().view, |f| &f.view)
+                .clone();
+            v.update(cx, |v, cx| {
+                v.dispatch_command(RichCommand::InsertText("/".into()), cx);
+            });
+        })
+        .unwrap();
+        f.draw(cx)
+    };
+    native(cx);
+    assert_eq!(old, f.doc(cx));
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.palette.is_some())
+    }));
+    native(cx);
+    assert_eq!(f.state(cx).1, ["/"]);
+    f.keys(cx, "cmd-z cmd-shift-e");
+    native(cx);
+    assert_eq!(f.state(cx).1, ["/"]);
+}
+
+#[gpui::test]
+fn editing_slash_query_preserves_selection(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "保留");
+    f.keys(cx, "cmd-d");
+    let before = f.doc(cx);
+    let id = before.blocks[0].id;
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(id, 0),
+            focus: Point::new(id, 2),
+        },
+    );
+    f.keys(cx, "cmd-/");
+    f.input(cx, "a/");
+    f.keys(cx, "left backspace");
+    assert_eq!(before, f.doc(cx));
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.field.as_ref().unwrap().palette.as_ref().unwrap().query,
+            "/"
+        );
+    });
+    f.keys(cx, "escape");
+    assert_eq!(before, f.doc(cx));
+}
+
+#[gpui::test]
+fn slash_paging_and_literal_contexts(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "/");
+    let index = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            let m = h.field.as_ref().unwrap().palette.as_ref().unwrap();
+            (m.index, m.entries().len())
+        })
+    };
+    let (first, n) = index(cx);
+    assert_eq!(first, 0);
+    for i in (7..n).step_by(7) {
+        f.op(cx, Op::CommandPage(true));
+        assert_eq!(index(cx).0, i);
+    }
+    f.op(cx, Op::CommandPage(true));
+    assert_eq!(index(cx).0, 0);
+    f.op(cx, Op::CommandPage(false));
+    assert_eq!(index(cx).0, (n - 1) / 7 * 7);
+    f.input(cx, "／");
+    assert_eq!(f.state(cx).1, ["／"]);
+    f.keys(cx, "cmd-z cmd-e");
+    f.input(cx, "cat etc");
+    f.keys(cx, "home right right right right");
+    assert!(!f.update(cx, |h, _, _| h.can_slash()));
+    f.keys(cx, "/");
+    assert_eq!(f.state(cx).1, ["cat /etc"]);
+}
+
+#[gpui::test]
+fn pasting_slash_into_palette_never_overwrites_text(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "原文");
+    let before = f.doc(cx);
+    for key in ["cmd-/", "/"] {
+        for slash in ["/", "／"] {
+            f.keys(cx, "cmd-a");
+            f.keys(cx, key);
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(slash.into())));
+            f.keys(cx, "cmd-v");
+            assert_eq!(before, f.doc(cx));
+            f.update(cx, |h, _, _| {
+                assert_eq!(
+                    h.field.as_ref().unwrap().palette.as_ref().unwrap().query,
+                    slash
+                )
+            });
+            f.keys(cx, "escape");
+        }
+    }
 }

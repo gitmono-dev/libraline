@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, div, rgb,
@@ -44,6 +45,15 @@ pub fn register(cx: &mut App) {
 impl Desktop {
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
         if self.active().marked {
+            return;
+        }
+        if let Some(menu) = self.field.as_mut().and_then(|f| f.palette.as_mut()) {
+            if menu.composing {
+                return;
+            }
+            menu.cycle(down);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if let Some(search) = self.field.as_mut().and_then(|f| f.search.as_mut()) {
@@ -96,12 +106,30 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
-                (false, "up" | "down") if f.search.is_some() => self.cycle_menu(key == "down", cx),
+                (false, "/" | "／")
+                    if !shift
+                        && !k.modifiers.alt
+                        && !k.modifiers.control
+                        && f.palette.as_ref().is_some_and(|m| m.escape_armed) =>
+                {
+                    self.act(Op::LiteralSlash(if key == "/" { "/" } else { "／" }), w, cx)
+                }
+                (false, "backspace") if f.palette.as_ref().is_some_and(|m| m.query.is_empty()) => {
+                    self.act(Op::Cancel, w, cx)
+                }
+                (false, "up" | "down") if f.search.is_some() || f.palette.is_some() => {
+                    self.cycle_menu(key == "down", cx)
+                }
                 (false, "escape") => self.act(Op::Cancel, w, cx),
                 (_, "enter") => self.act(Op::Apply, w, cx),
                 (true, "v") => {
                     if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        f.view.update(cx, |v, cx| {
+                        // A pasted slash is a query, never a second keystroke.
+                        let view = f.view.clone();
+                        if let Some(menu) = self.field.as_mut().and_then(|f| f.palette.as_mut()) {
+                            menu.escape_armed = false;
+                        }
+                        view.update(cx, |v, cx| {
                             v.dispatch_command(
                                 RichCommand::InsertText(s.replace(['\r', '\n'], " ")),
                                 cx,
@@ -136,6 +164,11 @@ impl Desktop {
             return;
         }
         let op = match (cmd, shift, key) {
+            (_, false, "/" | "／")
+                if !k.modifiers.alt && !k.modifiers.control && (cmd || self.can_slash()) =>
+            {
+                Op::Commands { typed_slash: !cmd }
+            }
             (true, false, "f") => Op::Search,
             (true, false, "l") => Op::Follow,
             (true, true, "l") => Op::CopyRef,
@@ -190,6 +223,16 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .field
+            .as_ref()
+            .and_then(|f| f.palette.as_ref())
+            .is_some_and(|m| !m.composing && m.query.is_empty())
+        {
+            self.act(Op::Cancel, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.field.is_some() || self.active().marked {
             return;
         }
@@ -210,8 +253,13 @@ fn button(
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
     let label = label.into();
-    div()
-        .id(label.clone())
+    let control = div().id(label.clone());
+    #[cfg(test)]
+    let control = control.debug_selector(|| match op {
+        Op::Found(_) => format!("search-hit-{}", label.split_whitespace().next().unwrap()),
+        _ => label.to_string(),
+    });
+    control
         .flex_none()
         .rounded_md()
         .px_2()
@@ -236,6 +284,8 @@ fn bar() -> gpui_kit::Div {
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use Op::*;
+        #[cfg(target_os = "macos")]
+        self.measure_frame(w, cx);
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
         let d = session.doc();
@@ -250,36 +300,57 @@ impl Render for Desktop {
             self.side + 1,
             if p.marked { " · 拼音" } else { "" }
         ));
-        let mut tabs = bar()
+        let mut tabs = div()
             .id("tabs")
-            .overflow_x_scroll()
-            .bg(rgb(0xf2f5f7))
-            .child(div().px_2().text_lg().child("LibraLine"))
-            .child(button("查找 ⌘F", Search, false, cx))
-            .child(button("新工作区", CreateWorkspace, false, cx))
-            .child(button("打开 ⌘O", OpenWorkspace, false, cx))
-            .child(button("保存 ⌘S", Save, false, cx))
-            .child(button("导出 MD", Export, false, cx))
-            .child(button("备份", Backup, false, cx))
-            .child(button("恢复", Restore, false, cx))
-            .child(button("＋ 文档", New, false, cx));
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .overflow_x_scroll();
         for (i, t) in self.tabs.iter().enumerate() {
-            let name = &self.workspace.session(t[0].id).unwrap().doc().title;
-            tabs = tabs.child(button(
-                format!(
-                    "{}  {name}{}",
-                    i + 1,
-                    if self.workspace.session(t[0].id).unwrap().dirty() {
-                        " •"
-                    } else {
-                        ""
-                    }
-                ),
-                Show(i),
-                i == self.tab,
+            let session = self.workspace.session(t[0].id).unwrap();
+            let title = format!(
+                "{}{}",
+                session.doc().title,
+                if session.dirty() { " •" } else { "" }
+            );
+            let active = i == self.tab;
+            tabs = tabs.child(
+                div()
+                    .id(("document", i))
+                    .flex_none()
+                    .max_w(px(280.))
+                    .truncate()
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_color(rgb(if active { 0x203142 } else { 0x718396 }))
+                    .hover(|s| s.bg(rgb(0xf2f5f7)))
+                    .on_click(cx.listener(move |h, _, w, cx| {
+                        h.act(if active { Rename } else { Show(i) }, w, cx)
+                    }))
+                    .child(title),
+            );
+        }
+        let top = bar()
+            .text_sm()
+            .child(tabs)
+            .child(button("＋", New, false, cx))
+            .child(button("查找", Search, false, cx))
+            .child(button(
+                if split { "关栏" } else { "分栏" },
+                if split { Close } else { Split },
+                false,
                 cx,
             ))
-        }
+            .child(button(
+                "/  命令",
+                Commands { typed_slash: false },
+                false,
+                cx,
+            ));
         let mut root = div()
             .size_full()
             .flex()
@@ -298,16 +369,20 @@ impl Render for Desktop {
             .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Indent, w, cx| {
                     cx.stop_propagation();
-                    this.act(Indent, w, cx)
+                    if this.field.is_none() {
+                        this.act(Indent, w, cx)
+                    }
                 }),
             )
             .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Outdent, w, cx| {
                     cx.stop_propagation();
-                    this.act(Outdent, w, cx)
+                    if this.field.is_none() {
+                        this.act(Outdent, w, cx)
+                    }
                 }),
             )
-            .child(tabs);
+            .child(top);
         if self.disk.confirm.is_some() {
             let dirty = self
                 .tabs
@@ -323,7 +398,7 @@ impl Render for Desktop {
             );
         }
 
-        if let Some(f) = &self.field {
+        if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
                     .child(if f.search.is_some() {
@@ -338,136 +413,12 @@ impl Render for Desktop {
                     .child(
                         gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(&f.view), false)
                             .flex_1()
-                            .h(px(76.)),
+                            .h(px(48.)),
                     )
                     .child(button("确定 ↵", Apply, true, cx))
                     .child(button("取消", Cancel, false, cx)),
             );
         } else {
-            let mut title = bar()
-                .child(div().text_xl().flex_1().truncate().child(d.title.clone()))
-                .child(button("改名", Rename, false, cx))
-                .child(button("撤销", Undo, false, cx))
-                .child(button("重做", Redo, false, cx));
-            title = if split {
-                title
-                    .child(button("切换栏 ⌘J", Other, true, cx))
-                    .child(button("关闭栏 ⌘W", Close, false, cx))
-            } else {
-                title.child(button("左右分栏 ⌘D", Split, true, cx))
-            };
-            let mut tools = bar()
-                .id("tools")
-                .overflow_x_scroll()
-                .child(button(
-                    "正文",
-                    Paragraph,
-                    matches!(kind, Some(Kind::Paragraph)),
-                    cx,
-                ))
-                .child(button(
-                    "任务",
-                    Task,
-                    matches!(kind, Some(Kind::Task { .. })),
-                    cx,
-                ));
-            if let Some(Kind::Task { done }) = kind {
-                tools = tools.child(button(
-                    if *done { "☑ 已完成" } else { "☐ 待办" },
-                    Toggle,
-                    *done,
-                    cx,
-                ))
-            }
-            tools = tools
-                .child(button(
-                    "提案",
-                    Proposal,
-                    matches!(kind, Some(Kind::Proposal)),
-                    cx,
-                ))
-                .child(button(
-                    "决定",
-                    Decision,
-                    matches!(kind, Some(Kind::Decision)),
-                    cx,
-                ))
-                .child(button(
-                    "资料",
-                    Source,
-                    matches!(kind, Some(Kind::Source { .. })),
-                    cx,
-                ))
-                .child(button("上移", Up, false, cx))
-                .child(button("下移", Down, false, cx))
-                .child(button(
-                    if current.is_some_and(|b| state.folded.contains(&b.id)) {
-                        "展开"
-                    } else {
-                        "折叠"
-                    },
-                    Fold,
-                    false,
-                    cx,
-                ))
-                .child(button("聚焦", Zoom, p.root.is_some(), cx))
-                .child(button("复制子树", CopyTree, false, cx));
-            let (mut marks, heading) = state
-                .selection
-                .and_then(|s| d.common_styles(s).ok())
-                .unwrap_or_else(|| (Marks::default(), Some(libraline_core::Style::Body)));
-            if let Some(typing) = &p.typing
-                && state.selection.is_none_or(|s| s.anchor == s.focus)
-            {
-                marks = typing.clone()
-            }
-            let mut formats = bar().id("formats").overflow_x_scroll();
-            for (label, fmt) in [
-                ("H1", Format::H1),
-                ("H2", Format::H2),
-                ("H3", Format::H3),
-                ("常规", Format::Body),
-                ("粗体 ⌘B", Format::Bold),
-                ("斜体 ⌘I", Format::Italic),
-                ("删除线", Format::Strike),
-                ("高亮", Format::Highlight),
-                ("行内代码", Format::Code),
-                ("清除样式", Format::Clear),
-            ] {
-                let active = fmt.heading().map_or_else(
-                    || fmt.active(&marks),
-                    |style| heading.as_ref() == Some(&style),
-                );
-                formats = formats.child(button(label, Style(fmt), active, cx));
-            }
-            let media = bar()
-                .id("media")
-                .overflow_x_scroll()
-                .child(button(
-                    "代码块",
-                    CodeBlock,
-                    current.is_some_and(|b| {
-                        matches!(b.content.style, libraline_core::Style::Code { .. })
-                    }),
-                    cx,
-                ))
-                .child(button("链接 ⌘K", Link, marks.href.is_some(), cx))
-                .child(button("打开链接", OpenLink, false, cx))
-                .child(button("移除链接", Unlink, false, cx))
-                .child(button("公式", Formula, false, cx))
-                .child(button("本地图片", Image, false, cx))
-                .child(button("替代文本", ImageAlt, false, cx))
-                .child(button("粘贴", Paste, false, cx))
-                .child(button("粘贴纯文本", Plain, false, cx));
-            let media = media
-                .child(button("复制引用", CopyRef, false, cx))
-                .child(button("打开引用", Follow, false, cx))
-                .child(button("别名", Alias, false, cx))
-                .child(button("移除引用", RemoveRef, false, cx))
-                .child(button("块反链", Backlinks(false), false, cx))
-                .child(button("页反链", Backlinks(true), false, cx))
-                .child(button("返回 ⌘,", Back, false, cx));
-            root = root.child(title).child(tools).child(formats).child(media);
             if let Some(m) = &self.menu {
                 let mut list = div()
                     .flex()
@@ -573,7 +524,7 @@ impl Render for Desktop {
             }
             root = root.child(header).child(results);
         }
-        if self.field.is_some() {
+        if self.field.as_ref().is_some_and(|f| f.palette.is_none()) {
             return root.child(bar().text_sm().child(self.status.clone()));
         }
         let mut panes = div().flex().flex_1().min_h_0().px_3().gap_2();
@@ -592,16 +543,6 @@ impl Render for Desktop {
                             .truncate()
                             .child(d.block(id).unwrap().content.body.plain()),
                     );
-            } else {
-                path = path.child(format!(
-                    "{}  /  {} 块",
-                    if split {
-                        if i == 0 { "左栏" } else { "右栏" }
-                    } else {
-                        "整页"
-                    },
-                    d.blocks.len()
-                ))
             }
             panes = panes.child(
                 div()
@@ -610,9 +551,14 @@ impl Render for Desktop {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .border_t_2()
-                    .border_color(rgb(if self.side == i { 0x4a9989 } else { 0xe3eaed }))
-                    .child(path)
+                    .when(split, |s| {
+                        s.border_t_2().border_color(rgb(if self.side == i {
+                            0x4a9989
+                        } else {
+                            0xe3eaed
+                        }))
+                    })
+                    .when(pane.root.is_some(), |s| s.child(path))
                     .child(
                         gpui_kit::base::FocusableExt::focus_ring(
                             RichEditor::new(&pane.view),
@@ -623,35 +569,131 @@ impl Render for Desktop {
                     ),
             )
         }
-        root.child(panes).child(
+        let state = if self.disk.uncertain.contains(&d.id) {
+            "结果待确认"
+        } else if self.disk.pending.contains_key(&d.id) {
+            "保存中"
+        } else if session.dirty() {
+            "未保存"
+        } else {
+            "已保存"
+        };
+        let hint = if p.marked {
+            "正在组合输入"
+        } else if self.status.is_empty() {
+            "输入 / 查看命令"
+        } else {
+            self.status.as_str()
+        };
+        root = root.child(panes).child(
             bar()
-                .bg(rgb(0xf6f8f9))
                 .text_sm()
-                .text_color(rgb(0x587080))
-                .child(format!(
-                    "{}  ·  {}  ·  r{}    {}    {}",
-                    self.disk
-                        .path
-                        .file_name()
-                        .and_then(|v| v.to_str())
-                        .unwrap_or("未选工作区"),
-                    if self.disk.uncertain.contains(&d.id) {
-                        "结果待确认 · 未保存"
-                    } else if self.disk.pending.contains_key(&d.id) {
-                        "保存中 · 未保存"
-                    } else if session.dirty() {
-                        "未保存"
-                    } else {
-                        "已保存"
-                    },
-                    d.revision,
-                    if p.marked {
-                        "正在组合输入"
-                    } else {
-                        "Tab 缩进    ⇧↵ 换行    ⌘↵ 任务    ⌘. 聚焦    ⌘, 返回"
-                    },
-                    self.status
-                )),
-        )
+                .text_color(rgb(0x708294))
+                .child(div().flex_1().truncate().child(hint.to_string()))
+                .child(format!("{} 块", d.blocks.len()))
+                .child(button(state, Save, false, cx)),
+        );
+        if let Some(f) = &self.field
+            && let Some(commands) = &f.palette
+        {
+            let entries = commands.entries();
+            let n = entries.len();
+            let mut list = div()
+                .id("commands")
+                .absolute()
+                .top(px(52.))
+                .w(px(336.))
+                .max_w_full()
+                .when(self.side == 1, |s| s.right(px(24.)))
+                .when(self.side == 0, |s| s.left(px(24.)))
+                .flex()
+                .flex_col()
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(0xe0e5ea))
+                .rounded_lg()
+                .shadow_lg()
+                .occlude()
+                .p_2()
+                .gap_1()
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .child("/")
+                        .child(
+                            gpui_kit::base::FocusableExt::focus_ring(
+                                RichEditor::new(&f.view),
+                                false,
+                            )
+                            .flex_1()
+                            .h(px(42.)),
+                        )
+                        .child(button("Esc", Cancel, false, cx)),
+                );
+            if commands.composing || n == 0 {
+                list = list.child(div().p_2().child(if commands.composing {
+                    "正在输入"
+                } else {
+                    "没有匹配的命令"
+                }));
+            } else {
+                for (i, (label, alias, _)) in entries
+                    .into_iter()
+                    .enumerate()
+                    .skip(commands.index / 7 * 7)
+                    .take(7)
+                {
+                    let selected = i == commands.index;
+                    list = list.child(
+                        div()
+                            .id(("cmd", i))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .cursor_pointer()
+                            .bg(rgb(if selected { 0xe5f3f0 } else { 0xffffff }))
+                            .hover(|s| s.bg(rgb(0xf0f5f7)))
+                            .child(div().flex_1().child(label))
+                            .child(div().text_color(rgb(0x708294)).child(alias))
+                            .on_click(cx.listener(move |h, _, w, cx| h.act(Execute(i), w, cx))),
+                    );
+                }
+            }
+            if n > 7 && !commands.composing {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(button("上一页", CommandPage(false), false, cx))
+                        .child(format!("{} / {}", commands.index / 7 + 1, n.div_ceil(7)))
+                        .child(button("下一页", CommandPage(true), false, cx)),
+                );
+            }
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(0x708294))
+                    .child(format!(
+                        "↑↓ 选择   ↵ 执行   // 输入斜杠    {} / {n}",
+                        if n == 0 { 0 } else { commands.index + 1 }
+                    )),
+            );
+            root = root
+                .child(div().absolute().inset_0().occlude().on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|h, _, w, cx| h.act(Cancel, w, cx)),
+                ))
+                .child(list);
+        }
+        root
     }
 }

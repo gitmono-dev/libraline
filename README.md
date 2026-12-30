@@ -4,7 +4,29 @@
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
 
-**Status** · Phase one is in development for macOS. The [desktop editor](crates/libraline-desktop/README.md) supports split views. Drafts live in memory and are lost on exit. Run `cargo test --locked` to check the [document core](crates/libraline-core/README.md), editor commands and test windows.
+**Phase one is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
+
+Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
+
+## Build and launch
+
+Run these commands from the repository root on macOS with Rust, full Xcode and the Metal toolchain. The first build downloads dependencies. The local build has been tested on Apple Silicon. The app runs independently of the Libra CLI.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cargo test --locked --workspace
+bundle="$(sh crates/libraline-desktop/package-mac.sh release)"
+open "$bundle"
+```
+
+The ad hoc signed test app lives in a temporary directory. To keep it, copy it to your Applications folder in Finder. To uninstall, remove just the app and keep the workspace directories. For a debug session, run `cargo run --locked -p libraline-desktop`.
+
+1. **Create or open a workspace.** A workspace corresponds to a Roam graph. Create as many as needed in separate directories and open one at a time. Press ⌘/ and choose 新工作区 or press ⌘S on the initial draft and select a directory. Press ⌘O to reopen a directory. Its `workspace.redb` stores documents, blocks, references and local images.
+2. **Edit and save.** Use ⌘N for a document, ⌘R to rename it, ⌘D to split, ⌘J to switch panes and ⌘F to search. Press ⌘S in each edited document and wait for its dot to disappear before closing.
+3. **Export a readable copy.** Save the current document and press ⌘⇧M. Choose a destination for `LibraLine-<document ID>/note.md` and its relative images. References show a label or ID and omit the target content.
+4. **Back up and restore.** After saving all documents, press ⌘⇧S and choose a directory for the unencrypted `workspace.json`. Press ⌘⇧O, select the backup and choose an empty directory. Press ⌘O to open the restored workspace. IDs and revisions are preserved. The copies evolve independently. Exports refuse to overwrite existing files.
+
+The following sections describe the longer-term product direction. See the [phase one plan](docs/plan-20261230-work-note.md) for current scope and acceptance status.
 
 ## A handoff across two repositories
 

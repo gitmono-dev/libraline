@@ -793,3 +793,20 @@ fn backup_preserves_full_revision_domain() -> Result<()> {
     assert_eq!(w.session(max)?.doc().revision, u64::MAX);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn reopen_while_duplicate_lock_descriptor_survives() -> Result<()> {
+    let dir = tempdir()?;
+    let store = Store::create(dir.path())?;
+    // Model a duplicate descriptor held between fork and exec.
+    let inherited = store._lock.0.try_clone()?;
+    assert!(Store::open(dir.path()).is_err());
+    drop(store);
+    let reopened = Store::open(dir.path())?;
+    drop(inherited);
+    assert!(Store::open(dir.path()).is_err());
+    drop(reopened);
+    Store::open(dir.path())?;
+    Ok(())
+}

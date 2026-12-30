@@ -566,7 +566,8 @@ pub struct Store {
     worker: Option<thread::JoinHandle<()>>,
     db: Arc<Database>,
     identity: Identity,
-    _lock: File,
+    // Fields drop in declaration order. Close redb before releasing the guard.
+    _lock: WorkspaceLock,
 }
 impl Drop for Store {
     fn drop(&mut self) {
@@ -576,7 +577,15 @@ impl Drop for Store {
         }
     }
 }
-fn exclusive(dir: &Path) -> Result<File> {
+struct WorkspaceLock(File);
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        // A duplicate descriptor (e.g. during a concurrent process spawn)
+        // can keep the lock alive beyond the owner's close on macOS.
+        let _ = self.0.unlock();
+    }
+}
+fn exclusive(dir: &Path) -> Result<WorkspaceLock> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -584,7 +593,7 @@ fn exclusive(dir: &Path) -> Result<File> {
         .write(true)
         .open(dir.join(".libraline.lock"))?;
     lock.try_lock().context("工作区已被占用")?;
-    Ok(lock)
+    Ok(WorkspaceLock(lock))
 }
 impl Store {
     pub fn create(dir: &Path) -> Result<Self> {
@@ -627,10 +636,11 @@ impl Store {
         drop(check);
         Self::start(Database::open(path)?, lock)
     }
-    fn start(db: Database, lock: File) -> Result<Self> {
+    fn start(db: Database, lock: WorkspaceLock) -> Result<Self> {
+        // Drop the local database before the lock parameter even if read fails.
+        let db = Arc::new(db);
         let (identity, _) = read(&db)?;
         let mut revivals = Map::new();
-        let db = Arc::new(db);
         let (sender, rx) = mpsc::sync_channel::<Job>(64);
         let writer = db.clone();
         let stopped = Arc::new(AtomicBool::new(false));

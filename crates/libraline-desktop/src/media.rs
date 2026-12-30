@@ -154,6 +154,8 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let mut doc = Document::new();
+        doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
+        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(8., 5.);
         let mut body = InlineContent::empty();
         body.push_text(&value, InlineStyle::default());
         let local = doc.add_paragraph(body, Default::default());
@@ -169,6 +171,7 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            palette: None,
             search: None,
             source,
             detail,

@@ -106,6 +106,8 @@ impl Projection {
             self.rows.push(d.id)
         }
         let mut doc = Document::new();
+        doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
+        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(28., 14.);
         let base = root.and_then(|id| d.block(id).ok()).map_or(0, |b| b.depth);
         let mut blocks = d.blocks.iter().peekable();
         for id in &self.rows {

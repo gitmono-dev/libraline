@@ -1,5 +1,8 @@
+mod commands;
 mod disk;
 mod links;
+#[cfg(target_os = "macos")]
+mod measure;
 mod search;
 use disk::{Disk, Intent};
 mod assets;
@@ -37,6 +40,10 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Commands { typed_slash: bool },
+    Execute(usize),
+    LiteralSlash(&'static str),
+    CommandPage(bool),
     Search,
     SearchPage(bool),
     Found(libraline_core::graph::Target),
@@ -97,6 +104,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    palette: Option<commands::Palette>,
     search: Option<search::Search>,
     detail: Option<media::Target>,
     source: Option<Id>,
@@ -104,6 +112,8 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    #[cfg(target_os = "macos")]
+    measurement: Option<measure::Measurement>,
     menu: Option<links::Menu>,
     returns: Vec<links::Return>,
     disk: Disk,
@@ -135,6 +145,8 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
 impl Desktop {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            #[cfg(target_os = "macos")]
+            measurement: None,
             menu: None,
             returns: vec![],
             disk: Disk::default(),
@@ -260,8 +272,14 @@ impl Desktop {
                 cx.notify()
             }
             let marked = v.update(cx, |v, cx| v.marked_text_range(w, cx)).is_some();
-            match this.receive(i, marked, cx) {
-                Ok(true) => this.sync(cx),
+            match this.receive(i, marked, Some(w), cx) {
+                Ok(true) => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(m) = &mut this.measurement {
+                        m.changed();
+                    }
+                    this.sync(cx)
+                }
                 Ok(false) => {}
                 Err(e) => {
                     this.status = format!("未接受输入 · {e}");
@@ -294,7 +312,13 @@ impl Desktop {
             marked: false,
         })
     }
-    fn receive(&mut self, i: usize, marked: bool, cx: &mut Context<Self>) -> Result<bool> {
+    fn receive(
+        &mut self,
+        i: usize,
+        marked: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
         let peer_marked = self.tabs[self.tab]
             .iter()
             .enumerate()
@@ -339,7 +363,8 @@ impl Desktop {
                 _ => {}
             }
         }
-        if p.marked {
+        let was_marked = p.marked;
+        if was_marked {
             p.marked = false;
             self.workspace.cancel_ime(id)?;
             cx.notify()
@@ -350,6 +375,23 @@ impl Desktop {
             // Protect its shared placeholder at the native input boundary too.
             if empty && peer_marked {
                 return Err(Error::Composing);
+            }
+            // macOS can commit printable text through NSTextInputClient without
+            // delivering a key-down to the root. Intercept before committing.
+            if let Some(w) = window
+                && !was_marked
+                && i == self.side
+                && self.field.is_none()
+                && self.menu.is_none()
+                && match changes.as_slice() {
+                    [Edit::Replace(_, _, body)] => matches!(body.plain().as_str(), "/" | "／"),
+                    [Edit::Insert(_, c)] => matches!(c.body.plain().as_str(), "/" | "／"),
+                    _ => false,
+                }
+                && self.can_slash()
+            {
+                self.act(Op::Commands { typed_slash: true }, w, cx);
+                return Ok(false);
             }
             self.prune |= self.workspace.session(id)?.history().1 > 0;
             let next = self.workspace.edit(id, rev, changes)?;
@@ -474,6 +516,9 @@ impl Desktop {
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
         if let Some(f) = &self.field {
+            if f.palette.is_some() {
+                return self.palette_op(op, w, cx);
+            }
             if f.search.is_some() {
                 return self.search_op(op, cx);
             }
@@ -608,6 +653,8 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
+            Execute(_) | LiteralSlash(_) | CommandPage(_) => return Err(Error::Stale),
             Search => return self.start_search(w, cx),
             SearchPage(_) | Found(_) => return Err(Error::Stale),
             Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
@@ -959,7 +1006,9 @@ impl Desktop {
     }
 }
 fn main() {
-    gpui_kit::application().run(|cx: &mut App| {
+    #[cfg(target_os = "macos")]
+    let start = std::time::Instant::now();
+    gpui_kit::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
         ui::register(cx);
         let bounds = Bounds::centered(None, size(px(1150.), px(760.)), cx);
@@ -969,7 +1018,20 @@ fn main() {
                 ..Default::default()
             },
             cx,
-            |w, cx| cx.new(|cx| Desktop::new(w, cx)),
+            move |w, cx| {
+                cx.new(|cx| {
+                    let desktop = Desktop::new(w, cx);
+                    #[cfg(target_os = "macos")]
+                    if std::env::args_os().nth(1).as_deref()
+                        == Some(std::ffi::OsStr::new("--ll10-measure"))
+                    {
+                        let mut desktop = desktop;
+                        desktop.measure(start, cx);
+                        return desktop;
+                    }
+                    desktop
+                })
+            },
         )
         .unwrap();
         cx.activate(true);

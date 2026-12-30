@@ -4,7 +4,29 @@
 
 LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-tools/libra) 桌面客户端。我们想先验证一个问题。**需求变了，代码还没变，换人或换 Agent 后，接手者能否判断哪些工作仍然有效？**
 
-**第一阶段开发中，验收平台为 macOS。** [桌面编辑器](crates/libraline-desktop/README.md)支持左右分栏编辑。草稿仅在内存中，退出后丢失。运行 `cargo test --locked` 验证[文档核心](crates/libraline-core/README.md)、编辑命令和测试窗口。
+**第一阶段提供 macOS 本地测试版。** [桌面编辑器](crates/libraline-desktop/README.md)支持层级块、富文本、双向引用、工作区搜索和左右分栏。两栏实时共享一份草稿和撤销历史。请先使用测试数据，并手动保存。
+
+在块首、空白后或选中文字时输入 `/` 打开命令菜单，输入 `h2` 或“任务”筛选，回车执行，Esc 取消。按 ⌘/ 可随时调用菜单，连按 `//` 输入一个斜杠。
+
+## 构建和启动
+
+在安装 Rust、完整 Xcode 和 Metal 工具链的 macOS 上，从仓库根目录运行以下命令。初次构建需要下载依赖。已在 Apple Silicon 上构建，应用运行时无需安装 Libra。
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cargo test --locked --workspace
+bundle="$(sh crates/libraline-desktop/package-mac.sh release)"
+open "$bundle"
+```
+
+本机签名的测试包位于临时目录。如需保留，可在 Finder 中复制到用户的“应用程序”目录。删除应用时保留文档目录。开发调试可运行 `cargo run --locked -p libraline-desktop`。
+
+1. **新建与打开**　一个工作区对应一个 Roam Graph。可分别在不同目录创建多个工作区，一次打开一个。按 ⌘/ 选择“新工作区”选择目录，或在初始文档按 ⌘S 选择存储目录。⌘O 选择已有目录。每个目录中的 `workspace.redb` 保存文档、块、引用和本地图片。
+2. **编辑与保存**　⌘N 建文档，⌘R 改标题，⌘D 分栏，⌘J 切换焦点。⌘S 只保存当前文档，待标签的圆点消失后再退出。⌘F 搜索整个工作区。
+3. **可读副本**　保存当前文档后按 ⌘⇧M 选择目录。导出结果为 `LibraLine-文档ID/note.md` 及相对路径图片。引用保留标签或 ID，外部页面正文不会被展开。
+4. **完整备份与恢复**　逐份保存后按 ⌘⇧S，选择目录生成明文 `workspace.json`。按 ⌘⇧O 选择备份文件，再选一个空目录。恢复完成后按 ⌘O 打开新目录。恢复保留 ID 和修订，两个副本此后独立保存。所有导出均拒绝覆盖。
+
+下面是长期产品方向。当前可用范围和实机验收进度见[第一阶段计划](docs/plan-20261230-work-note.md)。
 
 ## 一次跨仓交接
 
