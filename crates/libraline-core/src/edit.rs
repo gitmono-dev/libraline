@@ -206,6 +206,59 @@ impl Document {
                     .insert(i, Arc::new(Block { id, depth, content }));
                 return Ok(Some(Point::new(id, 0)));
             }
+            Edit::Paste(slot, source, rows) => {
+                let (at, depth) = self.slot(slot)?;
+                let mut ids = BTreeMap::new();
+                let mut fresh = Vec::with_capacity(rows.len());
+                let mut max = 0;
+                for (old, level, mut content) in rows {
+                    if level > max {
+                        return Err(Error::Structure);
+                    }
+                    max = level + 1;
+                    let id = pool.next()?;
+                    if let Some(old) = old
+                        && ids.insert(old, id).is_some()
+                    {
+                        return Err(Error::Duplicate);
+                    }
+                    content.body.normalize();
+                    fresh.push(Block {
+                        id,
+                        depth: depth + level,
+                        content,
+                    });
+                }
+                for b in &mut fresh {
+                    for span in &mut b.content.body.0 {
+                        if let Span::Reference {
+                            document, block, ..
+                        } = span
+                            && Some(*document) == source
+                            && let Some(target) = ids.get(block)
+                        {
+                            *document = self.id;
+                            *block = *target;
+                        }
+                    }
+                }
+                let last = fresh.last().ok_or(Error::NoChange)?;
+                let caret = Point::new(last.id, last.content.body.len());
+                self.blocks.splice(at..at, fresh.into_iter().map(Arc::new));
+                return Ok(Some(caret));
+            }
+            Edit::DeleteForest(first, last) => {
+                let start = self.index(first)?;
+                let end = self.index(last)? + 1;
+                let depth = self.blocks[start].depth;
+                if end <= start
+                    || self.blocks[start..end].iter().any(|b| b.depth < depth)
+                    || self.blocks.get(end).is_some_and(|b| b.depth > depth)
+                {
+                    return Err(Error::Structure);
+                }
+                self.blocks.drain(start..end);
+            }
             Edit::Delete(id) => {
                 let range = self.subtree(id)?;
                 self.blocks.drain(range);

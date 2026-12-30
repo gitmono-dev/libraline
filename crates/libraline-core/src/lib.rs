@@ -156,7 +156,11 @@ pub struct Slot {
 pub enum Edit {
     Rename(String),
     Insert(Slot, Content),
+    /// Preorder forest, depth relative to the insertion slot.
+    Paste(Slot, Option<Id>, Vec<(Option<Id>, usize, Content)>),
     Delete(Id),
+    /// Inclusive preorder endpoints. Only entire sibling trees may be removed.
+    DeleteForest(Id, Id),
     Move(Id, Slot),
     Copy(Id, Slot),
     Indent(Id),

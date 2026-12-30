@@ -1,0 +1,329 @@
+//! Stable local IDs keep the native IME and layout anchored across remote edits.
+use gpui_kit::Context;
+use gpui_rich::gpui::view::{BlockBounds, ViewState, ViewportBounds};
+use gpui_rich::{
+    model::{
+        block::{BlockId, BlockKind, BlockNode, ListId, ListKind},
+        query::SelectionState,
+        style::{BlockStyle, RgbaColor},
+        transaction::{Step, Transaction},
+    },
+    prelude::*,
+};
+use libraline_core as core;
+use libraline_editor::visible;
+use std::collections::BTreeMap;
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Default)]
+pub struct Projection {
+    ids: BTreeMap<core::Id, BlockId>,
+    pub rows: Vec<core::Id>,
+    pub revision: u64,
+}
+pub fn text(node: &BlockNode) -> &str {
+    node.kind().inline_content().map_or("", |c| c.text.as_ref())
+}
+fn inline(s: &str, kind: &core::Kind) -> InlineContent {
+    let mut out = InlineContent::empty();
+    let color = match kind {
+        core::Kind::Proposal => RgbaColor::rgb(92, 73, 150),
+        core::Kind::Decision => RgbaColor::rgb(16, 115, 93),
+        core::Kind::Source { .. } => RgbaColor::rgb(28, 103, 160),
+        core::Kind::Task { done: true } => RgbaColor::rgb(126, 142, 148),
+        _ => RgbaColor::rgb(39, 54, 69),
+    };
+    out.push_text(
+        s,
+        InlineStyle::default()
+            .with_color(color)
+            .with_font_family("PingFang SC")
+            .with_font_size(11.5)
+            .with_strikethrough(matches!(kind, core::Kind::Task { done: true })),
+    );
+    out
+}
+impl Projection {
+    pub fn build(
+        &mut self,
+        d: &core::Document,
+        v: &core::View,
+        root: Option<core::Id>,
+    ) -> Document {
+        self.revision = d.revision;
+        self.rows = visible(d, &v.folded, root);
+        if self.rows.is_empty() {
+            self.rows.push(d.id)
+        }
+        let mut doc = Document::new();
+        let base = root.and_then(|id| d.block(id).ok()).map_or(0, |b| b.depth);
+        let mut blocks = d.blocks.iter().peekable();
+        for id in &self.rows {
+            let next = self.ids.len() as u64 + 1;
+            let local = *self.ids.entry(*id).or_insert(BlockId(next));
+            let mut kind = &core::Kind::Paragraph;
+            let mut depth = 0;
+            let mut body = String::new();
+            if *id != d.id
+                && let Some(b) = blocks.find(|b| b.id == *id)
+            {
+                kind = &b.content.kind;
+                body = b.content.body.plain();
+                depth = b.depth.saturating_sub(base);
+            }
+            let (list, checked) = if let core::Kind::Task { done } = kind {
+                (ListKind::Checklist, Some(*done))
+            } else {
+                (ListKind::Bullet, None)
+            };
+            let mut style = BlockStyle::default().with_indent(20. * (depth.min(64) + 1) as f32, 0.);
+            style.space_after_pt = Some(4.);
+            doc.push_block(BlockNode::new(
+                local,
+                BlockKind::list_item(
+                    ListId(1),
+                    list,
+                    depth.min(255) as u8,
+                    checked,
+                    inline(&body, kind),
+                ),
+                style,
+            ));
+        }
+        doc.reserve_block_ids_up_to(self.ids.len() as u64 + 1);
+        doc
+    }
+    pub fn anchor(&self, v: &RichDocumentView) -> Option<(core::Id, f32)> {
+        let viewport = v.query(ViewportBounds)?;
+        self.rows.iter().find_map(|id| {
+            let rect = v.query(BlockBounds(self.ids[id]))?;
+            let offset = f32::from(viewport.origin.y - rect.origin.y);
+            (offset < f32::from(rect.size.height)).then_some((*id, offset))
+        })
+    }
+    pub fn position(&self, v: &RichDocumentView, id: core::Id, offset: f32) -> Option<f32> {
+        let port = v.query(ViewportBounds)?;
+        let rect = v.query(BlockBounds(self.target(id)?))?;
+        Some(v.query(ViewState).scroll_y + f32::from(rect.origin.y - port.origin.y) + offset)
+    }
+    pub fn target(&self, id: core::Id) -> Option<BlockId> {
+        self.ids.get(&id).copied()
+    }
+    pub fn native(&self, doc: &Document, s: Option<core::Selection>) -> Option<DocumentSelection> {
+        let pos = |p: core::Point| {
+            let local = *self.ids.get(&p.block)?;
+            let row = doc.blocks().iter().find(|b| b.id() == local)?;
+            let t = text(row);
+            let off = t
+                .grapheme_indices(true)
+                .nth(p.gap)
+                .map_or(t.len(), |(x, _)| x);
+            Some(DocPos::top_level(local, off))
+        };
+        let s = s?;
+        Some(DocumentSelection::Text {
+            anchor: pos(s.anchor)?,
+            focus: pos(s.focus)?,
+            affinity: Affinity::Downstream,
+            goal_x: None,
+            stored_marks: None,
+        })
+    }
+    pub fn selection(&self, v: &RichDocumentView) -> Option<core::Selection> {
+        let DocumentSelection::Text { anchor, focus, .. } = v.query(SelectionState).selection?
+        else {
+            return None;
+        };
+        let point = |p: DocPos| {
+            let local = p.leaf_block_id()?;
+            let (i, b) = v
+                .document()
+                .blocks()
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.id() == local)?;
+            let id = *self.rows.get(i)?;
+            if self.ids.get(&id) != Some(&local) {
+                return None;
+            }
+            let gap = text(b)
+                .grapheme_indices(true)
+                .take_while(|(x, _)| *x < p.offset)
+                .count();
+            Some(core::Point::new(id, gap))
+        };
+        Some(core::Selection {
+            anchor: point(anchor)?,
+            focus: point(focus)?,
+        })
+    }
+    pub fn changes(
+        &self,
+        v: &RichDocumentView,
+        d: &core::Document,
+        sel: Option<core::Selection>,
+    ) -> core::Result<Vec<core::Edit>> {
+        if self.revision != d.revision {
+            return Err(core::Error::Stale);
+        }
+        let blocks = v.document().blocks();
+        if blocks.len() != self.rows.len() {
+            return Err(core::Error::Structure);
+        }
+        let mut edits = vec![];
+        let mut iter = d.blocks.iter();
+        for (b, id) in blocks.iter().zip(&self.rows) {
+            if self.ids.get(id) != Some(&b.id()) {
+                return Err(core::Error::Structure);
+            }
+            if *id == d.id {
+                if !text(b).is_empty() {
+                    edits.push(core::Edit::Insert(
+                        Default::default(),
+                        core::Content::from(text(b)),
+                    ))
+                }
+                continue;
+            }
+            let row = iter.find(|r| r.id == *id).ok_or(core::Error::Missing)?;
+            let before = row.content.body.plain();
+            if before != text(b) {
+                // A diff alone cannot tell Delete from Backspace in "人人人".
+                // Read the native post-delete gap before rebasing the peer.
+                let after = text(b);
+                let mut target = sel;
+                if let Some(s) = sel
+                    && s.anchor == s.focus
+                    && s.focus.block == *id
+                    && let Some(end) = self.selection(v)
+                    && end.anchor == end.focus
+                    && end.focus.block == *id
+                    && let Some(n) = before
+                        .graphemes(true)
+                        .count()
+                        .checked_sub(after.graphemes(true).count())
+                    && n > 0
+                {
+                    target = Some(core::Selection {
+                        anchor: end.focus,
+                        focus: core::Point::new(*id, end.focus.gap + n),
+                    });
+                }
+                edits.push(libraline_editor::change(*id, &before, after, target))
+            }
+            if let core::Kind::Task { done } = row.content.kind
+                && let Some(checked) = b.kind().list_item_data().and_then(|l| l.checked)
+                && done != checked
+            {
+                edits.push(core::Edit::Toggle(*id))
+            }
+        }
+        Ok(edits)
+    }
+}
+
+pub fn project(
+    view: &mut RichDocumentView,
+    doc: Document,
+    selection: Option<DocumentSelection>,
+    composing: bool,
+    peer: bool,
+    anchor: Option<(BlockId, f32)>,
+    cx: &mut Context<RichDocumentView>,
+) {
+    let old = view.document().blocks();
+    let new = doc.blocks();
+    let mut steps = vec![];
+    let mut prefix = 0;
+    while prefix < old.len().min(new.len()) && old[prefix].id() == new[prefix].id() {
+        prefix += 1
+    }
+    let mut suffix = 0;
+    while suffix < old.len().min(new.len()) - prefix
+        && old[old.len() - 1 - suffix].id() == new[new.len() - 1 - suffix].id()
+    {
+        suffix += 1
+    }
+    // A reorder crossing the preedit must never transiently remove its anchor.
+    let pinned = if composing {
+        view.query(SelectionState).active_block_id
+    } else {
+        None
+    };
+    for i in (prefix..old.len() - suffix).rev() {
+        if Some(old[i].id()) == pinned {
+            continue;
+        }
+
+        steps.push(Step::RemoveBlock { index: i })
+    }
+    for (i, b) in new.iter().enumerate() {
+        if i >= prefix && i < new.len() - suffix {
+            if Some(b.id()) == pinned {
+                continue;
+            }
+            steps.push(Step::InsertBlock {
+                index: i,
+                block: b.clone(),
+            });
+            continue;
+        }
+        let prior = if i < prefix {
+            &old[i]
+        } else {
+            &old[old.len() - (new.len() - i)]
+        };
+        if prior.kind() != b.kind() {
+            steps.push(Step::SetBlockKind {
+                block_id: b.id(),
+                kind: b.kind().clone(),
+            })
+        }
+        if prior.style() != b.style() {
+            steps.push(Step::SetBlockStyle {
+                block_id: b.id(),
+                style: b.style().clone(),
+            })
+        }
+    }
+    let current = view.query(SelectionState).selection;
+    let change = !composing && current != selection;
+    // On deletion position the native layout on the core fallback before
+    // applying steps. GPUI carries its stable ID and local offset across reflow.
+    if peer
+        && let Some((id, offset)) = anchor
+        && let (Some(bounds), Some(port)) =
+            (view.query(BlockBounds(id)), view.query(ViewportBounds))
+    {
+        let y =
+            view.query(ViewState).scroll_y + f32::from(bounds.origin.y - port.origin.y) + offset;
+        scroll_to(view, y, cx);
+    }
+    if !steps.is_empty() {
+        let mut tx = Transaction::new(steps);
+        if change && !peer {
+            tx = tx.with_selections(current, selection.clone())
+        }
+        view.apply_transaction(tx, false, cx);
+    }
+    let mapped_y = view.query(ViewState).scroll_y;
+    if !composing && view.query(SelectionState).selection != selection {
+        view.dispatch_command(RichCommand::SetSelection(selection.map(Box::new)), cx);
+    }
+
+    if change && peer {
+        scroll_to(view, mapped_y, cx)
+    }
+}
+pub fn scroll_to(v: &mut RichDocumentView, y: f32, cx: &mut Context<RichDocumentView>) {
+    let delta_y = v.query(ViewState).scroll_y - y;
+    if delta_y.abs() > 0.01 {
+        v.dispatch_command(
+            RichCommand::ScrollBy {
+                delta_x: 0.,
+                delta_y,
+            },
+            cx,
+        );
+    }
+}

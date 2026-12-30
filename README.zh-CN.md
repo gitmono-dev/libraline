@@ -4,7 +4,7 @@
 
 LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-tools/libra) 桌面客户端。我们想先验证一个问题。**需求变了，代码还没变，换人或换 Agent 后，接手者能否判断哪些工作仍然有效？**
 
-**第一阶段开发中，验收平台为 macOS。** 运行 `cargo test --locked` 验证[文档核心](crates/libraline-core/README.md)。[桌面原型](spikes/editor/MAC.md)仅操作临时样本。
+**第一阶段开发中，验收平台为 macOS。** [桌面编辑器](crates/libraline-desktop/README.md)支持左右分栏编辑。草稿仅在内存中，退出后丢失。运行 `cargo test --locked` 验证[文档核心](crates/libraline-core/README.md)、编辑命令和测试窗口。
 
 ## 一次跨仓交接
 

@@ -206,6 +206,16 @@ impl Session {
 
         let mut changes = vec![];
         for op in ops {
+            if let Edit::Move(target, _) = &op {
+                let subtree = doc.subtree(*target)?;
+                if views
+                    .values()
+                    .filter_map(View::composition)
+                    .any(|id| doc.blocks[subtree.clone()].iter().any(|b| b.id == id))
+                {
+                    return Err(Error::Composing);
+                }
+            }
             let prior = doc.clone();
             let mut maps = vec![];
             let explicit = doc.apply(op, pool, &mut maps)?;

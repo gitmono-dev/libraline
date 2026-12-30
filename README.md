@@ -4,7 +4,7 @@
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
 
-**Status** · Phase one is in development for macOS. Run the [document core](crates/libraline-core/README.md) tests with `cargo test --locked`. The [desktop probe](spikes/editor/MAC.md) uses disposable sample data.
+**Status** · Phase one is in development for macOS. The [desktop editor](crates/libraline-desktop/README.md) supports split views. Drafts live in memory and are lost on exit. Run `cargo test --locked` to check the [document core](crates/libraline-core/README.md), editor commands and test windows.
 
 ## A handoff across two repositories
 

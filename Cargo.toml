@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/libraline-core"]
+members = ["crates/*"]
 exclude = ["spikes/editor"]
 resolver = "3"
 
