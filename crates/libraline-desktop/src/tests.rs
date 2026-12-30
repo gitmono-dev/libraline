@@ -3344,3 +3344,74 @@ fn task_review_respects_split_drafts_and_ime(cx: &mut TestAppContext) {
     assert!(f.update(cx, |h, _, _| h.field.is_none()));
     assert_eq!(owner.history(None).unwrap().access.reviews.len(), 1);
 }
+
+#[gpui::test]
+fn task_completion_reloads_both_panes_and_stops_undo(cx: &mut TestAppContext) {
+    use libraline_core::{
+        collaboration::{Append, Report, Submission},
+        review::Action,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "任务一");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-d cmd-j");
+    let d = f.doc(cx);
+    let task = d.blocks[0].id;
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let peer = owner.register_peer().unwrap();
+    let mut preview = owner.preview(&peer, d.id, task).unwrap();
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    owner.approve(preview).unwrap();
+    let question = owner
+        .contribute(
+            &peer,
+            Submission::Append(Append {
+                parent_block_id: task,
+                expected_rev: 1,
+                kind: Report::Question,
+                text: "哪天？".into(),
+                op_id: format!("{}.question", g.id),
+                dependency_vector: g.vector(),
+            }),
+        )
+        .unwrap();
+    f.draw(cx);
+    f.op(cx, Op::Collaborate);
+    f.op(cx, Op::Review(question, 0, Action::Reply));
+    f.input(cx, "今天");
+    f.keys(cx, "enter");
+    assert_eq!(owner.history(None).unwrap().access.replies.len(), 1);
+    f.op(cx, Op::Toggle);
+    f.input(cx, "完成");
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx), d);
+    f.op(cx, Op::Review(question, 1, Action::Resolve));
+    f.input(cx, "已处理");
+    f.keys(cx, "enter");
+    owner.revoke(g.id).unwrap();
+    cx.run_until_parked();
+    let views = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let s = h.workspace.session(h.active().id).unwrap();
+        h.tabs[h.tab]
+            .iter()
+            .map(|p| (s.view(p.id).unwrap().selection, p.y))
+            .collect::<Vec<_>>()
+    };
+    let before = f.update(cx, views);
+    for (key, done) in [(Op::Task, true), (Op::Toggle, false)] {
+        f.op(cx, key);
+        f.input(cx, "核对");
+        f.keys(cx, "enter");
+        f.state(cx);
+        let after = f.doc(cx);
+        assert_eq!(after.block(task).unwrap().content.kind, Kind::Task { done });
+        assert_eq!(after, owner.history(None).unwrap().snapshot.docs[&d.id]);
+        assert_eq!(before, f.update(cx, views));
+        f.keys(cx, "cmd-z");
+        assert_eq!(after, f.doc(cx));
+    }
+}

@@ -423,6 +423,6 @@ impl Projection {
         if bottom < 0. || bottom > height + f32::from(rect.size.height) {
             return None;
         }
-        Some(bottom.clamp(0., (height - 245.).max(0.)))
+        Some(bottom.clamp(0., (height - 375.).max(0.)))
     }
 }

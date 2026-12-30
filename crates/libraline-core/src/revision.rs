@@ -147,6 +147,8 @@ pub struct Versions {
     document: Id,
     body: Option<u64>,
     tree: u64,
+    #[serde(default)]
+    replies: Vec<(Id, crate::collaboration::Vector)>,
     blocks: BTreeMap<Id, u64>,
     children: BTreeMap<Id, u64>,
 }
@@ -188,6 +190,7 @@ impl Versions {
             document,
             body: None,
             tree: 0,
+            replies: vec![],
             blocks: BTreeMap::new(),
             children: BTreeMap::new(),
         }
@@ -201,6 +204,7 @@ impl Versions {
             document: doc.id,
             body: Some(doc.revision),
             tree: 1,
+            replies: vec![],
             blocks: layout.parents.keys().map(|id| (*id, 1)).collect(),
             children: layout.children.keys().map(|id| (*id, 1)).collect(),
         })
@@ -284,7 +288,53 @@ impl Versions {
         }
         advance(&mut next.blocks, touched)?;
         advance(&mut next.children, parents)?;
+        next.revalidate_replies();
         Ok(next)
+    }
+}
+
+impl Versions {
+    pub fn register_reply(&mut self, id: Id, grant: &crate::access::Grant) {
+        let mut pins = BTreeMap::<Id, u64>::new();
+        for c in &grant.clips {
+            let latest = pins.entry(c.block).or_default();
+            *latest = (*latest).max(c.revision);
+        }
+        self.replies.push((id, pins.into_iter().collect()));
+        self.blocks.insert(id, 1);
+    }
+    // Replies can only refer to earlier records. Insertion order propagates
+    // invalidation through successive revision rounds without disclosing pins.
+    fn revalidate_replies(&mut self) {
+        for (id, pins) in &self.replies {
+            if pins
+                .iter()
+                .any(|(key, rev)| self.blocks.get(key) != Some(rev))
+            {
+                self.blocks.insert(*id, 2);
+            }
+        }
+    }
+    pub fn checkbox(&mut self, old: &Document, task: Id, done: bool) -> Result<Document> {
+        let mut d = old.clone();
+        let index = d.index(task)?;
+        if d.blocks[index].content.kind != (crate::Kind::Task { done: !done }) {
+            return Err(Error::Stale);
+        }
+        std::sync::Arc::make_mut(&mut d.blocks[index]).content.kind = crate::Kind::Task { done };
+        d.revision = d.revision.checked_add(1).ok_or(Error::Overflow)?;
+        *self = self.next(
+            Some(old),
+            &d,
+            &Prefix {
+                document: d.id,
+                base: Some(old.revision),
+                through: d.revision,
+                count: 0,
+                changes: vec![],
+            },
+        )?;
+        Ok(d)
     }
 }
 

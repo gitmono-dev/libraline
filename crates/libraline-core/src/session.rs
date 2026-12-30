@@ -668,3 +668,24 @@ impl<R: Entropy> Workspace<R> {
         Ok(true)
     }
 }
+
+impl<R: crate::Entropy> Workspace<R> {
+    /// An explicit task confirmation creates an undo boundary, retaining both views.
+    pub fn adopt_checkbox(&mut self, doc: &Document, task: Id) -> Result<()> {
+        let s = self.docs.get_mut(&doc.id).ok_or(Error::Missing)?;
+        let Kind::Task { done } = doc.block(task)?.content.kind else {
+            return Err(Error::Structure);
+        };
+        if s.dirty()
+            || s.views.values().any(|v| v.composition.is_some())
+            || revision::Versions::baseline(&s.doc)?.checkbox(&s.doc, task, done)? != *doc
+        {
+            return Err(Error::Stale);
+        }
+        s.doc = doc.clone();
+        s.saved = Some(doc.revision);
+        s.undo.clear();
+        s.redo.clear();
+        Ok(())
+    }
+}

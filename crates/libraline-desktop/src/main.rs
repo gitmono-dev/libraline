@@ -44,6 +44,7 @@ struct Pane {
 enum Op {
     Collaborate,
     HideBoard,
+    Transition(libraline_core::workflow::Change),
     Review(Id, usize, libraline_core::review::Action),
     Delegate(delegation::Choice),
     Commands { typed_slash: bool },
@@ -337,7 +338,7 @@ impl Desktop {
         &mut self,
         i: usize,
         marked: bool,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
         let peer_marked = self.tabs[self.tab]
@@ -399,7 +400,7 @@ impl Desktop {
             }
             // macOS can commit printable text through NSTextInputClient without
             // delivering a key-down to the root. Intercept before committing.
-            if let Some(w) = window
+            if let Some(w) = window.as_deref_mut()
                 && !was_marked
                 && i == self.side
                 && self.field.is_none()
@@ -413,6 +414,15 @@ impl Desktop {
             {
                 self.act(Op::Commands { typed_slash: true }, w, cx);
                 return Ok(false);
+            }
+            if let [Edit::Toggle(task)] = changes.as_slice() {
+                let doc = self.workspace.session(id)?.doc().id;
+                if self.check_task(doc, *task, cx)? {
+                    if let Some(w) = window {
+                        self.focus(w, cx)
+                    }
+                    return Ok(true);
+                }
             }
             self.prune |= self.workspace.session(id)?.history().1 > 0;
             let next = self.workspace.edit(id, rev, changes)?;
@@ -688,6 +698,7 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Collaborate => return self.open_board(d.id, at),
+            Transition(change) => return self.begin_transition(change, cx),
             HideBoard => self.board.task = None,
             Review(proposal, expected, action) => {
                 return self.start_review(proposal, expected, action, cx);
@@ -1040,6 +1051,16 @@ impl Desktop {
                     _ => Kind::Paragraph,
                 },
             )),
+        }
+        if matches!(op, Toggle | Task) {
+            let doc = self.workspace.session(id)?.doc();
+            if doc
+                .block(at)
+                .is_ok_and(|b| matches!(b.content.kind, Kind::Task { .. }))
+                && self.check_task(doc.id, at, cx)?
+            {
+                return Ok(());
+            }
         }
         if !ops.is_empty() {
             self.workspace.edit(id, rev, ops)?;

@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-19 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:19:32 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-19a 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 16:39:24 UTC |
 
 ## 目标与事实基线
 
@@ -227,13 +227,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-19a · 在任务下答复并推进工作状态
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　Q、PA、两次改稿、旧委派的迟到报告
 - 改动范围　core 状态机、service 事件、store 备份与 desktop 原位回复
 - 验收条件
-  - [ ] 在提案旁回复或要求修改，记录来源；新授权可见答复，原连接不可自动读取。新稿保留旧稿。
-  - [ ] 暂停、失败、重派、完成和迟到事件按 ADR-09 重放，禁止跨块答复及 Agent 完成任务。
-  - [ ] 重开或恢复备份后状态一致，普通勾选与撤销不得绕开确认。
+  - [x] 在提案旁回复或要求修改，记录来源；新授权可见答复，原连接不可自动读取。新稿保留旧稿。
+  - [x] 暂停、失败、重派、完成和迟到事件按 ADR-09 重放，禁止跨块答复及 Agent 完成任务。
+  - [x] 重开或恢复备份后状态一致，普通勾选与撤销不得绕开确认。
 - 验证方法　逐步重放事件并核对每步状态、两栏记录、正文和权限。
 - 回滚　禁用状态操作并保留事件，核对原始任务身份。
 
@@ -346,6 +346,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 15:47:09 UTC | LL-17 · 基线 2239cb2ca33bd239de480c5c57c63f4d1e5cb60cec01c5ad9712000366f58d2c | macOS arm64 · 同版清单 1ff585bd28134a894f736a154514be10e5cec3fecfd45c91b8d00cfc0af5970a | fmt、Clippy、Debug 164/164、Release 162/162，另各通过双 Codex 0.180.0 独立 app-server 连接并实调上下文。同名任务、精确历史、查询隔离、游标、超限、未授权与缺失同形、交付前撤权零字节及原搜索反链回归通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:06:34 UTC | LL-18 · 基线 2f49b57160370e0a737e33e7bee6419809f39273576dd21e0aed276c069167da | macOS arm64 · 同版清单 60bceef8716d4337dcb8300d22d2376a7c732ba1ec801530ed6c6c6989dc86e2 | fmt、Clippy、Debug 168/168、Release 166/166，另各通过真实双客户端读写隔离。两路各 50 次，100 条记录无重复，断线、撤权、备份与在途保存通过。R1–3 agy PASS，Codex FAIL，依次补第 2 版基线回执、严格参数类型和整帧对象校验。R4 全量复验。rustix 1.1.7 沿用 Apache-2.0，开启 net 只检查本地连接。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 16:19:32 UTC | LL-19 · 基线 f93196f0ac472ea0db8cee3b49ab76e4f6d430c6343a091a5dce7c42060b20f3 | macOS arm64 · 同版清单 c0bc6e5579c90d838660a443e71e7c51ebed6d82c27c61c5e46b8265cc6cb75a | R1 agy PASS，Codex 发现切焦误批，另修 Release 不提供按钮定位。R2 fmt、Clippy、Debug 170/170、Release 168/168，另各离线双客户端通过。GPUI 双栏异步审批、组合输入、切焦与并发重提、重开恢复通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 16:39:24 UTC | LL-19a · 基线 5f4b1f10161819c96fdc2661d6a04044c56f1380a28f692be70a402ed3d7b65e | macOS arm64 · 同版清单 9875bd998e9a36708d8b31bc4554ca5eceec6bbc0d43ccc233f6dc7f8625fd78 | R1 至 R3 修正改稿隐含依赖、重派状态、备份跨世代及修改要求可交付校验。R4 fmt、Clippy、Debug 174/174、Release 172/172，另各离线双客户端通过。双栏原子完成和重开、两轮改稿、恢复和重派通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

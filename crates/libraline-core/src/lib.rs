@@ -10,6 +10,7 @@ pub mod review;
 pub mod revision;
 mod session;
 mod text;
+pub mod workflow;
 pub use id::{Entropy, Id, System};
 use serde::{Deserialize, Serialize};
 pub use session::{Close, Point, Selection, Session, View, ViewId, Workspace};

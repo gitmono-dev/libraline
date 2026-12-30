@@ -27,6 +27,9 @@ pub fn excerpt(b: &Block) -> Option<String> {
             _ => {}
         }
     }
+    safe_text(&out)
+}
+pub fn safe_text(out: &str) -> Option<String> {
     let text = out.trim();
     // Plain pasted locators may never become a route around attachment filtering.
     if text.is_empty()
@@ -68,10 +71,15 @@ pub enum Event {
     Approve(Grant),
     End(Id),
     Review(crate::review::Review),
+    Transition(crate::workflow::Transition),
     Submit(Box<Child>),
 }
 #[derive(Default)]
 pub struct Access {
+    pub transitions: Map<Id, Vec<crate::workflow::Transition>>,
+    pub replies: Map<Id, crate::review::Review>,
+    pub delivered: Set<Id>,
+    pub supersedes: Map<Id, Id>,
     pub reviews: Map<Id, Vec<crate::review::Review>>,
     pub children: Map<Id, Child>,
     pub order: Vec<Id>,
@@ -103,11 +111,16 @@ impl Access {
             }
         }
     }
-    pub fn choices(&self, d: &Document) -> Vec<Clip> {
+    pub fn choices(&self, d: &Document, task: Id, v: &Versions) -> Vec<Clip> {
         self.catalog
             .values()
             .filter(|c| d.block(c.block).is_ok())
             .cloned()
+            .chain(
+                self.replies
+                    .keys()
+                    .filter_map(|id| self.reply_clip(task, *id, v)),
+            )
             .collect()
     }
     pub fn valid(&self, g: &Grant, d: &Document, v: &Versions) -> bool {
@@ -121,14 +134,16 @@ impl Access {
                 .is_some_and(|c| c.task && c.block == g.task && Some(c.revision) == v.block(g.task))
             && g.clips.iter().all(|c| {
                 pins.insert((c.block, c.revision))
-                    && d.block(c.block).is_ok()
-                    && self.catalog.get(&(c.block, c.revision)) == Some(c)
+                    && ((d.block(c.block).is_ok()
+                        && self.catalog.get(&(c.block, c.revision)) == Some(c))
+                        || self.reply_clip(g.task, c.block, v).as_ref() == Some(c))
             })
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
             Event::Approve(g) => {
-                if g.generation != generation
+                if self.stopped(g.task)
+                    || g.generation != generation
                     || self.grants.contains_key(&g.id)
                     || self.grants.values().any(|prior| {
                         prior.actor == g.actor
@@ -142,6 +157,16 @@ impl Access {
                 {
                     return false;
                 }
+                let replies = g.clips.iter().filter_map(|c| self.replies.get(&c.block));
+                if replies
+                    .clone()
+                    .filter(|r| r.action == crate::review::Action::Changes)
+                    .count()
+                    > 1
+                {
+                    return false;
+                }
+                self.delivered.extend(replies.filter_map(|r| r.reply));
                 self.grants.insert(g.id, g);
                 true
             }
@@ -168,14 +193,30 @@ impl Access {
                 if self.operations.contains_key(&key) {
                     return false;
                 }
+                if matches!(c.submission, Submission::Propose(_))
+                    && !c.stale_at_commit
+                    && let Some(old) = g
+                        .clips
+                        .iter()
+                        .filter_map(|clip| self.replies.get(&clip.block))
+                        .find(|r| r.action == crate::review::Action::Changes)
+                    && !self.supersedes.values().any(|id| *id == old.proposal)
+                {
+                    self.supersedes.insert(c.id, old.proposal);
+                }
                 self.operations.insert(key, c.id);
                 self.order.push(c.id);
                 self.children.insert(c.id, *c);
                 true
             }
+            Event::Transition(t) => self.transition(t, d, v),
             Event::Review(review) => self.review(review, d, v),
             Event::End(id) => {
-                self.grants.get(&id).is_some_and(|g| g.document == d.id) && self.ended.insert(id)
+                // Prior versions recorded an explicit End when an owner audited
+                // an inherited grant. Keep those historical entries replayable.
+                self.grants.get(&id).is_some_and(|g| {
+                    g.document == d.id && (self.ended.insert(id) || g.generation != generation)
+                })
             }
         }
     }

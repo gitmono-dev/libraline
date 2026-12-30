@@ -4,6 +4,7 @@ use super::*;
 use libraline_core::{
     collaboration::Submission,
     review::{Action, Card},
+    workflow::Change,
 };
 use libraline_store::{Identity, journal::History};
 
@@ -16,12 +17,31 @@ pub struct Board {
 }
 pub struct Confirmation {
     pub document: Id,
-    pub card: Card,
-    pub action: Action,
+    pub task: Id,
+    pub intent: Intent,
+}
+pub enum Intent {
+    Review(Box<Card>, Action),
+    Transition(u64, Change),
 }
 impl Confirmation {
     pub fn label(&self) -> &'static str {
-        match self.action {
+        let action = match self.intent {
+            Intent::Review(_, action) => action,
+            Intent::Transition(_, change) => {
+                return match change {
+                    Change::Complete => "完成并清空正文撤销历史 · 确认理由",
+                    Change::Reopen => "重开并清空正文撤销历史 · 确认理由",
+                    Change::Pause => "结束委派并暂停 · 原因",
+                    Change::Fail => "结束委派并标为失败 · 原因",
+                    Change::Resume => "重新启动 · 说明",
+                };
+            }
+        };
+        match action {
+            Action::Reply => "私有答复 · 新委派可选",
+            Action::Changes => "要求修改 · 原提案将关闭",
+            Action::Resolve => "处理结论",
             Action::Accept => "确认决定文字",
             Action::Reject => "驳回理由",
             Action::Withdraw => "撤回理由",
@@ -65,7 +85,7 @@ impl Desktop {
             current: owner
                 .history(None)
                 .ok()
-                .filter(|h| !h.access.order.is_empty()),
+                .filter(|h| !h.access.grants.is_empty()),
             ..Default::default()
         };
         cx.spawn(async move |weak, cx| {
@@ -128,10 +148,7 @@ impl Desktop {
         }
         if s.doc().id != doc
             || self.board.task != Some((doc, task))
-            || !matches!(
-                s.doc().block(task)?.content.kind,
-                Kind::Task { done: false }
-            )
+            || !matches!(s.doc().block(task)?.content.kind, Kind::Task { .. })
         {
             return Err(Error::Stale);
         }
@@ -155,19 +172,59 @@ impl Desktop {
         if card.reviews.len() != expected || !card.allowed(action) {
             return Err(Error::Stale);
         }
-        let Submission::Propose(p) = &card.child.submission else {
-            return Err(Error::Structure);
-        };
-        let value = match action {
-            Action::Accept => p.suggestion.clone(),
-            Action::Replace => card.decision().ok_or(Error::Stale)?.text.clone(),
+        let value = match (&card.child.submission, action) {
+            (Submission::Propose(p), Action::Accept) => p.suggestion.clone(),
+            (_, Action::Replace) => card.decision().ok_or(Error::Stale)?.text.clone(),
             _ => String::new(),
         };
         self.show_field(None, None, value, cx);
         self.field.as_mut().unwrap().review = Some(Confirmation {
             document,
-            card,
-            action,
+            task,
+            intent: Intent::Review(Box::new(card), action),
+        });
+        Ok(())
+    }
+    pub fn check_task(&mut self, doc: Id, task: Id, cx: &mut Context<Self>) -> Result<bool> {
+        let Some(owner) = self.disk.store.as_ref() else {
+            return Ok(false);
+        };
+        let h = owner.history(None).map_err(|_| Error::Missing)?;
+        if !h.access.managed(task) {
+            return Ok(false);
+        }
+        let done = matches!(
+            h.snapshot
+                .docs
+                .get(&doc)
+                .ok_or(Error::Missing)?
+                .block(task)?
+                .content
+                .kind,
+            Kind::Task { done: true }
+        );
+        self.board.task = Some((doc, task));
+        self.board.current = Some(h);
+        self.begin_transition(
+            if done {
+                Change::Reopen
+            } else {
+                Change::Complete
+            },
+            cx,
+        )?;
+        Ok(true)
+    }
+    pub fn begin_transition(&mut self, change: Change, cx: &mut Context<Self>) -> Result<()> {
+        let (document, task) = self.board.task.ok_or(Error::Missing)?;
+        self.can_review(document, task)?;
+        let h = self.board.current.as_ref().ok_or(Error::Stale)?;
+        let expected = h.note_revisions[&document];
+        self.show_field(None, None, String::new(), cx);
+        self.field.as_mut().unwrap().review = Some(Confirmation {
+            document,
+            task,
+            intent: Intent::Transition(expected, change),
         });
         Ok(())
     }
@@ -175,7 +232,7 @@ impl Desktop {
         let f = self.field.as_ref().ok_or(Error::Stale)?;
         let confirmation = f.review.as_ref().ok_or(Error::Stale)?;
         let doc = confirmation.document;
-        let task = confirmation.card.child.task;
+        let task = confirmation.task;
         let body = self.can_review(doc, task)?;
         if f.view
             .update(cx, |v, cx| v.marked_text_range(w, cx))
@@ -199,12 +256,31 @@ impl Desktop {
             return Err(Error::Range);
         }
         let owner = self.disk.store.as_ref().ok_or(Error::Missing)?;
-        let result = owner.review(doc, &confirmation.card, body, confirmation.action, value);
-        self.field = None;
-        self.status = match result {
-            Ok(_) => "已记录审阅，正文未改动".into(),
-            Err(e) => format!("未确认，请重新核对 · {e:#}"),
+        if matches!(confirmation.intent, Intent::Review(_, Action::Changes))
+            && libraline_core::workflow::reply_text(Action::Changes, &value).is_none()
+        {
+            self.status = "修改要求无法交付，请去除斜线、路径和链接并缩短至 8177 字节以内".into();
+            return Ok(());
+        }
+        self.status = match &confirmation.intent {
+            Intent::Review(card, action) => match owner.review(doc, card, body, *action, value) {
+                Ok(_) => "已记录审阅，正文未改动".into(),
+                Err(e) => format!("未确认，请重新核对 · {e:#}"),
+            },
+            Intent::Transition(expected, change) => {
+                match owner.transition(doc, task, *expected, *change, value) {
+                    Ok(h) if matches!(change, Change::Complete | Change::Reopen) => {
+                        self.workspace
+                            .adopt_checkbox(&h.snapshot.docs[&doc], task)?;
+                        self.prune = true;
+                        "已同步任务勾选，两栏已更新，正文撤销历史已清空".into()
+                    }
+                    Ok(_) => "已更新任务状态".into(),
+                    Err(e) => format!("请先处理未决项、结束写委派并核对最新状态 · {e:#}"),
+                }
+            }
         };
+        self.field = None;
         self.open_board(doc, task)
     }
 }

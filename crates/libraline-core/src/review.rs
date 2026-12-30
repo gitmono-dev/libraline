@@ -13,6 +13,9 @@ pub enum Action {
     Reject,
     Withdraw,
     Replace,
+    Reply,
+    Changes,
+    Resolve,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,8 @@ pub struct Review {
     pub body: u64,
     pub expected: u64,
     pub action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Id>,
     pub decision: Option<Id>,
     pub text: String,
     pub at: u64,
@@ -36,12 +41,24 @@ pub struct Card {
 impl Card {
     pub fn allowed(&self, action: Action) -> bool {
         use Action::*;
-        matches!(self.child.submission, Submission::Propose(_))
-            && match (self.reviews.last().map(|r| r.action), action) {
-                (None, Accept) | (Some(Accept | Replace), Replace) => !self.stale,
-                (None, Reject | Withdraw) | (Some(Accept | Replace), Withdraw) => true,
-                _ => false,
-            }
+        let prior = self
+            .reviews
+            .iter()
+            .rev()
+            .find(|r| r.action != Reply)
+            .map(|r| r.action);
+        if prior.is_none() && action == Reply {
+            return !self.stale;
+        }
+        if matches!(self.child.submission, Submission::Append(_)) {
+            return prior.is_none() && action == Resolve;
+        }
+        match (prior, action) {
+            (None, Changes) => !self.stale,
+            (None, Accept) | (Some(Accept | Replace), Replace) => !self.stale,
+            (None, Reject | Withdraw) | (Some(Accept | Replace), Withdraw) => true,
+            _ => false,
+        }
     }
     pub fn decision(&self) -> Option<&Review> {
         self.reviews
@@ -72,6 +89,8 @@ impl Access {
                 .is_ok_and(|b| matches!(b.content.kind, Kind::Task { done: false }))
             || !card.allowed(r.action)
             || card.reviews.len() as u64 != r.expected
+            || (r.action == Action::Changes
+                && crate::workflow::reply_text(r.action, &r.text).is_none())
             || r.text.trim().is_empty()
             || r.text.len() > 8192
             || r.text.contains('\0')
@@ -86,6 +105,15 @@ impl Access {
             Action::Accept => {}
             _ if r.decision != card.decision().and_then(|p| p.decision) => return false,
             _ => {}
+        }
+        if matches!(r.action, Action::Reply | Action::Changes) != r.reply.is_some() {
+            return false;
+        }
+        if let Some(id) = r.reply {
+            if self.stopped(r.task) || self.replies.contains_key(&id) {
+                return false;
+            }
+            self.replies.insert(id, r.clone());
         }
         self.reviews.entry(r.proposal).or_default().push(r);
         true

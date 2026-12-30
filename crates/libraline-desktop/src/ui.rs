@@ -914,7 +914,7 @@ fn task_records(
         .top(px(top))
         .left(px(44.))
         .right(px(15.))
-        .max_h(px(235.))
+        .max_h(px(365.))
         .overflow_y_scroll()
         .shadow_lg()
         .rounded_md()
@@ -934,6 +934,59 @@ fn task_records(
                 if dirty { " · 尚未核对草稿" } else { "" }
             )),
     );
+    let history = h.board.current.as_ref().unwrap();
+    let access = &history.access;
+    if access.managed(task) {
+        use libraline_core::workflow::{Change::*, State::*};
+        let state = access.state(task, &history.versions[&doc]);
+        let (label, actions): (_, &[_]) = match state {
+            Paused => ("暂停", &[(Resume, "重启")]),
+            Failed => ("失败", &[(Resume, "重启")]),
+            Done => ("完成", &[(Reopen, "重开")]),
+            s => (
+                match s {
+                    Pending => "待处理",
+                    Running => "执行中",
+                    Question => "待决策",
+                    _ => "待确认",
+                },
+                &[(Pause, "暂停"), (Fail, "失败"), (Complete, "完成")],
+            ),
+        };
+        let mut controls = bar().id("workflow").overflow_x_scroll().child(label);
+        if !dirty {
+            for &(change, title) in actions {
+                controls = controls.child(button(title, Op::Transition(change), false, cx));
+            }
+            for g in access
+                .grants
+                .values()
+                .filter(|g| g.task == task && !access.ended.contains(&g.id))
+            {
+                controls = controls.child(button(
+                    format!("结束委派 {}", g.id),
+                    Op::Delegate(delegation::Choice::End(g.id)),
+                    false,
+                    cx,
+                ));
+            }
+        }
+        panel = panel.child(controls);
+        for t in access.transitions.get(&task).into_iter().flatten() {
+            let action = match t.change {
+                Pause => "暂停",
+                Fail => "失败",
+                Resume => "重启",
+                Complete => "完成",
+                Reopen => "重开",
+            };
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .child(format!("本人 · {action}　{}", t.reason)),
+            );
+        }
+    }
     for card in cards {
         let child = &card.child;
         let id = child.id;
@@ -955,6 +1008,14 @@ fn task_records(
                         ""
                     }
                 )));
+        row = row.child(
+            div()
+                .text_xs()
+                .child(format!("记录 {id} · 委派 {}", child.grant)),
+        );
+        if let Some(old) = access.supersedes.get(&id) {
+            row = row.child(div().child(format!("修改自 {old}")))
+        }
         for clip in &card.basis {
             row = row.child(div().text_color(rgb(0x637381)).child(format!(
                 "依据 {} r{}　{}",
@@ -980,20 +1041,35 @@ fn task_records(
         }
         for (index, r) in card.reviews.iter().enumerate() {
             let label = match r.action {
+                Action::Reply => "本人答复",
+                Action::Resolve => "本人已处理",
+                Action::Changes => "本人要求修改",
                 Action::Accept => "已确认决定",
                 Action::Replace => "已替代决定",
                 Action::Reject => "已驳回",
                 Action::Withdraw => "已撤回",
             };
             row = row.child(div().pl_3().text_color(rgb(0x166756)).child(format!(
-                "{label} · v{}　{}",
+                "{label} · v{}　{}{}",
                 index + 1,
-                r.text
+                r.text,
+                if let Some(reply) = r.reply {
+                    if access.delivered.contains(&reply) {
+                        " · 已授权"
+                    } else {
+                        " · 私有"
+                    }
+                } else {
+                    ""
+                }
             )));
         }
-        if !dirty {
+        if !dirty && !access.stopped(task) {
             let mut controls = bar().id(format!("review-{id}")).overflow_x_scroll();
             for (action, label) in [
+                (Action::Reply, "回复"),
+                (Action::Changes, "要求修改"),
+                (Action::Resolve, "确认处理"),
                 (Action::Accept, "接受"),
                 (Action::Reject, "驳回"),
                 (Action::Replace, "替代"),

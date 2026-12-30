@@ -515,7 +515,7 @@ fn save(
         hash,
     };
     if meta.schema == 2 {
-        journal::append(&tx, q, &mut r)?;
+        journal::append(db, &tx, q, &mut r)?;
     }
     put(&tx, RECEIPTS, q.id.as_str(), &r)?;
     before()?;

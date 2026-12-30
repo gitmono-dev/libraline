@@ -4,6 +4,7 @@ use super::*;
 use libraline_core::access::{Access, Event};
 use libraline_core::collaboration::{Child, Submission};
 use libraline_core::revision::Versions;
+use libraline_core::{review::Action, workflow::Change};
 use redb::ReadTransaction;
 
 pub(crate) mod archive;
@@ -97,7 +98,12 @@ pub(super) fn init(tx: &redb::WriteTransaction, snap: &Snapshot) -> Result<()> {
     )
 }
 
-pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) -> Result<()> {
+pub(super) fn append(
+    db: &Database,
+    tx: &redb::WriteTransaction,
+    q: &Request,
+    r: &mut Receipt,
+) -> Result<()> {
     let id = q.doc.id;
     let prefix = q.prefix.as_ref().context("缺少结构前缀")?;
     let old = get::<Head>(tx, HEADS, id.as_str())?;
@@ -105,6 +111,25 @@ pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) 
         old.as_ref().map(|v| v.doc.revision) == q.base,
         "版本头不一致"
     );
+    // Ordinary typing cannot change completion. Replay the guarded states only
+    // when a checkbox is introduced, removed or changed (including paste/undo).
+    let tasks = |doc: &Document| {
+        doc.blocks
+            .iter()
+            .filter_map(|b| match b.content.kind {
+                libraline_core::Kind::Task { done } => Some((b.id, done)),
+                _ => None,
+            })
+            .collect::<Map<_, _>>()
+    };
+    if old.as_ref().is_some_and(|h| tasks(&h.doc) != tasks(&q.doc)) {
+        ensure!(
+            History::replay(&db.begin_read()?, None)?
+                .access
+                .body_allowed(&q.doc),
+            "协作任务请通过确认完成或重开"
+        );
+    }
     let current = old
         .as_ref()
         .map(|v| v.versions.clone())
@@ -174,6 +199,15 @@ fn fingerprint(identity: Identity, c: &Child) -> Result<String> {
         &c.submission,
     ))?))
 }
+fn created(event: &Event) -> Result<Option<Id>> {
+    match event {
+        Event::Review(r) if r.action == Action::Accept => {
+            Ok(Some(r.decision.context("缺少决定身份")?))
+        }
+        Event::Review(r) => Ok(r.reply),
+        _ => Ok(None),
+    }
+}
 fn author(event: &Event) -> String {
     if let Event::Submit(c) = event {
         c.actor.to_string()
@@ -233,12 +267,25 @@ pub(super) fn record(
         );
         put(&tx, IDS, c.id.as_str(), &doc)?;
     }
-    if let Event::Review(r) = &event
-        && r.action == libraline_core::review::Action::Accept
-    {
-        put(&tx, IDS, r.decision.context("缺少决定身份")?.as_str(), &doc)?;
+    if let Some(id) = created(&event)? {
+        put(&tx, IDS, id.as_str(), &doc)?;
     }
     h.action(identity, doc, event.clone())?;
+    if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
+        write_doc(&tx, &h.snapshot.docs[&doc])?;
+    }
+    if matches!(&event, Event::Transition(_) | Event::Review(_)) {
+        put(
+            &tx,
+            HEADS,
+            doc.as_str(),
+            &Head {
+                doc: h.snapshot.docs[&doc].clone(),
+                versions: h.versions[&doc].clone(),
+                seq: h.seq,
+            },
+        )?;
+    }
     let entry = Entry {
         schema: 2,
         seq: h.seq,
@@ -270,17 +317,27 @@ pub(super) fn record(
 impl History {
     fn action(&mut self, identity: Identity, doc: Id, event: Event) -> Result<()> {
         let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
-        if let Event::Review(r) = &event
-            && r.action == libraline_core::review::Action::Accept
-        {
+        if let Some(id) = created(&event)? {
             ensure!(
-                self.snapshot
-                    .owners
-                    .insert(r.decision.context("缺少决定身份")?, doc)
-                    .is_none(),
-                "决定身份冲突"
+                self.snapshot.owners.insert(id, doc).is_none(),
+                "记录身份冲突"
             );
         }
+        let mut toggle = None;
+        if let Event::Transition(t) = &event {
+            ensure!(
+                self.note_revisions.get(&doc).copied().unwrap_or_default() == t.expected,
+                "任务已变更，请重新确认"
+            );
+            if matches!(t.change, Change::Complete | Change::Reopen) {
+                toggle = Some((t.task, t.change == Change::Complete))
+            }
+        }
+        let reply = if let Event::Review(r) = &event {
+            r.reply
+        } else {
+            None
+        };
         if let Event::Submit(c) = &event {
             ensure!(
                 fingerprint(identity, c)? == c.hash
@@ -293,6 +350,19 @@ impl History {
                 .apply(event, d, &self.versions[&doc], identity.generation),
             "权限事件与当前版本冲突"
         );
+        let versions = self.versions.get_mut(&doc).context("缺少版本")?;
+        if let Some(id) = reply {
+            let source = self.access.replies[&id].proposal;
+            versions.register_reply(
+                id,
+                &self.access.grants[&self.access.children[&source].grant],
+            );
+        }
+        if let Some((task, done)) = toggle {
+            let next = versions.checkbox(d, task, done)?;
+            self.access.observe(&next, versions);
+            self.snapshot.docs.insert(doc, next);
+        }
         self.seq = self.seq.checked_add(1).context("事务溢出")?;
         self.note_revisions.insert(doc, self.seq);
         Ok(())
@@ -322,15 +392,17 @@ impl History {
             .or_insert_with(|| Versions::empty(id));
         *versions = versions.next(old, &doc, &prefix)?;
         validate_body(&doc)?;
+        ensure!(self.access.body_allowed(&doc), "协作任务勾选与历史不符");
         ensure!(
             issued
                 .iter()
                 .all(|id| !self.access.children.contains_key(id)
+                    && !self.access.replies.contains_key(id)
                     && !self
                         .access
                         .reviews
                         .values()
-                        .any(|items| items.first().is_some_and(|r| r.decision == Some(*id)))),
+                        .any(|items| items.iter().any(|r| r.decision == Some(*id)))),
             "协作身份冲突"
         );
         ensure!(
@@ -462,6 +534,11 @@ impl History {
                 _ => bail!("事务类型或世代无效"),
             }
             if ranges.next_if(|(last, _)| *last == seq).is_some() {
+                // Restoration preserves history, never an active delegation.
+                state
+                    .access
+                    .ended
+                    .extend(state.access.grants.keys().copied());
                 state.receipts.clear();
             }
         }

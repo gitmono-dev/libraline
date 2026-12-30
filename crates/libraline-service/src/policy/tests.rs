@@ -406,3 +406,311 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn lifecycle_replays_private_replies_revisions_and_atomic_confirmation() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Propose, Report, Submission},
+        review::Action::*,
+        workflow::{Change::*, State::*},
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, view, doc, task, b) = fixture(&s)?;
+    let state = || -> Result<_> {
+        let h = s.history(None)?;
+        Ok(h.access.state(task, &h.versions[&doc]))
+    };
+    let change = |kind| {
+        s.transition(
+            doc,
+            task,
+            s.history(None)?.note_revisions[&doc],
+            kind,
+            "本人核对".into(),
+        )
+    };
+    let delegate = |clips: &[Id]| -> Result<_> {
+        let peer = s.register_peer()?;
+        let mut preview = s.preview(&peer, doc, task)?;
+        preview.toggle_write();
+        for id in clips {
+            let index = preview
+                .options()
+                .iter()
+                .position(|c| c.block == *id)
+                .unwrap();
+            preview.toggle(index)?;
+        }
+        let g = preview.grant().clone();
+        s.approve(preview)?;
+        Ok((peer, g))
+    };
+    let (p, g) = delegate(&[])?;
+    assert_eq!(state()?, Pending);
+    w.edit(view, 2, vec![Edit::Toggle(task)])?;
+    assert!(
+        s.submit(s.prepare(w.session(view)?, Default::default())?)?
+            .recv_blocking()?
+            .is_err()
+    );
+    let report = |kind| {
+        Submission::Append(Append {
+            parent_block_id: task,
+            expected_rev: 1,
+            kind,
+            text: "核对".into(),
+            op_id: format!("{}.{kind:?}", g.id),
+            dependency_vector: g.vector(),
+        })
+    };
+    s.contribute(&p, report(Report::Progress))?;
+    assert_eq!(state()?, Running);
+    let question = s.contribute(&p, report(Report::Question))?;
+    let propose = |p: &Peer, g: &Grant| {
+        s.contribute(
+            p,
+            Submission::Propose(Propose {
+                block_id: task,
+                expected_rev: 1,
+                suggestion: "准备".into(),
+                next_step: "核对".into(),
+                op_id: format!("{}.draft", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )
+    };
+    let mut draft = propose(&p, &g)?;
+    assert_eq!(state()?, Question);
+    let card = |id| -> Result<_> {
+        let h = s.history(None)?;
+        Ok(h.access.card(id, &h.versions[&doc]).unwrap())
+    };
+    let mut wrong = card(question)?;
+    wrong.child.task = b;
+    assert!(s.review(doc, &wrong, 2, Reply, "错块".into()).is_err());
+    s.review(doc, &card(question)?, 2, Reply, "采用绿色".into())?;
+    let reply = card(question)?.reviews[0].reply.unwrap();
+    assert_eq!(state()?, Question);
+    assert!(s.visible(&p, reply, None).is_none());
+    assert!(
+        s.preview(&s.register_peer()?, doc, b)?
+            .options()
+            .iter()
+            .all(|c| c.block != reply)
+    );
+    let before = s.history(None)?.seq;
+    s.revoke(g.id)?;
+    assert!(change(Complete).is_err());
+    assert!(
+        s.transition(doc, task, before, Pause, "迟到".into())
+            .is_err()
+    );
+    let (reader, reader_grant) = delegate(&[reply])?;
+    assert!(
+        s.visible(&reader, reply, None)
+            .unwrap()
+            .text
+            .contains("绿色")
+    );
+    assert_eq!(state()?, Review);
+    s.revoke(reader_grant.id)?;
+    let before = s.history(None)?.seq;
+    for bad in ["请比较 A/B 两种方案".into(), "x".repeat(8192)] {
+        assert!(s.review(doc, &card(draft)?, 2, Changes, bad).is_err());
+        assert!(card(draft)?.allowed(Accept));
+        assert_eq!(s.history(None)?.seq, before);
+    }
+    for _ in 0..2 {
+        s.review(doc, &card(draft)?, 2, Changes, "请修改".into())?;
+        let old = card(draft)?;
+        assert!(!old.allowed(Accept));
+        let (p, g) = delegate(&[old.reviews[0].reply.unwrap()])?;
+        let next = propose(&p, &g)?;
+        assert_eq!(s.history(None)?.access.supersedes[&next], draft);
+        s.revoke(g.id)?;
+        draft = next;
+    }
+    assert_eq!(state()?, Review);
+    s.review(doc, &card(draft)?, 2, Accept, "确认".into())?;
+    let (last, _) = delegate(&[])?;
+    assert!(change(Complete).is_err());
+    change(Pause)?;
+    assert_eq!(state()?, Paused);
+    assert!(delegate(&[]).is_err());
+    assert!(s.contribute(&last, report(Report::Result)).is_err());
+    change(Resume)?;
+    assert_eq!(state()?, Pending);
+    let _ = delegate(&[])?;
+    assert_eq!(state()?, Pending);
+    change(Fail)?;
+    assert_eq!(state()?, Failed);
+    change(Resume)?;
+    let h = change(Complete)?;
+    assert_eq!(state()?, Done);
+    assert_eq!(h.versions[&doc].block(task), Some(2));
+    let done = &h.snapshot.docs[&doc];
+    assert_eq!(done.revision, 3);
+    assert_eq!(done.block(task)?.content.kind, Kind::Task { done: true });
+    let mut fresh = h.snapshot.hydrate()?;
+    let v = fresh.open(doc)?;
+    fresh.edit(v, 3, vec![Edit::SetKind(task, Kind::Task { done: false })])?;
+    assert!(
+        s.submit(s.prepare(fresh.session(v)?, Default::default())?)?
+            .recv_blocking()?
+            .is_err()
+    );
+    let out = tempdir()?;
+    let copy = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
+    drop(s);
+    for path in [dir.path(), copy.path()] {
+        let s = NoteService::open(path)?;
+        let reopened = s.history(None)?;
+        assert_eq!(reopened.snapshot, h.snapshot);
+        assert_eq!(reopened.access.transitions, h.access.transitions);
+        assert_eq!(reopened.access.replies, h.access.replies);
+        assert_eq!(reopened.access.supersedes, h.access.supersedes);
+        let open = s.transition(doc, task, h.seq, Reopen, "补充".into())?;
+        assert_eq!(open.versions[&doc].block(task), Some(3));
+        assert_eq!(open.access.state(task, &open.versions[&doc]), Pending);
+        assert_eq!(
+            open.snapshot.docs[&doc].block(task)?.content.kind,
+            Kind::Task { done: false }
+        );
+        assert!(open.access.card(draft, &open.versions[&doc]).unwrap().stale);
+    }
+    Ok(())
+}
+
+#[test]
+fn revisions_inherit_hidden_basis_without_disclosing_it() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action,
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, v, doc, task, b) = fixture(&s)?;
+    let grant = |clip: Id| -> Result<_> {
+        let p = s.register_peer()?;
+        let mut preview = s.preview(&p, doc, task)?;
+        let index = preview
+            .options()
+            .iter()
+            .position(|c| c.block == clip)
+            .unwrap();
+        preview.toggle(index)?;
+        preview.toggle_write();
+        let g = preview.grant().clone();
+        s.approve(preview)?;
+        Ok((p, g))
+    };
+    let submit = |p: &Peer, g: &Grant| {
+        s.contribute(
+            p,
+            Submission::Propose(Propose {
+                block_id: task,
+                expected_rev: 1,
+                suggestion: "准备".into(),
+                next_step: "核对".into(),
+                op_id: format!("{}.draft", g.id),
+                read_set: g.vector(),
+                dependency_vector: g.vector(),
+            }),
+        )
+    };
+    let (p, g) = grant(b)?;
+    let id = submit(&p, &g)?;
+    let h = s.history(None)?;
+    let card = h.access.card(id, &h.versions[&doc]).unwrap();
+    s.review(doc, &card, 2, Action::Changes, "请修订".into())?;
+    s.revoke(g.id)?;
+    let reply = s.history(None)?.access.reviews[&id][0].reply.unwrap();
+    let (p, g) = grant(reply)?;
+    assert!(s.visible(&p, b, None).is_none());
+    w.edit(v, 2, vec![Edit::Replace(b, 0..0, "新".into())])?;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    let next = submit(&p, &g)?;
+    let h = s.history(None)?;
+    assert!(h.access.children[&next].stale_at_commit);
+    assert!(!h.access.supersedes.contains_key(&next));
+    assert!(
+        !h.access
+            .card(next, &h.versions[&doc])
+            .unwrap()
+            .allowed(Action::Accept)
+    );
+    Ok(())
+}
+
+#[test]
+fn restore_ends_inherited_answer_delivery_before_reassignment() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Report, Submission},
+        review::Action,
+        workflow::{Change, State},
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (_, _, doc, task, _) = fixture(&s)?;
+    let p = s.register_peer()?;
+    let mut preview = s.preview(&p, doc, task)?;
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    s.approve(preview)?;
+    let q = s.contribute(
+        &p,
+        Submission::Append(Append {
+            parent_block_id: task,
+            expected_rev: 1,
+            kind: Report::Question,
+            text: "确认？".into(),
+            op_id: format!("{}.question", g.id),
+            dependency_vector: g.vector(),
+        }),
+    )?;
+    let h = s.history(None)?;
+    s.review(
+        doc,
+        &h.access.card(q, &h.versions[&doc]).unwrap(),
+        2,
+        Action::Reply,
+        "已核对".into(),
+    )?;
+    s.revoke(g.id)?;
+    let answer = s.history(None)?.access.reviews[&q][0].reply.unwrap();
+    let mut next = s.preview(&s.register_peer()?, doc, task)?;
+    next.toggle_write();
+    next.toggle(
+        next.options()
+            .iter()
+            .position(|c| c.block == answer)
+            .unwrap(),
+    )?;
+    let inherited = s.approve(next)?;
+    let h = s.history(None)?;
+    assert_eq!(h.access.state(task, &h.versions[&doc]), State::Running);
+    let out = tempdir()?;
+    let copy = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
+    let restored = NoteService::open(copy.path())?;
+    let mut fresh = restored.preview(&restored.register_peer()?, doc, task)?;
+    fresh.toggle_write();
+    let id = restored.approve(fresh)?;
+    let h = restored.history(None)?;
+    assert!(h.access.ended.contains(&inherited));
+    assert_eq!(h.access.state(task, &h.versions[&doc]), State::Pending);
+    restored.revoke(id)?;
+    let done = restored.transition(
+        doc,
+        task,
+        restored.history(None)?.seq,
+        Change::Complete,
+        "已核对".into(),
+    )?;
+    assert_eq!(done.access.state(task, &done.versions[&doc]), State::Done);
+    Ok(())
+}

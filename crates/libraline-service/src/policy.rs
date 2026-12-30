@@ -148,7 +148,7 @@ impl NoteService {
         let h = self.history(None)?;
         let d = h.snapshot.docs.get(&doc).context("请先保存")?;
         let v = &h.versions[&doc];
-        let options = h.access.choices(d);
+        let options = h.access.choices(d, task, v);
         let target = options
             .iter()
             .find(|c| c.block == task && c.task && Some(c.revision) == v.block(task))
@@ -192,6 +192,7 @@ impl NoteService {
         b.grant = Some(g.id);
         b.until = g.expires;
         live.tick();
+        self.changed();
         Ok(g.id)
     }
     pub fn revoke(&self, id: Id) -> Result<()> {
@@ -201,6 +202,7 @@ impl NoteService {
         let g = h.access.grants.get(&id).context("找不到委派")?;
         if !h.access.ended.contains(&id) {
             self.store.record(g.document, Event::End(id))?;
+            self.changed();
         }
         Ok(())
     }
@@ -341,6 +343,31 @@ impl NoteService {
 
 impl NoteService {
     /// Owner-only CAS on the immutable proposal and current body.
+    pub fn transition(
+        &self,
+        doc: Id,
+        task: Id,
+        expected: u64,
+        change: libraline_core::workflow::Change,
+        reason: String,
+    ) -> Result<libraline_store::journal::History> {
+        let mut live = self.live.lock().unwrap();
+        let seq = self.store.record(
+            doc,
+            Event::Transition(libraline_core::workflow::Transition {
+                task,
+                expected,
+                change,
+                reason,
+                at: now(),
+            }),
+        )?;
+        self.changed();
+        let h = self.history(Some(seq))?;
+        live.peers
+            .retain(|_, b| b.grant.is_none_or(|g| !h.access.ended.contains(&g)));
+        Ok(h)
+    }
     pub fn review(
         &self,
         doc: Id,
@@ -362,6 +389,11 @@ impl NoteService {
             body,
             expected: card.reviews.len() as u64,
             action,
+            reply: if matches!(action, Action::Reply | Action::Changes) {
+                Some(fresh()?)
+            } else {
+                None
+            },
             decision,
             text,
             at: now(),
