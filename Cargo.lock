@@ -3187,6 +3187,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libraline-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libraline-core",
+ "libraline-store",
+ "tempfile",
+]
+
+[[package]]
 name = "libraline-store"
 version = "0.1.0"
 dependencies = [

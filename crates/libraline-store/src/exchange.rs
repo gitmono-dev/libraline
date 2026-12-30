@@ -59,6 +59,7 @@ fn empty(p: &Path) -> Result<()> {
 impl Store {
     pub fn backup(&self, dir: &Path) -> Result<PathBuf> {
         directory(dir)?;
+        ensure!(self.schema == 1, "请使用 v2 完整备份");
         let snap = self.snapshot()?;
         let archive = Archive {
             format: 1,

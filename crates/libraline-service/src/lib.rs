@@ -1,0 +1,78 @@
+//! Local owner entry point. The MCP bridge must never hold a Store.
+use anyhow::Result;
+use libraline_core::Session;
+use libraline_store::{Identity, Receipt, Request, Store, Ticket, journal::History};
+use std::{collections::BTreeMap, path::Path};
+
+pub struct NoteService {
+    store: Store,
+}
+
+impl NoteService {
+    pub fn create(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            store: Store::create_v2(dir)?,
+        })
+    }
+    pub fn open(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            store: Store::open_v2(dir)?,
+        })
+    }
+    pub fn identity(&self) -> Identity {
+        self.store.identity()
+    }
+    pub fn history(&self, as_of: Option<u64>) -> Result<History> {
+        self.store.history(as_of)
+    }
+    pub fn prepare(&self, session: &Session, images: BTreeMap<String, Vec<u8>>) -> Result<Request> {
+        let mut req = Request::from_session(self.identity(), session)?;
+        req.images = images;
+        Ok(req)
+    }
+    pub fn submit(&self, request: Request) -> Result<Ticket> {
+        self.store.submit(request)
+    }
+    pub fn confirm(&self, request: &Request) -> Result<Option<Receipt>> {
+        self.store.confirm(request)
+    }
+    pub fn recover(&mut self) -> Result<Option<(Option<u64>, Receipt)>> {
+        self.store.recover()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libraline_core::{Content, Edit, Workspace};
+
+    #[test]
+    fn owner_freezes_only_the_current_draft() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let service = NoteService::create(tmp.path())?;
+        let mut w = Workspace::default();
+        let id = w.create("draft")?;
+        let v = w.open(id)?;
+        w.edit(
+            v,
+            0,
+            vec![Edit::Insert(Default::default(), Content::from("first"))],
+        )?;
+        let first = service.prepare(w.session(v)?, Default::default())?;
+        let ticket = service.submit(first.clone())?;
+        w.edit(v, 1, vec![Edit::Rename("later".into())])?;
+        let r = ticket.recv_blocking()??;
+        w.acknowledge(id, None, r.revision)?;
+        assert!(w.session(v)?.dirty());
+        assert_eq!(service.confirm(&first)?, Some(r));
+        drop(service);
+        let service = NoteService::open(tmp.path())?;
+        let prior = service.history(Some(1))?;
+        assert_eq!(prior.snapshot.docs[&id].title, "draft");
+        let second = service.prepare(w.session(v)?, Default::default())?;
+        service.submit(second)?.recv_blocking()??;
+        assert_eq!(service.history(None)?.snapshot.docs[&id].title, "later");
+        assert_eq!(service.history(Some(1))?.snapshot, prior.snapshot);
+        Ok(())
+    }
+}

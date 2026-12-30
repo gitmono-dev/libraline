@@ -1,5 +1,7 @@
 //! A workspace owns one exclusive redb handle and a bounded, single writer.
+pub mod journal;
 use anyhow::{Context, Result, bail, ensure};
+use libraline_core::revision::Prefix;
 use libraline_core::{Block, Document, Entropy, Id, Span, System, Workspace};
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -48,7 +50,11 @@ struct Meta {
 }
 impl Meta {
     fn check(self) -> Result<Identity> {
-        ensure!(self.schema == 1, "不支持的工作区版本 {}", self.schema);
+        ensure!(
+            matches!(self.schema, 1 | 2),
+            "不支持的工作区版本 {}",
+            self.schema
+        );
         ensure!(self.rich == 1, "不支持的富文本版本 {}", self.rich);
         Ok(self.identity)
     }
@@ -278,6 +284,8 @@ fn read(db: &Database) -> Result<(Identity, Snapshot)> {
 pub struct Request {
     #[serde(skip)]
     lineage: Option<std::sync::Weak<()>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix: Option<Prefix>,
     pub identity: Identity,
     pub id: Id,
     base: Option<u64>,
@@ -290,6 +298,7 @@ impl Request {
         let mut q = Self::new(identity, session.saved_revision(), session.doc().clone())?;
         q.issued.extend(session.allocated());
         q.lineage = Some(session.lineage());
+        q.prefix = Some(session.prefix());
         Ok(q)
     }
 
@@ -298,6 +307,7 @@ impl Request {
         Ok(Self {
             identity,
             lineage: None,
+            prefix: None,
             id: fresh()?,
             base,
             doc,
@@ -313,6 +323,8 @@ pub struct Receipt {
     pub doc: Id,
     pub revision: u64,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_seq: Option<u64>,
 }
 fn put(tx: &redb::WriteTransaction, table: Table, key: &str, v: &impl Serialize) -> Result<()> {
     let data = encode(v)?;
@@ -409,9 +421,8 @@ fn save(
     }
     let mut tx = db.begin_write()?;
     tx.set_durability(Durability::Immediate)?;
-    let identity = get::<Meta>(&tx, META, "workspace")?
-        .context("元信息缺失")?
-        .check()?;
+    let meta = get::<Meta>(&tx, META, "workspace")?.context("元信息缺失")?;
+    let identity = meta.clone().check()?;
     ensure!(identity == q.identity, "工作区或世代不符");
     if let Some(r) = get::<Receipt>(&tx, RECEIPTS, q.id.as_str())? {
         ensure!(r.hash == hash, "请求 ID 内容不一致");
@@ -490,13 +501,17 @@ fn save(
         )
     }
     write_doc(&tx, d)?;
-    let r = Receipt {
+    let mut r = Receipt {
+        tx_seq: None,
         identity,
         id: q.id,
         doc: d.id,
         revision: d.revision,
         hash,
     };
+    if meta.schema == 2 {
+        journal::append(&tx, q, &mut r)?;
+    }
     put(&tx, RECEIPTS, q.id.as_str(), &r)?;
     before()?;
     state.committing = Some(Commit {
@@ -518,6 +533,9 @@ fn init(db: &Database, meta: &Meta, snap: &Snapshot) -> Result<()> {
         tx.open_table(table)?;
     }
     put(&tx, META, "workspace", meta)?;
+    if meta.schema == 2 {
+        journal::init(&tx, snap)?;
+    }
     for (id, owner) in &snap.owners {
         put(&tx, IDS, id.as_str(), owner)?;
     }
@@ -589,6 +607,7 @@ fn fatal(e: &anyhow::Error) -> bool {
 }
 
 pub struct Store {
+    schema: u32,
     stopped: Arc<AtomicBool>,
     sender: Option<mpsc::SyncSender<Job>>,
     worker: Option<thread::JoinHandle<WriterState>>,
@@ -628,13 +647,19 @@ impl Store {
     pub fn create(dir: &Path) -> Result<Self> {
         Self::create_from(dir, fresh()?, &Snapshot::default())
     }
+    pub fn create_v2(dir: &Path) -> Result<Self> {
+        Self::create_as(dir, fresh()?, &Snapshot::default(), 2)
+    }
     fn create_from(dir: &Path, workspace: Id, snap: &Snapshot) -> Result<Self> {
+        Self::create_as(dir, workspace, snap, 1)
+    }
+    fn create_as(dir: &Path, workspace: Id, snap: &Snapshot, schema: u32) -> Result<Self> {
         let lock = exclusive(dir)?;
         let path = dir.join(FILE);
         ensure!(!path.try_exists()?, "已有工作区，请打开");
         let tmp = tempfile::NamedTempFile::new_in(dir)?;
         let meta = Meta {
-            schema: 1,
+            schema,
             rich: 1,
             identity: Identity {
                 workspace,
@@ -651,9 +676,16 @@ impl Store {
     }
     pub fn open(dir: &Path) -> Result<Self> {
         let lock = exclusive(dir)?;
-        Self::start(Self::checked_open(dir, None)?, lock)
+        Self::start(Self::checked_open(dir, None, 1)?, lock)
     }
-    fn checked_open(dir: &Path, expected: Option<Identity>) -> Result<Database> {
+    pub fn open_v2(dir: &Path) -> Result<Self> {
+        let lock = exclusive(dir)?;
+        Self::start(Self::checked_open(dir, None, 2)?, lock)
+    }
+    pub fn schema(&self) -> u32 {
+        self.schema
+    }
+    fn checked_open(dir: &Path, expected: Option<Identity>, schema: u32) -> Result<Database> {
         let path = dir.join(FILE);
         ensure!(fs::symlink_metadata(&path)?.is_file(), "工作区文件无效");
         // Integrity checking and crash recovery may write. Preflight an isolated
@@ -664,16 +696,27 @@ impl Store {
             .set_check_integrity_on_open(true)
             .open(tmp.path())
             .context("redb 文件版本不兼容或损坏")?;
+        let meta = journal::metadata(&check)?;
+        ensure!(meta.schema == schema, "工作区版本不符");
+        if schema == 2 {
+            journal::rebuild(&check)?;
+        }
         let identity = read(&check)?.0;
         ensure!(expected.is_none_or(|id| id == identity), "工作区或世代不符");
         drop(check);
-        Ok(Database::open(path)?)
+        let db = Database::open(path)?;
+        ensure!(journal::metadata(&db)? == meta, "工作区已变更");
+        if schema == 2 {
+            journal::rebuild(&db)?;
+        }
+        Ok(db)
     }
     fn start(db: Database, lock: WorkspaceLock) -> Result<Self> {
         // Drop the local database before the lock parameter even if read fails.
         let db = Arc::new(db);
         let (identity, _) = read(&db)?;
         let mut store = Self {
+            schema: journal::metadata(&db)?.schema,
             stopped: Arc::new(AtomicBool::new(true)),
             sender: None,
             worker: None,
@@ -743,7 +786,7 @@ impl Store {
                 "工作区锁已更换"
             );
         }
-        let db = Arc::new(Self::checked_open(dir, Some(self.identity))?);
+        let db = Arc::new(Self::checked_open(dir, Some(self.identity), self.schema)?);
         let (identity, snapshot) = read(&db)?;
         ensure!(identity == self.identity, "工作区或世代不符");
         let mut confirmed = None;

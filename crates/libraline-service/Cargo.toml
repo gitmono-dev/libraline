@@ -1,0 +1,14 @@
+[package]
+name = "libraline-service"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+libraline-core = { path = "../libraline-core" }
+libraline-store = { path = "../libraline-store" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-12 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 14:50:45 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-13 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 14:57:43 UTC |
 
 ## 目标与事实基线
 
@@ -143,13 +143,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-13 · 提交可重放的 Note 历史
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-12 版本样本与一期故障后端
 - 改动范围　store/src/lib.rs、journal 模块、service 本地事务入口、工作区依赖与锁文件；只创建测试 v2 库
 - 验收条件
-  - [ ] 一笔保存只写一个序号，按序号重放能得到当时的正文、树、链接和墓碑。两个独立文档并发无丢失。
-  - [ ] 提交前退出、提交后丢回执、磁盘满、同键异载荷和队列满都无半笔事务。重试仅一次生效。
-  - [ ] 删除派生表后可重建；一期库仍按原路径处理。
+  - [x] 一笔保存只写一个序号，按序号重放能得到当时的正文、树、链接和墓碑。两个独立文档并发无丢失。
+  - [x] 提交前退出、提交后丢回执、磁盘满、同键异载荷和队列满都无半笔事务。重试仅一次生效。
+  - [x] 删除派生表后可重建；一期库仍按原路径处理。
 - 验证方法　子进程逐点中断，复核重开摘要、回执、锁和故障修复后的双栏保存。
 - 回滚　停止 v2 写入口，留存故障副本，验证一期样本原封不动。
 
@@ -339,6 +339,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 11:18:19 UTC | 计划 R2 · ccf5bdd | 隔离清单 47f699c800643536aad1eb07188edcf76bfafd0eabe6fdbeb4f1c1224f1853b9 | 候选文件 SHA-256 b4c7f495f2de1c72cee599903560544facc083b59ebef1d7920e25d9decd15f9 | 本机 agy Gemini Neon High PASS、隔离 Codex PASS。均核验 78 项。首轮问题已关闭。执行时重点核验 LL-11 独立配对、LL-12/13 保存兼容、LL-19a 原生勾选确认。仅更新表头和审查日志，未开工。 |
 | 2026-12-30 14:42:45 UTC | LL-11 · 基线 b3aef4546baa129e96534f5b840828e1e6db8b3e6fe4c46828db2f36c8561ad1 | macOS arm64 · 同版清单 5fc7b37b1620b05c995a5099918a24daa9147d94b2c35d649de7fd4879cc469b | 两套 Codex 0.180.0 在隔离 HOME 的探针、S 与 A/K/B/PB 真值复核通过，见 [LL-11](ll-11-host.md)。真实模型留 LL-22。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 14:50:45 UTC | LL-12 · 基线 4e4fc742bde56d6520765a417e6c7693e97b04efac2c5bcd78caf0851ad2eb14 | macOS arm64 · 同版清单 24eb9127d2dd51f661686f2fc8b2f054395fc176aebd59c6c84039e1bb7b50d7 | R1 清单 52a84133… agy PASS、Codex FAIL，复现并修复移回原位记录缺失。R2 冻结副本 fmt、Clippy、Debug 134/134、Release 132/132，含 7 个版本模型测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 14:57:43 UTC | LL-13 · 基线 0a692f351a73c567f3fd81214bf0947dad6fbc3ed086702685789ca5f42ea006 | macOS arm64 · 同版清单 c20abaa527e96a61492dceb1b973998f5327e8420fcb930da419fe0b19a1ddbe | fmt、Clippy、Debug 141/141、Release 139/139。子进程提交边界、队列满、ENOSPC、删表重建与历史图片通过，额外在隔离副本验证恢复后两份文档并发重试、重开及回执。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
