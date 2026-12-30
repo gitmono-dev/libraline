@@ -165,7 +165,23 @@ impl Forest {
     pub fn text(&self) -> String {
         self.rows
             .iter()
-            .map(|(_, n, c)| format!("{}{}", "    ".repeat(*n), c.body.plain()))
+            .map(|(_, n, c)| {
+                format!(
+                    "{}{}",
+                    "    ".repeat(*n),
+                    c.body
+                        .0
+                        .iter()
+                        .map(|s| match s {
+                            Span::Page { document, label } if label.is_empty() =>
+                                format!("[[{document}]]"),
+                            Span::Reference { block, label, .. } if label.is_empty() =>
+                                format!("(({block}))"),
+                            _ => s.label().to_owned(),
+                        })
+                        .collect::<String>()
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }

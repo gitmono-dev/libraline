@@ -5,6 +5,7 @@ use libraline_editor::html::web_url;
 use std::ops::Range;
 
 pub enum Detail {
+    Alias(libraline_core::graph::Target),
     Formula,
     Link,
     Image {
@@ -18,8 +19,16 @@ pub struct Target {
     range: Range<usize>,
 }
 impl Target {
+    pub fn alias(block: Id, range: Range<usize>, target: libraline_core::graph::Target) -> Self {
+        Self {
+            kind: Detail::Alias(target),
+            block,
+            range,
+        }
+    }
     pub fn label(&self) -> &'static str {
         match self.kind {
+            Detail::Alias(_) => "别名 · 留空恢复动态名称",
             Detail::Formula => "公式源码 · LaTeX",
             Detail::Link => "标签 | https://…",
             Detail::Image { .. } => "图片替代文本",
@@ -27,6 +36,7 @@ impl Target {
     }
     pub fn edit(&self, value: &str, d: &libraline_core::Document) -> Result<Edit> {
         let text = match &self.kind {
+            Detail::Alias(t) => Body(vec![t.span(value.to_string())]),
             Detail::Formula => Body(vec![Span::Formula(value.into())]),
             Detail::Image { asset, .. } => Body(vec![Span::Image {
                 asset: asset.clone(),

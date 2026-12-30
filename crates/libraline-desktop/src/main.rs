@@ -1,4 +1,5 @@
 mod disk;
+mod links;
 use disk::{Disk, Intent};
 mod assets;
 mod media;
@@ -29,11 +30,18 @@ struct Pane {
     saved_y: f32,
     saved_anchor: Option<(Id, f32)>,
     restore_y: Option<f32>,
+    reveal: Option<(Id, u8)>,
     typing: Option<Marks>,
     marked: bool,
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Choose(usize),
+    Backlinks(bool),
+    CopyRef,
+    Follow,
+    Alias,
+    RemoveRef,
     Save,
     OpenWorkspace,
     CreateWorkspace,
@@ -88,6 +96,8 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    menu: Option<links::Menu>,
+    returns: Vec<links::Return>,
     disk: Disk,
     #[cfg(debug_assertions)]
     probe: bool,
@@ -117,6 +127,8 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
 impl Desktop {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
+            menu: None,
+            returns: vec![],
             disk: Disk::default(),
             #[cfg(debug_assertions)]
             probe: false,
@@ -170,6 +182,9 @@ impl Desktop {
                 .iter()
                 .position(|p| p.id == id && p.view.entity_id() == entity)
             {
+                if this.side != i {
+                    this.menu = None;
+                }
                 this.side = i;
                 cx.notify();
             }
@@ -184,6 +199,15 @@ impl Desktop {
                     .find(|p| p.id == id && p.view.entity_id() == entity)
             {
                 p.y = *scroll_y;
+                if let Some((target, left)) = p.reveal.take()
+                    && left > 0
+                    && !p.marked
+                    && p.map.selection(p.view.read(cx))
+                        == Some(Selection::caret(Point::new(target, 0)))
+                    && p.map.position(p.view.read(cx), target, 0.).is_none()
+                {
+                    p.reveal_target(target, left - 1, cx);
+                }
                 if let Some((top, _)) = p.map.anchor(p.view.read(cx))
                     && let Ok(session) = this.workspace.session(id)
                     && let Ok(state) = session.view(id)
@@ -221,6 +245,9 @@ impl Desktop {
                 return;
             };
             if v.read(cx).focus_handle(cx).is_focused(w) && this.side != i {
+                if this.side != i {
+                    this.menu = None;
+                }
                 this.side = i;
                 cx.notify()
             }
@@ -254,6 +281,7 @@ impl Desktop {
             saved_y: 0.,
             saved_anchor: None,
             restore_y: None,
+            reveal: None,
             typing: None,
             marked: false,
         })
@@ -324,10 +352,16 @@ impl Desktop {
                     .update_view(id, next, Some(caret), None, Default::default())?
             }
             self.status.clear();
+            if i == self.side {
+                self.complete()?
+            }
             return Ok(true);
         }
         if !empty && selection.is_some() && selection != state.selection {
             p.typing = None;
+            if i == self.side {
+                self.menu = None;
+            }
             self.workspace
                 .update_view(id, rev, selection, state.scroll, state.folded)?;
             cx.notify()
@@ -335,6 +369,7 @@ impl Desktop {
         Ok(false)
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.refresh_labels();
         if std::mem::take(&mut self.prune) {
             let clip = self
                 .clipboard
@@ -404,7 +439,10 @@ impl Desktop {
         if !matches!(op, Op::DiscardAll | Op::SaveDirty) {
             self.disk.confirm = None;
         }
-        self.prune |= matches!(op, Op::Copy | Op::CopyTree)
+        if !matches!(op, Op::Choose(_)) {
+            self.menu = None;
+        }
+        self.prune |= matches!(op, Op::Copy | Op::CopyTree | Op::CopyRef)
             || self
                 .workspace
                 .session(self.active().id)
@@ -415,6 +453,10 @@ impl Desktop {
                 Error::EmptyHistory => "没有更多历史记录".into(),
                 Error::Structure => "当前位置不支持该操作".into(),
                 Error::Range => "请检查选区或输入内容".into(),
+                Error::Missing if matches!(op, Op::Follow | Op::Choose(_)) => {
+                    "引用失效或未选中链接".into()
+                }
+                Error::Duplicate => "标题已存在，请打开已有页面".into(),
                 _ => format!("未执行 · {e}"),
             }
         }
@@ -449,6 +491,13 @@ impl Desktop {
                         if value.trim().is_empty() {
                             return Err(Error::Range);
                         }
+                        if self.workspace.documents().any(|d| {
+                            d.title == value.trim()
+                                && d.id
+                                    != self.workspace.session(self.active().id).unwrap().doc().id
+                        }) {
+                            return Err(Error::Duplicate);
+                        }
                         Edit::Rename(value.trim().into())
                     };
                     let result = self
@@ -480,9 +529,11 @@ impl Desktop {
             if !self.tabs.is_empty() && self.active().marked {
                 return Err(Error::Composing);
             }
-            let doc = self
-                .workspace
-                .create(format!("未命名 {}", self.tabs.len() + 1))?;
+            let name = (self.tabs.len() + 1..)
+                .map(|n| format!("未命名 {n}"))
+                .find(|title| !self.workspace.documents().any(|d| d.title == *title))
+                .unwrap();
+            let doc = self.workspace.create(name)?;
             let p = self.pane(doc, w, cx)?;
             self.workspace.edit(
                 p.id,
@@ -546,6 +597,9 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             New => unreachable!(),
+            Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
+                return self.links(op, cx);
+            }
             Save | SaveDirty => {
                 if let Err(e) = if matches!(op, Save) {
                     self.save_active(w, cx)
@@ -655,6 +709,7 @@ impl Desktop {
                 if self.tabs[self.tab].len() == 2 {
                     self.workspace.close(id, libraline_core::Close::IfClean)?;
                     self.tabs[self.tab].remove(self.side);
+                    self.forget_pane(id);
                     self.side = 0
                 } else {
                     self.intent(Intent::Quit, false, w, cx)
@@ -678,6 +733,15 @@ impl Desktop {
             }
             Apply | Cancel => {}
             Undo | Redo => {
+                if let Some(title) = session.history_title(matches!(op, Undo))
+                    && title != d.title
+                    && self
+                        .workspace
+                        .documents()
+                        .any(|other| other.id != d.id && other.title == title)
+                {
+                    return Err(Error::Duplicate);
+                }
                 self.workspace.history_step(id, rev, matches!(op, Undo))?;
                 self.tabs[self.tab][self.side].typing = None;
             }
@@ -694,6 +758,7 @@ impl Desktop {
                 self.side = i;
                 return self.run(Back, w, cx);
             }
+            Back if p.root.is_none() && !self.returns.is_empty() => return self.return_jump(cx),
             Back => {
                 let p = &mut self.tabs[self.tab][self.side];
                 if p.root.take().is_some() {
@@ -761,6 +826,10 @@ impl Desktop {
                 let rich = if code || matches!(op, Plain) {
                     None
                 } else if let Some((_, f, partial)) = local {
+                    if !self.can_paste(f, d.id, !*partial || s.anchor.block != s.focus.block) {
+                        self.status = "请先保存来源或重选引用".into();
+                        return Ok(());
+                    }
                     Some((f.clone(), *partial))
                 } else if let Some(raw) = html {
                     match libraline_editor::html::read(&raw) {

@@ -1682,3 +1682,655 @@ fn disk_inflight_timeout(cx: &mut TestAppContext) {
     f.settle(cx);
     assert!(!f.dirty(cx));
 }
+
+impl Fixture {
+    fn title(&self, cx: &mut TestAppContext, name: &str) {
+        self.keys(cx, "cmd-r");
+        self.input(cx, name);
+        self.keys(cx, "enter");
+    }
+    fn choose(&self, cx: &mut TestAppContext, target: libraline_core::graph::Target) {
+        let index = self.update(cx, |h, _, _| {
+            h.menu
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .position(|row| row.0 == target)
+                .unwrap()
+        });
+        for _ in 0..index {
+            self.keys(cx, "down")
+        }
+        self.keys(cx, "enter")
+    }
+    fn focus_point(&self, cx: &mut TestAppContext) -> Point {
+        self.update(cx, |h, _, _| {
+            h.workspace
+                .session(h.active().id)
+                .unwrap()
+                .view(h.active().id)
+                .unwrap()
+                .selection
+                .unwrap()
+                .focus
+        })
+    }
+    fn chip(&self, cx: &mut TestAppContext) -> String {
+        self.update(cx, |h, _, cx| {
+            let row = &h.active().view.read(cx).document().blocks()[0];
+            let InlineObject::SmartChip { label, .. } =
+                &row.kind().inline_content().unwrap().objects[0].object
+            else {
+                panic!()
+            };
+            label.to_string()
+        })
+    }
+}
+#[gpui::test]
+fn page_link_flow(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "章节A");
+    let a = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "章节A");
+    assert!(f.update(cx, |h, _, _| h.field.is_some() && h.status.contains("已有")));
+    f.keys(cx, "escape");
+    f.title(cx, "B");
+    f.input(cx, "[[章节");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.status.contains("先保存")));
+    f.keys(cx, "escape");
+    assert_eq!(f.state(cx).1, ["[[章节"]);
+    f.keys(cx, "cmd-a backspace");
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    f.input(cx, "[[");
+    f.input(cx, "章节");
+    f.choose(cx, Target::page(a.id));
+    assert_eq!(f.chip(cx), "章节A");
+    let b = f.doc(cx);
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.doc(cx).id, a.id);
+    f.title(cx, "新标题");
+    f.op(cx, Op::Backlinks(true));
+    f.choose(cx, Target::row(b.id, b.blocks[0].id));
+    assert_eq!(f.chip(cx), "新标题");
+    assert_eq!(f.doc(cx), b);
+    f.keys(cx, "right");
+    f.op(cx, Op::Alias);
+    assert!(f.update(cx, |h, _, _| { h.field.is_some() }));
+    f.input(cx, "别名");
+    f.keys(cx, "enter");
+    assert_eq!(f.chip(cx), "别名");
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.doc(cx).id, a.id);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx).id, b.id);
+    f.op(cx, Op::RemoveRef);
+    assert!(f.doc(cx).blocks[0].content.body.is_empty());
+    f.op(cx, Op::Show(0));
+    f.op(cx, Op::Backlinks(true));
+    assert!(f.update(cx, |h, _, _| h.menu.as_ref().unwrap().items.is_empty()));
+}
+#[gpui::test]
+fn block_link_flow(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "A");
+    cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            "左\n    同名\n右\n    同名".into(),
+        ))
+    });
+    f.keys(cx, "cmd-v cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    let p = a.blocks[1].id;
+    let q = a.blocks[3].id;
+    f.keys(cx, "cmd-n");
+    f.title(cx, "B");
+    f.input(cx, "((同名");
+    let labels = f.update(cx, |h, _, _| h.menu.as_ref().unwrap().items.clone());
+    assert_eq!(labels.len(), 2);
+    assert!(labels[0].1.contains("左") && labels[1].1.contains("右"));
+    f.choose(cx, Target::row(a.id, q));
+    assert_eq!(f.chip(cx), "同名");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.focus_point(cx).block, q);
+    f.keys(cx, "end");
+    f.input(cx, "!");
+    f.keys(cx, "shift-tab cmd-shift-up");
+    assert_eq!(f.focus_point(cx).block, q);
+    f.op(cx, Op::Backlinks(true));
+    assert!(f.update(cx, |h, _, _| h.menu.as_ref().unwrap().items.is_empty()));
+    f.op(cx, Op::Backlinks(false));
+    f.choose(cx, Target::row(b.id, b.blocks[0].id));
+    assert_eq!(f.chip(cx), "同名!");
+    f.keys(cx, "right cmd-l");
+    assert_eq!(f.focus_point(cx).block, q);
+    f.keys(cx, "cmd-shift-backspace cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    assert!(f.chip(cx).contains("失效"));
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.doc(cx).id, b.id);
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-z cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.op(cx, Op::Show(1));
+    assert_eq!(f.chip(cx), "同名!");
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-shift-z cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    f.title(cx, "B2");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    let tab = usize::from(f.doc(cx).id == b.id);
+    f.op(cx, Op::Show(tab));
+    f.select(cx, Selection::caret(Point::new(p, 0)));
+    f.op(cx, Op::Backlinks(false));
+    assert!(f.update(cx, |h, _, _| h.menu.as_ref().unwrap().items.is_empty()));
+    f.keys(cx, "escape end enter");
+    f.input(cx, "同名");
+    assert_ne!(f.focus_point(cx).block, q);
+    f.op(cx, Op::Show(1 - tab));
+    assert!(f.chip(cx).contains("失效"));
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.doc(cx).id, b.id);
+}
+
+#[gpui::test]
+fn link_dependencies_and_copy(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "来源");
+    f.keys(cx, "cmd-shift-l cmd-n cmd-v");
+    assert!(f.doc(cx).blocks[0].content.body.is_empty());
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    f.keys(cx, "cmd-c");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().unwrap().text())
+            .unwrap(),
+        "来源"
+    );
+    f.keys(cx, "cmd-shift-l");
+    assert_eq!(
+        cx.update(|cx| cx.read_from_clipboard().unwrap().text())
+            .unwrap(),
+        format!("(({}))", a.blocks[0].id)
+    );
+    f.op(cx, Op::Show(1));
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.chip(cx), "来源");
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-shift-backspace cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    assert!(f.chip(cx).contains("失效"));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        let s = h.disk.store.as_ref().unwrap().snapshot().unwrap();
+        assert_eq!(s.docs[&b.id], b);
+        assert!(s.docs[&a.id].blocks.is_empty());
+    });
+    f.keys(cx, "cmd-o");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Open)));
+    f.keys(cx, "escape");
+    assert!(f.chip(cx).contains("失效"));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.workspace.documents().find(|d| d.id == b.id).unwrap(), &b)
+    });
+}
+#[gpui::test]
+fn cyclic_links_and_rename_history(cx: &mut TestAppContext) {
+    use libraline_core::graph::{Graph, Target};
+    let f = Fixture::new(cx);
+    f.title(cx, "最初");
+    f.title(cx, "现在");
+    f.keys(cx, "cmd-n");
+    f.title(cx, "最初");
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).title, "现在");
+    f.input(cx, "甲");
+    f.keys(cx, "enter");
+    f.input(cx, "乙");
+    let d = f.doc(cx);
+    let x = d.blocks[0].id;
+    let y = d.blocks[1].id;
+    f.input(cx, "((甲");
+    f.choose(cx, Target::row(d.id, x));
+    f.select(cx, Selection::caret(Point::new(x, 1)));
+    f.input(cx, "((乙");
+    f.choose(cx, Target::row(d.id, y));
+    let d = f.doc(cx);
+    let g = Graph::new(std::iter::once(&d));
+    for (a, b) in [(x, y), (y, x)] {
+        assert_eq!(
+            g.backlinks(Target::row(d.id, a)),
+            [Target::row(d.id, b)].into()
+        );
+        assert!(g.visible(&d.block(a).unwrap().content.body).chars().count() < 10);
+    }
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.focus_point(cx).block, y);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.focus_point(cx).block, x);
+}
+
+#[gpui::test]
+fn reject_failed_source_then_discard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "B");
+    f.input(cx, "已有内容");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "不可提交");
+    f.update(cx, |h, _, cx| {
+        let v = h.active().id;
+        let d = h.workspace.session(v).unwrap().doc();
+        h.workspace
+            .edit(
+                v,
+                d.revision,
+                vec![Edit::Replace(
+                    d.blocks[0].id,
+                    0..0,
+                    Body(vec![libraline_core::Span::Page {
+                        document: Id::encode([53; 12]),
+                        label: "缺失".into(),
+                    }]),
+                )],
+            )
+            .unwrap();
+        h.sync(cx);
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    f.op(cx, Op::Show(0));
+    f.input(cx, "((不可提交");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.status.contains("先保存")));
+    f.keys(cx, "escape cmd-o");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Open)));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), b);
+    assert_eq!(f.update(cx, |h, _, _| h.tabs.len()), 1);
+}
+#[gpui::test]
+fn stale_undo_after_remove(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "target");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-shift-l cmd-n cmd-v cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-shift-backspace cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    assert!(f.chip(cx).contains("失效"));
+    f.op(cx, Op::RemoveRef);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let clean = f.doc(cx);
+    assert!(!f.dirty(cx));
+    f.keys(cx, "cmd-z cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    assert!(f.chip(cx).contains("失效"));
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .disk
+            .store
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .docs[&clean.id]
+            .clone()),
+        clean
+    );
+}
+#[gpui::test]
+fn long_jump_to_block(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    let lines = (1..=150)
+        .map(|i| format!("target {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    let id = a.blocks[130].id;
+    f.select(cx, Selection::caret(Point::new(a.blocks[0].id, 0)));
+    f.keys(cx, "cmd-n");
+    f.input(cx, "((target 131");
+    f.keys(cx, "enter cmd-l");
+    assert_eq!(f.focus_point(cx).block, id);
+    f.draw(cx);
+    f.draw(cx);
+    let y = f.update(cx, |h, _, cx| {
+        h.active()
+            .map
+            .position(h.active().view.read(cx), id, 0.)
+            .unwrap()
+            - h.active().y
+    });
+    assert!((0.0..800.0).contains(&y), "offset {y}");
+}
+
+#[gpui::test]
+fn durable_rename_conflict(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "甲");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "乙");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    f.op(cx, Op::Show(0));
+    f.title(cx, "丙");
+    f.op(cx, Op::Show(1));
+    f.title(cx, "甲");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    assert_eq!(f.doc(cx).title, "甲");
+    f.update(cx, |h, _, _| {
+        let snap = h.disk.store.as_ref().unwrap().snapshot().unwrap();
+        assert_eq!(snap.docs[&a.id], a);
+        assert_eq!(snap.docs[&b.id], b);
+    });
+    f.op(cx, Op::Show(0));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Show(1));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        for doc in h.workspace.documents() {
+            assert_eq!(doc.title, if doc.id == a.id { "丙" } else { "甲" })
+        }
+    });
+}
+#[gpui::test]
+fn focused_origin_survives_target_edit(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "X");
+    f.keys(cx, "enter");
+    f.input(cx, "Y");
+    f.keys(cx, "cmd-shift-l");
+    let d = f.doc(cx);
+    let x = d.blocks[0].id;
+    let y = d.blocks[1].id;
+    f.select(cx, Selection::caret(Point::new(x, 1)));
+    f.keys(cx, "cmd-v cmd-.");
+    let before = f.focus_point(cx);
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.focus_point(cx).block, y);
+    f.input(cx, "new");
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.focus_point(cx), before);
+    assert_eq!(f.update(cx, |h, _, _| h.active().root), Some(x));
+    assert_eq!(f.doc(cx).blocks[1].content.body.plain(), "newY");
+}
+#[gpui::test]
+fn matrix_a_last_undo_and_reopen(cx: &mut TestAppContext) {
+    use libraline_core::graph::{Graph, Target};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "同名");
+    f.keys(cx, "enter");
+    f.input(cx, "同名");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    let p = a.blocks[0].id;
+    let q = a.blocks[1].id;
+    f.keys(cx, "cmd-shift-l cmd-n cmd-v cmd-s");
+    f.settle(cx);
+    let b = f.doc(cx);
+    f.keys(cx, "cmd-l");
+    f.title(cx, "改名");
+    f.keys(cx, "cmd-shift-up");
+    for (key, live) in [
+        ("", true),
+        ("cmd-shift-backspace", false),
+        ("cmd-z", true),
+        ("cmd-shift-z", false),
+        ("cmd-z", true),
+    ] {
+        if !key.is_empty() {
+            f.keys(cx, key)
+        }
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        assert!(!f.dirty(cx));
+        f.update(cx, |h, _, _| {
+            let g = Graph::new(h.workspace.documents());
+            assert!(g.backlinks(Target::row(a.id, p)).is_empty());
+            assert_eq!(g.exists(Target::row(a.id, q)), live);
+        });
+        f.op(cx, Op::Show(1));
+        assert_eq!(f.chip(cx).contains("失效"), !live);
+        f.keys(cx, "cmd-l");
+        if live {
+            assert_eq!(f.focus_point(cx).block, q)
+        } else {
+            assert_eq!(f.doc(cx).id, b.id);
+            f.op(cx, Op::Show(0))
+        }
+    }
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    if f.doc(cx).id != b.id {
+        f.op(cx, Op::Show(1))
+    }
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.focus_point(cx).block, q);
+    f.update(cx, |h, _, _| {
+        assert!(
+            Graph::new(h.workspace.documents())
+                .backlinks(Target::row(a.id, p))
+                .is_empty()
+        )
+    });
+}
+#[gpui::test]
+fn nested_jump_scroll(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (1..=140)
+        .map(|i| format!("Row {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    f.select(cx, Selection::caret(Point::new(d.blocks[0].id, 0)));
+    f.keys(cx, "cmd-shift-l");
+    f.select(cx, Selection::caret(Point::new(d.blocks[72].id, 7)));
+    f.keys(cx, "cmd-v");
+    let at = f.focus_point(cx);
+    let start = f.update(cx, |h, _, _| h.active().y);
+    assert!(start > 0.);
+    f.keys(cx, "cmd-. cmd-l cmd-.");
+    assert_eq!(f.focus_point(cx).block, d.blocks[0].id);
+    f.keys(cx, "cmd-, cmd-, cmd-,");
+    f.draw(cx);
+    f.draw(cx);
+    assert_eq!(f.focus_point(cx), at);
+    let end = f.update(cx, |h, _, _| h.active().y);
+    assert!((start - end).abs() < 25., "{start} -> {end}");
+}
+#[gpui::test]
+fn pasted_reference_stays_in_subtree(cx: &mut TestAppContext) {
+    use libraline_core::graph::{Graph, Target};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "P");
+    f.keys(cx, "enter tab");
+    f.input(cx, "Q");
+    let a = f.doc(cx);
+    f.keys(cx, "cmd-shift-l");
+    f.select(cx, Selection::caret(Point::new(a.blocks[0].id, 1)));
+    f.keys(cx, "cmd-v cmd-shift-c cmd-n cmd-v");
+    let b = f.doc(cx);
+    assert_eq!(b.blocks.len(), 2);
+    let copy = Target::row(b.id, b.blocks[1].id);
+    assert_ne!(copy.block, Some(a.blocks[1].id));
+    assert_eq!(
+        Target::of(b.blocks[0].content.body.0.last().unwrap()),
+        Some(copy)
+    );
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.op(cx, Op::Show(0));
+    f.select(cx, Selection::caret(Point::new(a.blocks[1].id, 0)));
+    f.keys(cx, "cmd-shift-l");
+    f.op(cx, Op::Show(1));
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.doc(cx), b);
+    f.select(cx, Selection::caret(Point::new(b.blocks[0].id, 2)));
+    f.op(cx, Op::Alias);
+    f.input(cx, "引用别名");
+    f.keys(cx, "enter cmd-l");
+    assert_eq!(f.focus_point(cx).block, b.blocks[1].id);
+    f.keys(cx, "cmd-,");
+    f.op(cx, Op::RemoveRef);
+    f.update(cx, |h, _, _| {
+        assert!(
+            Graph::new(h.workspace.documents())
+                .backlinks(copy)
+                .is_empty()
+        )
+    });
+}
+#[gpui::test]
+fn jump_same_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    let lines = (1..=150)
+        .map(|i| format!("target {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    let id = a.blocks[130].id;
+    f.select(cx, Selection::caret(Point::new(id, 0)));
+    f.update(cx, |h, _, cx| {
+        h.active()
+            .view
+            .update(cx, |v, cx| projection::scroll_to(v, 0., cx))
+    });
+    assert!(f.update(cx, |h, _, _| h.active().y) < 10.);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "((target 131");
+    f.keys(cx, "enter cmd-l");
+    assert_eq!(f.focus_point(cx).block, id);
+    f.draw(cx);
+    f.draw(cx);
+    let y = f.update(cx, |h, _, cx| {
+        h.active()
+            .map
+            .position(h.active().view.read(cx), id, 0.)
+            .unwrap()
+            - h.active().y
+    });
+    assert!((0.0..800.0).contains(&y), "offset {y}");
+}
+
+#[gpui::test]
+fn backlink_same_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "来源");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-n");
+    let lines = (1..=150)
+        .map(|i| format!("source {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    let id = f.doc(cx).blocks[130].id;
+    f.select(cx, Selection::caret(Point::new(id, 0)));
+    f.input(cx, "((来源");
+    f.keys(cx, "enter home");
+    assert_eq!(f.focus_point(cx), Point::new(id, 0));
+    f.update(cx, |h, _, cx| {
+        h.active()
+            .view
+            .update(cx, |v, cx| projection::scroll_to(v, 0., cx))
+    });
+    assert!(f.update(cx, |h, _, _| h.active().y) < 10.);
+    f.op(cx, Op::Show(0));
+    f.op(cx, Op::Backlinks(false));
+    f.keys(cx, "enter");
+    assert_eq!(f.focus_point(cx).block, id);
+    f.draw(cx);
+    f.draw(cx);
+    let y = f.update(cx, |h, _, cx| {
+        h.active()
+            .map
+            .position(h.active().view.read(cx), id, 0.)
+            .unwrap()
+            - h.active().y
+    });
+    assert!((0.0..800.0).contains(&y), "offset {y}");
+}

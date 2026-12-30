@@ -1,6 +1,7 @@
 //! Work Note model. Only Document is content. Sessions, history and views are transient.
 mod edit;
 mod format;
+pub mod graph;
 pub use format::Format;
 mod id;
 mod session;

@@ -42,6 +42,19 @@ pub fn register(cx: &mut App) {
     ]);
 }
 impl Desktop {
+    fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.active().marked {
+            return;
+        }
+        if let Some(m) = &mut self.menu {
+            let n = m.items.len();
+            if n > 0 {
+                m.index = (m.index + if down { 1 } else { n - 1 }) % n;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         let key = k.key.as_str();
@@ -95,7 +108,28 @@ impl Desktop {
         if self.active().marked {
             return;
         }
+        if !cmd && let Some(menu) = &mut self.menu {
+            let n = menu.items.len();
+            match key {
+                "escape" => self.menu = None,
+                "enter" => {
+                    let i = menu.index;
+                    if n > 0 {
+                        self.act(Op::Choose(i), w, cx)
+                    }
+                }
+                "up" if n > 0 => menu.index = (menu.index + n - 1) % n,
+                "down" if n > 0 => menu.index = (menu.index + 1) % n,
+                _ => return,
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let op = match (cmd, shift, key) {
+            (true, false, "l") => Op::Follow,
+            (true, true, "l") => Op::CopyRef,
+
             (true, false, "s") => Op::Save,
             (true, false, "o") => Op::OpenWorkspace,
             (true, false, "k") => Op::Link,
@@ -237,6 +271,12 @@ impl Render for Desktop {
             .text_color(rgb(0x263b49))
             .font_family("PingFang SC")
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(
+                cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, _, cx| h.cycle_menu(true, cx)),
+            )
+            .capture_action(
+                cx.listener(|h, _: &gpui_rich::gpui::view::MoveUp, _, cx| h.cycle_menu(false, cx)),
+            )
             .capture_action(cx.listener(Self::backspace))
             .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Indent, w, cx| {
@@ -400,7 +440,53 @@ impl Render for Desktop {
                 .child(button("替代文本", ImageAlt, false, cx))
                 .child(button("粘贴", Paste, false, cx))
                 .child(button("粘贴纯文本", Plain, false, cx));
+            let media = media
+                .child(button("复制引用", CopyRef, false, cx))
+                .child(button("打开引用", Follow, false, cx))
+                .child(button("别名", Alias, false, cx))
+                .child(button("移除引用", RemoveRef, false, cx))
+                .child(button("块反链", Backlinks(false), false, cx))
+                .child(button("页反链", Backlinks(true), false, cx))
+                .child(button("返回 ⌘,", Back, false, cx));
             root = root.child(title).child(tools).child(formats).child(media);
+            if let Some(m) = &self.menu {
+                let mut list = div()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(0xf0f6fa))
+                    .px_3()
+                    .text_sm()
+                    .child(format!(
+                        "{} · {} 项   ↑↓ 选择   ↵ 确定   Esc 取消",
+                        m.heading,
+                        m.items.len()
+                    ));
+                for (i, (_, label, allowed)) in m
+                    .items
+                    .iter()
+                    .enumerate()
+                    .skip(m.index.saturating_sub(2))
+                    .take(4)
+                {
+                    list = list.child(bar().id(("option", i)).overflow_x_scroll().child(button(
+                        format!(
+                            "{}  {}{}",
+                            i + 1,
+                            if *allowed {
+                                ""
+                            } else {
+                                "请先保存来源 · "
+                            },
+                            label
+                        ),
+                        Choose(i),
+                        i == m.index,
+                        cx,
+                    )));
+                }
+                root = root.child(list);
+            }
+
             if let Some(Kind::Source {
                 category,
                 label,

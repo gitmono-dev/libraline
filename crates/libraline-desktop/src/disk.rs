@@ -182,6 +182,8 @@ impl Desktop {
         self.tab = 0;
         self.side = 0;
         self.clipboard = None;
+        self.menu = None;
+        self.returns.clear();
         self.prune = false;
         self.disk = Disk {
             store: Some(store),

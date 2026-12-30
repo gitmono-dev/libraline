@@ -83,6 +83,7 @@ fn render(source: &str) -> Option<Raster> {
 }
 #[derive(Default)]
 pub struct Assets {
+    pub labels: BTreeMap<(libraline_core::graph::Target, String), String>,
     pub provider: Arc<MemoryAssetProvider>,
     pub images: BTreeMap<String, Raster>,
     math: BTreeMap<String, Option<Raster>>,
@@ -120,7 +121,12 @@ impl Assets {
                     || missing(format!("公式错误 · {source}")),
                     |r| r.object(source, true),
                 ),
-            _ => missing(s.label().to_owned()),
+            _ => missing(
+                libraline_core::graph::Target::of(s)
+                    .and_then(|t| self.labels.get(&(t, s.label().to_owned())))
+                    .cloned()
+                    .unwrap_or_else(|| s.label().to_owned()),
+            ),
         }
     }
 }

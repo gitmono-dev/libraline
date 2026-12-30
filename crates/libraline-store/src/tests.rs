@@ -53,7 +53,7 @@ fn doc(n: u8) -> Document {
     };
     Document {
         id,
-        title: "中文".into(),
+        title: format!("中文 {n}"),
         revision: 1,
         blocks: vec![Arc::new(block), Arc::new(child), Arc::new(code)],
     }

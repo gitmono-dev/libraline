@@ -199,6 +199,19 @@ impl Session {
     pub fn view_count(&self) -> usize {
         self.views.len()
     }
+    pub fn history_title(&self, undo: bool) -> Option<&str> {
+        let batch = if undo {
+            self.undo.last()
+        } else {
+            self.redo.last()
+        }?;
+        let change = if undo {
+            batch.changes.first()
+        } else {
+            batch.changes.last()
+        }?;
+        Some(change.snapshot.title.as_str())
+    }
     pub fn history(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())
     }

@@ -354,6 +354,10 @@ macOS Chrome，Roam 内置 Help 显示版本 `0.13.14-189ee8f2`。使用独立�
 
 基线 LL-06 提交 0c5a36e63660428494c4dab84b7abcf6d1e9aaa188f859acded49c0502eb8925。第一轮清单 51b31c47d5c41797ac0083fecd4ab88fffdc1c0d016bb43cc5344725872b62df，隔离 Codex 与本机 agy Gemini Neon High 同版 PASS。macOS arm64、Xcode，冻结副本 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings，cargo test --locked --offline --workspace 和 --release 分别 83/83、82/82，另用 Release 重复三轮 matrix_h。每轮独立文档 8×50 全部成功，共享修订 50 成功、350 冲突，核对每笔回执和重开内容。64 个排队位置、超时拒绝、写入中暂时无回执后成功、进程退出重放、同 ID 异内容、世代隔离和磁盘故障停收均通过。GPUI 测试窗口验证写入满两秒显示待确认，期间继续编辑并关栏，确认后仍保留新草稿。无真实 Agent。见[验证说明](../crates/libraline-store/README.md)。LL-10 核验桌面待确认状态并关注大图查证时的输入延迟。
 
+### LL-07 · 2026-12-30 08:10:17 UTC
+
+基线 LL-06a 提交 9a83d59e141b0361f22c3a61774fe3f58a81ca8e605c042ce9a6a82f2dfd3eca。第四轮清单 d4bc7067aa5b1511c2ea83e7feb58309ee49ae8c44db78a93714b0d60e625d70，隔离 Codex 与本机 agy Gemini Neon High 同版 PASS。前三轮修正落盘重名、同页目标编辑和多次聚焦后返回位置、复制子树内部引用、选区相同但目标已滚离窗口时的正反向跳转。macOS arm64、Xcode，冻结副本 cargo fmt --check、cargo clippy --locked --offline --all-targets -- -D warnings、cargo test --locked --offline --workspace 和 --release，Debug 98 项，Release 97 项全通过。另用 Release 重复三次 5 项 GPUI 窗口用例，含矩阵 A、子树与视口。矩阵 I 复测未存来源、提交前删目标、已提交边失效后重开与删除边保存再撤销的拒绝分支。关闭丢弃由测试窗口释放句柄重开模拟，LL-10 复核真实目录与关闭对话、候选、复制、焦点、反链与长页滚动，见[桌面说明](../crates/libraline-desktop/README.md)。
+
 ## 里程碑结论
 
 - Markdown 与 LibraLine 成品的对照结果尚未采集。预计风险包括候选编辑器预发布接口变化、输入法差异及redb 写入排队及富文本恢复差异，分别由 LL-02、03、05a、05b、06、06a 验证。

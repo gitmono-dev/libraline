@@ -393,6 +393,14 @@ fn save(
         old.as_ref().map(|h| h.revision) == q.base && q.base.is_none_or(|v| v < d.revision),
         "修订冲突，请重载或另存"
     );
+    ensure!(!d.title.trim().is_empty(), "标题不能为空");
+    for item in tx.open_table(DOCS)?.iter()? {
+        let (k, v) = item?;
+        ensure!(
+            k.value() == id || decode::<Header>(v.value())?.title.trim() != d.title.trim(),
+            "标题已存在，请先保存原页面的改名或更换标题"
+        );
+    }
     let live: Set<_> = d.blocks.iter().map(|b| b.id).collect();
     ensure!(
         live.is_subset(&q.issued) && !q.issued.contains(&d.id),
@@ -766,5 +774,23 @@ impl Store {
     /// Test-only barrier. The transaction is never exposed and aborts on drop.
     pub fn pause(&self) -> impl Drop + use<> {
         self.db.begin_write().unwrap()
+    }
+}
+
+impl Store {
+    /// Live committed IDs only. Do not infer visibility from the issued-ID table.
+    pub fn targets(&self) -> Result<Set<libraline_core::graph::Target>> {
+        use libraline_core::graph::Target;
+        let tx = self.db.begin_read()?;
+        let mut targets = Set::new();
+        for item in tx.open_table(CHILDREN)?.iter()? {
+            let (k, v) = item?;
+            let doc = k.value().parse()?;
+            targets.insert(Target::page(doc));
+            for (_, b) in decode::<Vec<(Option<Id>, Id)>>(v.value())? {
+                targets.insert(Target::row(doc, b));
+            }
+        }
+        Ok(targets)
     }
 }
