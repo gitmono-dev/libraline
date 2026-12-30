@@ -65,6 +65,16 @@ const ENTRIES: &[Entry] = &[
     ("打开工作区", "open workspace", Op::OpenWorkspace),
     ("导出 Markdown", "export md", Op::Export),
     ("备份", "backup", Op::Backup),
+    (
+        "委派",
+        "delegate agent",
+        Op::Delegate(delegation::Choice::Start),
+    ),
+    (
+        "锁定协作",
+        "lock collaboration",
+        Op::Delegate(delegation::Choice::Lock),
+    ),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
 ];

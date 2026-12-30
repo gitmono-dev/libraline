@@ -1,4 +1,5 @@
 mod commands;
+mod delegation;
 mod disk;
 mod links;
 #[cfg(target_os = "macos")]
@@ -40,6 +41,7 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Delegate(delegation::Choice),
     Commands { typed_slash: bool },
     Execute(usize),
     LiteralSlash(&'static str),
@@ -113,6 +115,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    delegation: Option<delegation::Panel>,
     #[cfg(target_os = "macos")]
     measurement: Option<measure::Measurement>,
     menu: Option<links::Menu>,
@@ -148,6 +151,7 @@ impl Desktop {
         let mut this = Self {
             #[cfg(target_os = "macos")]
             measurement: None,
+            delegation: None,
             menu: None,
             returns: vec![],
             disk: Disk::default(),
@@ -487,6 +491,9 @@ impl Desktop {
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.status.clear();
+        if !matches!(op, Op::Delegate(_)) {
+            self.delegation = None;
+        }
         if !matches!(op, Op::DiscardAll | Op::SaveDirty) {
             self.disk.confirm = None;
         }
@@ -653,6 +660,11 @@ impl Desktop {
         }
         let mut ops = vec![];
         match op {
+            Delegate(choice) => {
+                if let Err(e) = self.delegate(choice) {
+                    self.status = format!("{e:#}");
+                }
+            }
             New => unreachable!(),
             Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
             Execute(_) | LiteralSlash(_) | CommandPage(_) => return Err(Error::Stale),

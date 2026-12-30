@@ -561,6 +561,15 @@ use std::{
     time::{Duration, Instant},
 };
 const LIMIT: Duration = Duration::from_secs(2);
+enum Work {
+    Body(Job),
+    Action {
+        identity: Identity,
+        doc: Id,
+        event: Box<libraline_core::access::Event>,
+        reply: mpsc::Sender<Result<u64>>,
+    },
+}
 struct Job {
     enqueued: Instant,
     started: Arc<OnceLock<Instant>>,
@@ -612,9 +621,10 @@ fn fatal(e: &anyhow::Error) -> bool {
 }
 
 pub struct Store {
+    delivery: Arc<std::sync::Mutex<()>>,
     schema: u32,
     stopped: Arc<AtomicBool>,
-    sender: Option<mpsc::SyncSender<Job>>,
+    sender: Option<mpsc::SyncSender<Work>>,
     worker: Option<thread::JoinHandle<WriterState>>,
     recovery: WriterState,
     db: Option<Arc<Database>>,
@@ -724,6 +734,7 @@ impl Store {
         let db = Arc::new(db);
         let (identity, _) = read(&db)?;
         let mut store = Self {
+            delivery: Default::default(),
             schema: journal::metadata(&db)?.schema,
             stopped: Arc::new(AtomicBool::new(true)),
             sender: None,
@@ -738,14 +749,36 @@ impl Store {
     }
     fn launch(&mut self, db: Arc<Database>) -> Result<()> {
         let mut state = self.recovery.clone();
-        let (sender, rx) = mpsc::sync_channel::<Job>(64);
+        let (sender, rx) = mpsc::sync_channel::<Work>(64);
         let writer = db.clone();
+        let delivery = self.delivery.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let halted = stopped.clone();
         let worker = thread::Builder::new()
             .name("libraline-store".into())
             .spawn(move || {
-                for job in rx {
+                for work in rx {
+                    let _exclusive = delivery.lock().unwrap_or_else(|e| e.into_inner());
+                    let job = match work {
+                        Work::Body(job) => job,
+                        Work::Action {
+                            identity,
+                            doc,
+                            event,
+                            reply,
+                        } => {
+                            let result = if halted.load(Ordering::Acquire) {
+                                Err(anyhow::anyhow!("写入故障"))
+                            } else {
+                                journal::record(&writer, identity, doc, *event)
+                            };
+                            if result.as_ref().is_err_and(fatal) {
+                                halted.store(true, Ordering::Release);
+                            }
+                            let _ = reply.send(result);
+                            continue;
+                        }
+                    };
                     let result = if halted.load(Ordering::Acquire) {
                         Err(anyhow::anyhow!("写入故障，未提交"))
                     } else if job.enqueued.elapsed() > LIMIT {
@@ -857,6 +890,29 @@ impl Store {
         }
         Ok(receipt)
     }
+    /// Hold the same barrier as the writer while checking and handing off
+    /// data. Callbacks must be bounded and cannot enqueue synchronous writes.
+    pub fn with_committed<T>(&self, read: impl FnOnce(&journal::History) -> T) -> Result<T> {
+        let _exclusive = self
+            .delivery
+            .lock()
+            .map_err(|_| anyhow::anyhow!("交付中断"))?;
+        Ok(read(&self.history(None)?))
+    }
+    pub fn record(&self, doc: Id, event: libraline_core::access::Event) -> Result<u64> {
+        let (reply, rx) = mpsc::channel();
+        self.sender
+            .as_ref()
+            .context("已关闭")?
+            .try_send(Work::Action {
+                identity: self.identity,
+                doc,
+                event: Box::new(event),
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("写入不可用"))?;
+        rx.recv()?
+    }
     pub fn submit(&self, q: Request) -> Result<Ticket> {
         ensure!(
             !self.stopped.load(Ordering::Acquire),
@@ -865,12 +921,16 @@ impl Store {
         let request = Arc::new(q);
         let started = Arc::new(OnceLock::new());
         let (reply, rx) = async_channel::bounded(1);
-        match self.sender.as_ref().context("已关闭")?.try_send(Job {
-            enqueued: Instant::now(),
-            request: request.clone(),
-            started: started.clone(),
-            reply,
-        }) {
+        match self
+            .sender
+            .as_ref()
+            .context("已关闭")?
+            .try_send(Work::Body(Job {
+                enqueued: Instant::now(),
+                request: request.clone(),
+                started: started.clone(),
+                reply,
+            })) {
             Ok(()) => Ok(Ticket {
                 request,
                 started,

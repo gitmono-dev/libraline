@@ -3130,3 +3130,46 @@ fn upgrade_keeps_the_open_draft(cx: &mut TestAppContext) {
         assert_eq!(target.path().join(libraline_store::FILE).exists(), !cancel);
     }
 }
+
+#[gpui::test]
+fn delegate_conversion_preview_copy_and_lock(cx: &mut TestAppContext) {
+    use delegation::Choice::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "交付检查");
+    let before = f.doc(cx);
+    for choice in [Start, Cancel] {
+        f.op(cx, Op::Delegate(choice))
+    }
+    assert_eq!(before, f.doc(cx));
+    for choice in [Start, Convert, Start] {
+        f.op(cx, Op::Delegate(choice))
+    }
+    assert!(f.update(cx, |h, _, _| h.delegation.is_none()));
+    let task = f.doc(cx).blocks[0].clone();
+    assert_eq!(task.id, before.blocks[0].id);
+    assert_eq!(task.content.body, before.blocks[0].content.body);
+    assert_eq!(task.content.kind, Kind::Task { done: false });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    for choice in [Start, Write, Duration(600), Approve] {
+        f.op(cx, Op::Delegate(choice))
+    }
+    let service = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let h = service.history(None).unwrap();
+    let g = h.access.grants.values().next().unwrap();
+    assert!(g.write);
+    assert_eq!(g.expires - g.issued, 600);
+    assert_eq!(g.clips[0].text, "交付检查");
+    f.keys(cx, "cmd-shift-c cmd-v cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    assert_eq!(d.blocks.len(), 2);
+    assert_ne!(d.blocks[0].id, d.blocks[1].id);
+    let after = service.history(None).unwrap();
+    assert_eq!(after.access.grants, h.access.grants);
+    f.op(cx, Op::Delegate(Lock));
+    f.op(cx, Op::Delegate(End(g.id)));
+    assert!(service.history(None).unwrap().access.ended.contains(&g.id));
+}

@@ -1,0 +1,136 @@
+//! Durable owner decisions. Possessing a historical grant never opens a session.
+use crate::{Block, Document, Id, Kind, Span, Style, revision::Versions};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap as Map, BTreeSet as Set};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Clip {
+    pub block: Id,
+    pub revision: u64,
+    pub text: String,
+    pub task: bool,
+}
+pub fn excerpt(b: &Block) -> Option<String> {
+    if matches!(b.content.kind, Kind::Source { .. })
+        || matches!(b.content.style, Style::Code { .. })
+    {
+        return None;
+    }
+    let mut out = String::new();
+    for span in &b.content.body.0 {
+        match span {
+            Span::Text(t, m) if m.href.is_none() && !m.code => out.push_str(t),
+            Span::Break => out.push('\n'),
+            _ if !out.ends_with(char::is_whitespace) => out.push(' '),
+            _ => {}
+        }
+    }
+    let text = out.trim();
+    // Plain pasted locators may never become a route around attachment filtering.
+    if text.is_empty()
+        || text.len() > 8192
+        || text.contains(['/', '\\'])
+        || text.to_ascii_lowercase().contains("file:")
+        || text.contains("://")
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub id: Id,
+    pub generation: Id,
+    pub actor: Id,
+    pub document: Id,
+    pub task: Id,
+    pub issued: u64,
+    pub expires: u64,
+    pub write: bool,
+    pub clips: Vec<Clip>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    Approve(Grant),
+    End(Id),
+}
+#[derive(Default)]
+pub struct Access {
+    pub grants: Map<Id, Grant>,
+    pub ended: Set<Id>,
+    pub catalog: Map<(Id, u64), Clip>,
+}
+impl Access {
+    pub fn observe(&mut self, d: &Document, v: &Versions) {
+        for b in &d.blocks {
+            if let (Some(text), Some(revision)) = (excerpt(b), v.block(b.id)) {
+                self.catalog
+                    .entry((b.id, revision))
+                    .or_insert_with(|| Clip {
+                        block: b.id,
+                        revision,
+                        text,
+                        task: matches!(b.content.kind, Kind::Task { done: false }),
+                    });
+            }
+        }
+        for g in self.grants.values().filter(|g| g.document == d.id) {
+            if !d
+                .block(g.task)
+                .is_ok_and(|b| matches!(b.content.kind, Kind::Task { done: false }))
+            {
+                self.ended.insert(g.id);
+            }
+        }
+    }
+    pub fn choices(&self, d: &Document) -> Vec<Clip> {
+        self.catalog
+            .values()
+            .filter(|c| d.block(c.block).is_ok())
+            .cloned()
+            .collect()
+    }
+    pub fn valid(&self, g: &Grant, d: &Document, v: &Versions) -> bool {
+        let mut pins = Set::new();
+        g.document == d.id
+            && g.expires > g.issued
+            && g.expires - g.issued <= 28800
+            && g.clips.len() <= 64
+            && g.clips
+                .first()
+                .is_some_and(|c| c.task && c.block == g.task && Some(c.revision) == v.block(g.task))
+            && g.clips.iter().all(|c| {
+                pins.insert((c.block, c.revision))
+                    && d.block(c.block).is_ok()
+                    && self.catalog.get(&(c.block, c.revision)) == Some(c)
+            })
+    }
+    pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
+        match event {
+            Event::Approve(g) => {
+                if g.generation != generation
+                    || self.grants.contains_key(&g.id)
+                    || self.grants.values().any(|prior| {
+                        prior.actor == g.actor
+                            || (prior.generation == generation
+                                && prior.write
+                                && g.write
+                                && prior.task == g.task
+                                && !self.ended.contains(&prior.id))
+                    })
+                    || !self.valid(&g, d, v)
+                {
+                    return false;
+                }
+                self.grants.insert(g.id, g);
+                true
+            }
+            Event::End(id) => {
+                self.grants.get(&id).is_some_and(|g| g.document == d.id) && self.ended.insert(id)
+            }
+        }
+    }
+}

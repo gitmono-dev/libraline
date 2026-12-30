@@ -1,4 +1,5 @@
 //! Local owner entry point. The MCP bridge must never hold a Store.
+pub mod policy;
 use anyhow::Result;
 use libraline_core::Session;
 use libraline_store::{Identity, Receipt, Request, Store, Ticket, journal::History};
@@ -6,16 +7,19 @@ use std::{collections::BTreeMap, path::Path};
 
 pub struct NoteService {
     store: Store,
+    live: std::sync::Mutex<policy::Live>,
 }
 
 impl NoteService {
     pub fn create(dir: &Path) -> Result<Self> {
         Ok(Self {
+            live: Default::default(),
             store: Store::create_v2(dir)?,
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
         Ok(Self {
+            live: Default::default(),
             store: Store::open_v2(dir)?,
         })
     }
@@ -37,6 +41,7 @@ impl NoteService {
         self.store.confirm(request)
     }
     pub fn recover(&mut self) -> Result<Option<(Option<u64>, Receipt)>> {
+        self.lock_access();
         self.store.recover()
     }
 }
@@ -83,6 +88,7 @@ impl NoteService {
         fault: std::sync::Arc<std::sync::atomic::AtomicI32>,
     ) -> Result<Self> {
         Ok(Self {
+            live: Default::default(),
             store: Store::open_with_fault(dir, fault)?,
         })
     }

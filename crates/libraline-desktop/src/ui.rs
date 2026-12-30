@@ -527,6 +527,90 @@ impl Render for Desktop {
         if self.field.as_ref().is_some_and(|f| f.palette.is_none()) {
             return root.child(bar().text_sm().child(self.status.clone()));
         }
+        if let Some(panel) = &self.delegation {
+            use delegation::{Choice as C, Panel};
+            let mut header = bar().id("grant-header").overflow_x_scroll().child(button(
+                "取消委派预览",
+                Delegate(C::Cancel),
+                false,
+                cx,
+            ));
+            match panel {
+                Panel::Locked(grants) => {
+                    header = header.child("已锁定 · 待核对的历史授权");
+                    for (id, task) in grants {
+                        header = header.child(button(
+                            format!("撤销 {id} · 任务 {task}"),
+                            Delegate(C::End(*id)),
+                            false,
+                            cx,
+                        ));
+                    }
+                    root = root.child(header);
+                }
+                Panel::Convert(..) => {
+                    header = header
+                        .child("保留原文、位置与 ID，保存后再授权")
+                        .child(button("确认转为任务", Delegate(C::Convert), true, cx));
+                    root = root.child(header);
+                }
+                Panel::Task { preview, previous } => {
+                    let g = preview.grant();
+                    header = header.child(format!("仅本机 · {}", g.actor)).child(button(
+                        "允许追加",
+                        Delegate(C::Write),
+                        g.write,
+                        cx,
+                    ));
+                    for (seconds, label) in [(600, "10 分钟"), (1800, "30 分钟"), (3600, "1 小时")]
+                    {
+                        header = header.child(button(
+                            label,
+                            Delegate(C::Duration(seconds)),
+                            g.expires - g.issued == seconds,
+                            cx,
+                        ));
+                    }
+                    header = header.child(button("批准所选版本", Delegate(C::Approve), true, cx));
+                    let mut list = div()
+                        .id("grant-options")
+                        .max_h(px(195.))
+                        .overflow_y_scroll()
+                        .px_4()
+                        .text_sm();
+                    for id in previous {
+                        list = list.child(bar().child(button(
+                            format!("结束旧委派 {id}"),
+                            Delegate(C::End(*id)),
+                            false,
+                            cx,
+                        )));
+                    }
+                    for (i, c) in preview.options().iter().enumerate() {
+                        let selected = g.clips.contains(c);
+                        let marker = if c == &g.clips[0] {
+                            "任务"
+                        } else if selected {
+                            "已选"
+                        } else {
+                            "未选"
+                        };
+                        list = list.child(
+                            div()
+                                .py_1()
+                                .child(button(
+                                    format!("{marker} · {} r{}", c.block, c.revision),
+                                    Delegate(C::Toggle(i)),
+                                    selected,
+                                    cx,
+                                ))
+                                .child(div().child(c.text.clone())),
+                        );
+                    }
+                    root = root.child(header).child(list);
+                }
+            }
+        }
         let mut panes = div().flex().flex_1().min_h_0().px_3().gap_2();
         for (i, pane) in self.tabs[self.tab].iter().enumerate() {
             let mut path = bar().text_sm().text_color(rgb(0x547382));

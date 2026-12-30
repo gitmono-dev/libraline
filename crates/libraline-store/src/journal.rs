@@ -1,6 +1,7 @@
 //! Schema 2. Immutable body transactions are authoritative; document,
 //! version, order, reference, ownership and receipt tables are caches.
 use super::*;
+use libraline_core::access::{Access, Event};
 use libraline_core::revision::Versions;
 use redb::ReadTransaction;
 
@@ -38,11 +39,15 @@ struct Entry {
     previous: String,
     millis: u64,
     actor: String,
-    save: BodySave,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save: Option<BodySave>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<(Identity, Id, Event)>,
 }
 
 #[derive(Default)]
 pub struct History {
+    pub access: Access,
     pub seq: u64,
     pub snapshot: Snapshot,
     pub versions: Map<Id, Versions>,
@@ -116,14 +121,30 @@ pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) 
             .as_millis()
             .try_into()?,
         actor: "local-owner".into(),
-        save: BodySave {
+        action: None,
+        save: Some(BodySave {
             receipt: r.clone(),
             doc: q.doc.clone(),
             issued: q.issued.clone(),
             images: q.images.keys().cloned().collect(),
             prefix: prefix.clone(),
-        },
+        }),
     };
+    write_entry(tx, entry)?;
+    put(
+        tx,
+        HEADS,
+        id.as_str(),
+        &Head {
+            doc: q.doc.clone(),
+            versions,
+            seq,
+        },
+    )
+}
+
+fn write_entry(tx: &redb::WriteTransaction, entry: Entry) -> Result<()> {
+    let seq = entry.seq;
     let key = format!("{seq:020}");
     let data = encode(&entry)?;
     ensure!(
@@ -140,20 +161,46 @@ pub(super) fn append(tx: &redb::WriteTransaction, q: &Request, r: &mut Receipt) 
             seq,
             hash: digest(&data),
         },
-    )?;
-    put(
-        tx,
-        HEADS,
-        id.as_str(),
-        &Head {
-            doc: q.doc.clone(),
-            versions,
-            seq,
-        },
     )
 }
 
+pub(super) fn record(db: &Database, identity: Identity, doc: Id, event: Event) -> Result<u64> {
+    let tx = db.begin_write()?;
+    let m = get::<Meta>(&tx, META, "workspace")?.context("缺少工作区")?;
+    ensure!(m.schema == 2 && m.identity == identity, "世代错误");
+    let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
+    let mut h = History::replay(&db.begin_read()?, None)?;
+    h.action(identity, doc, event.clone())?;
+    let entry = Entry {
+        schema: 2,
+        seq: h.seq,
+        previous: prior.hash,
+        millis: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?,
+        actor: "local-owner".into(),
+        save: None,
+        action: Some((identity, doc, event)),
+    };
+    write_entry(&tx, entry)?;
+    tx.commit()?;
+    Ok(h.seq)
+}
+
 impl History {
+    fn action(&mut self, identity: Identity, doc: Id, event: Event) -> Result<()> {
+        let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
+        ensure!(
+            self.access
+                .apply(event, d, &self.versions[&doc], identity.generation),
+            "权限事件与当前版本冲突"
+        );
+        self.seq = self.seq.checked_add(1).context("事务溢出")?;
+        self.note_revisions.insert(doc, self.seq);
+        Ok(())
+    }
+
     fn apply(&mut self, info: BodySave, identity: Identity, tx: &ReadTransaction) -> Result<()> {
         let BodySave {
             receipt,
@@ -241,6 +288,7 @@ impl History {
             self.receipts.insert(receipt.id, receipt).is_none(),
             "重复保存回执"
         );
+        self.access.observe(&doc, versions);
         self.snapshot.docs.insert(id, doc);
         self.note_revisions.insert(id, seq);
         self.seq = seq;
@@ -257,6 +305,9 @@ impl History {
         let origin = meta.get("origin")?.context("缺基线")?;
         let mut hash = digest(origin.value());
         let mut state = decode::<archive::Origin>(origin.value())?.load(tx)?;
+        for d in state.snapshot.docs.values() {
+            state.access.observe(d, &state.versions[&d.id]);
+        }
         let inherited: Vec<(u64, Id)> = decode(meta.get("inherited")?.context("缺世代")?.value())?;
         let mut seen = Set::from([m.identity.generation]);
         let mut end = 0;
@@ -290,7 +341,13 @@ impl History {
             if let Some(&(_, generation)) = ranges.peek() {
                 identity.generation = generation;
             }
-            state.apply(entry.save, identity, tx)?;
+            match (entry.save, entry.action) {
+                (Some(save), None) => state.apply(save, identity, tx)?,
+                (None, Some((binding, doc, event))) if binding == identity => {
+                    state.action(identity, doc, event)?
+                }
+                _ => bail!("事务类型或世代无效"),
+            }
             if ranges.next_if(|(last, _)| *last == seq).is_some() {
                 state.receipts.clear();
             }

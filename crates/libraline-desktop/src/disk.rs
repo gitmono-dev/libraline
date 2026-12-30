@@ -186,12 +186,16 @@ impl Desktop {
         self.menu = None;
         self.returns.clear();
         self.prune = false;
+        self.delegation = None;
+        if let Some(old) = &self.disk.store {
+            old.lock_access();
+        }
         self.disk = Disk {
             store: Some(store.into()),
             path,
             ..Default::default()
         };
-        self.status = "工作区已打开".into();
+        self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
         self.sync(cx);
         self.focus(w, cx);
         Ok(())

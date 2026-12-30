@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-14 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:09:46 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-15 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:20:31 UTC |
 
 ## 目标与事实基线
 
@@ -167,13 +167,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-15 · 绑定任务委派和可见范围
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　S 的 A、B、C 与 X 探针
 - 改动范围　core 授权模型、service/policy、store 授权事件及 desktop 委派预览；暂不对外开放
 - 验收条件
-  - [ ] 所有者可预览并批准精确块版本，A/B 各见自己，互链不扩权。
-  - [ ] 不同世代、错主体、未授权历史、过期和已撤权全部拒绝，私有别名、数量与附件不外泄。
-  - [ ] 撤权落盘前注入磁盘满并强退，恢复后旧委派不能重绑，新连接读不到旧分享。撤权事件重启后有效，复制任务不带范围，备份不含凭证。
+  - [x] 所有者可预览并批准精确块版本，A/B 各见自己，互链不扩权。
+  - [x] 不同世代、错主体、未授权历史、过期和已撤权全部拒绝，私有别名、数量与附件不外泄。
+  - [x] 撤权落盘前注入磁盘满并强退，恢复后旧委派不能重绑，新连接读不到旧分享。撤权事件重启后有效，复制任务不带范围，备份不含凭证。
 - 验证方法　固定时钟和测试主体，比较无权与缺失的完整返回，核对预览及日志。
 - 回滚　关闭所有委派，验证本地编辑与历史可读。
 
@@ -341,6 +341,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 14:50:45 UTC | LL-12 · 基线 4e4fc742bde56d6520765a417e6c7693e97b04efac2c5bcd78caf0851ad2eb14 | macOS arm64 · 同版清单 24eb9127d2dd51f661686f2fc8b2f054395fc176aebd59c6c84039e1bb7b50d7 | R1 清单 52a84133… agy PASS、Codex FAIL，复现并修复移回原位记录缺失。R2 冻结副本 fmt、Clippy、Debug 134/134、Release 132/132，含 7 个版本模型测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 14:57:43 UTC | LL-13 · 基线 0a692f351a73c567f3fd81214bf0947dad6fbc3ed086702685789ca5f42ea006 | macOS arm64 · 同版清单 c20abaa527e96a61492dceb1b973998f5327e8420fcb930da419fe0b19a1ddbe | fmt、Clippy、Debug 141/141、Release 139/139。子进程提交边界、队列满、ENOSPC、删表重建与历史图片通过，额外在隔离副本验证恢复后两份文档并发重试、重开及回执。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:09:46 UTC | LL-14 · 基线 0ffa0463b96d8cde19296c2b37b85fa3218d11a745b57c8af8b651239dbd64d6 | macOS arm64 · 同版清单 732282bffc9c1095c9d7b968f9171a5d01e1aa809d7628c9762ca3c59406636d | fmt、Clippy、Debug 145/145、Release 143/143。R1 Codex PASS，agy FAIL，补空白重名标题校验与回归、更新模块说明。R2 两种一期输入、连续两次恢复、旧回执隔离、失败不覆盖与桌面取消通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 15:20:31 UTC | LL-15 · 基线 0f57280ef2d232f0e6f8ac90bec7cde408e230eec82d0433155c6ed6888a8d32 | macOS arm64 · 同版清单 dc4c44310048f63edd89f06478921ed9f6078268f1ffdf3bdb8a8d17ee4c3080 | fmt、Clippy、Debug 150/150、Release 148/148。R1 agy PASS，Codex FAIL，修正连续隐藏附件计数，1、2、7 项预览与读取相同。R2 覆盖精确版本、错主体、过期、复制、备份、撤权 ENOSPC 后强退。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
