@@ -1,6 +1,7 @@
 //! Local owner entry point. The MCP bridge must never hold a Store.
 pub mod ipc;
 pub mod policy;
+mod query;
 use anyhow::Result;
 use libraline_core::Session;
 use libraline_store::{Identity, Receipt, Request, Store, Ticket, journal::History};

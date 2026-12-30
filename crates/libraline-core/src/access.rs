@@ -31,7 +31,17 @@ pub fn excerpt(b: &Block) -> Option<String> {
     if text.is_empty()
         || text.len() > 8192
         || text.contains(['/', '\\'])
-        || text.to_ascii_lowercase().contains("file:")
+        || [
+            "file:",
+            "data:",
+            "mailto:",
+            "libraline:",
+            "roam:",
+            "asset:",
+            "resource:",
+        ]
+        .iter()
+        .any(|scheme| text.to_ascii_lowercase().contains(scheme))
         || text.contains("://")
     {
         return None;

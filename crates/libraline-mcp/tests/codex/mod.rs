@@ -61,14 +61,20 @@ fn pinned_hosts() {
         hosts.push((c, id, home, config));
     }
     assert_ne!(hosts[0].1, hosts[1].1);
-    for (mut c, id, home, config) in hosts {
+    for (i, (mut c, id, home, config)) in hosts.into_iter().enumerate() {
         let status = c.call(
             3,
             "mcpServerStatus/list",
             json!({"threadId":id,"serverName":"ll"}),
         );
         assert_eq!(status["data"][0]["name"], "ll");
-        assert_eq!(status["data"][0]["tools"], json!({}));
+        let tools = status["data"][0]["tools"].as_object().unwrap();
+        assert_eq!(tools.len(), 3);
+        let value=c.call(4,"mcpServer/tool/call",json!({"threadId":id,"server":"ll","tool":"ll_task_context","arguments":{"task_block_id":s.tasks[i]}}));
+        let body: Value =
+            serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["data"]["task"]["block_id"], json!(s.tasks[i]));
+        assert!(!body.to_string().contains(s.tasks[1 - i].as_str()));
         assert!(matches!(c.pair.stage(), Stage::Active));
         c.stop();
         assert_eq!(

@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-16 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:41:04 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-17 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 15:47:09 UTC |
 
 ## 目标与事实基线
 
@@ -191,13 +191,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-17 · 交付受限任务上下文与查找
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　两条已配对连接与探针集
 - 改动范围　service/query、MCP 的 context/get/search 及桌面预览；不复用全局查询结果
 - 验收条件
-  - [ ] 同名任务固定定位，允许的版本、问题和纯文本内容与预览一致。
-  - [ ] 跨任务、空查询、分页后撤权、别名、历史 ID、资源 URI 和外部路径无泄露。
-  - [ ] 未授权工具不公布；一期所有者搜索和反链正常。
+  - [x] 同名任务固定定位，允许的版本、问题和纯文本内容与预览一致。
+  - [x] 跨任务、空查询、分页后撤权、别名、历史 ID、资源 URI 和外部路径无泄露。
+  - [x] 未授权工具不公布；一期所有者搜索和反链正常。
 - 验证方法　逐页捕获协议响应并扫描探针；在查找与交付之间撤销并要求下一次调用失败。
 - 回滚　取消读工具注册，保留本地预览。
 
@@ -343,6 +343,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 15:09:46 UTC | LL-14 · 基线 0ffa0463b96d8cde19296c2b37b85fa3218d11a745b57c8af8b651239dbd64d6 | macOS arm64 · 同版清单 732282bffc9c1095c9d7b968f9171a5d01e1aa809d7628c9762ca3c59406636d | fmt、Clippy、Debug 145/145、Release 143/143。R1 Codex PASS，agy FAIL，补空白重名标题校验与回归、更新模块说明。R2 两种一期输入、连续两次恢复、旧回执隔离、失败不覆盖与桌面取消通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:20:31 UTC | LL-15 · 基线 0f57280ef2d232f0e6f8ac90bec7cde408e230eec82d0433155c6ed6888a8d32 | macOS arm64 · 同版清单 dc4c44310048f63edd89f06478921ed9f6078268f1ffdf3bdb8a8d17ee4c3080 | fmt、Clippy、Debug 150/150、Release 148/148。R1 agy PASS，Codex FAIL，修正连续隐藏附件计数，1、2、7 项预览与读取相同。R2 覆盖精确版本、错主体、过期、复制、备份、撤权 ENOSPC 后强退。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 15:41:04 UTC | LL-16 · 基线 0332a1d7eabdbc3f740e11a0ef5c1770c31c695caa1dc5e2438477adb211e450 | macOS arm64 · 同版清单 77cc34e243e452187fcccc1b9d595a3683f398e9d270e4aec15ed924d8072b22 | fmt、Clippy、Debug 161/161、Release 159/159，另各通过双 Codex 0.180.0 app-server 禁网握手，自动核对，无模型回合。R1–2 agy PASS、Codex FAIL，修正取消退出、限流、嵌套字段与临时端点。R3 双 FAIL，修正停读阻塞和退出清理，R4 复验通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 15:47:09 UTC | LL-17 · 基线 2239cb2ca33bd239de480c5c57c63f4d1e5cb60cec01c5ad9712000366f58d2c | macOS arm64 · 同版清单 1ff585bd28134a894f736a154514be10e5cec3fecfd45c91b8d00cfc0af5970a | fmt、Clippy、Debug 164/164、Release 162/162，另各通过双 Codex 0.180.0 独立 app-server 连接并实调上下文。同名任务、精确历史、查询隔离、游标、超限、未授权与缺失同形、交付前撤权零字节及原搜索反链回归通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

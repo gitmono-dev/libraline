@@ -80,8 +80,21 @@ fn allowed_meta(method: &str, meta: &Value) -> bool {
             == json!({"io.modelcontextprotocol/clientCapabilities":capabilities(),"io.modelcontextprotocol/clientInfo":client(),"io.modelcontextprotocol/protocolVersion":"2026-07-28"});
     }
     meta.as_object().is_some_and(|m| {
-        m.iter()
-            .all(|(k, v)| k == "progressToken" && (v.is_string() || v.is_i64() || v.is_u64()))
+        m.iter().all(|(k, v)| match k.as_str() {
+            "progressToken" => v.is_string() || v.is_i64() || v.is_u64(),
+            // Required by the pinned host. Never used as identity or persisted.
+            "threadId" if method == "tools/call" => v.as_str().is_some_and(|s| {
+                s.len() == 36
+                    && s.bytes().enumerate().all(|(i, b)| {
+                        if matches!(i, 8 | 13 | 18 | 23) {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_hexdigit()
+                        }
+                    })
+            }),
+            _ => false,
+        })
     })
 }
 impl Rpc {
@@ -89,9 +102,10 @@ impl Rpc {
         let Unique(value) = serde_json::from_slice(bytes)?;
         ensure!(
             depth(&value) <= 12
-                && value
-                    .get("id")
-                    .is_none_or(|id| id.is_i64() || id.is_u64() || id.is_string()),
+                && value.get("id").is_none_or(|id| id.is_i64()
+                    || id.is_u64()
+                    || id.as_str().is_some_and(|s| serde_json::to_string(s)
+                        .is_ok_and(|v| v.len() <= 2048 || value["method"] == "ping"))),
             "frame"
         );
         let rpc: Self = serde_json::from_value(value)?;
@@ -139,7 +153,12 @@ impl Rpc {
         );
         Ok(self.result(json!({"protocolVersion":"2025-06-18","serverInfo":{"name":"libraline","version":"0.1.0"},"capabilities":{"tools":{}}})))
     }
-    pub(super) fn dispatch(&self, ready: &mut bool) -> Result<Option<Value>> {
+    pub(super) fn dispatch(
+        &self,
+        ready: &mut bool,
+        queries: &mut crate::query::Queries,
+        view: &crate::query::View,
+    ) -> Result<Option<Value>> {
         if self.id.is_none() {
             match self.method.as_str() {
                 "notifications/initialized" if !*ready && self.empty_params() => *ready = true,
@@ -159,7 +178,21 @@ impl Rpc {
         ensure!(*ready, "not initialized");
         Ok(Some(match self.method.as_str() {
             "ping" if self.empty_params() => self.result(json!({})),
-            "tools/list" if self.empty_params() => self.result(json!({"tools":[]})),
+            "tools/list" if self.empty_params() => self.result(view.tools()),
+            "tools/call"
+                if self.params.as_object().is_some_and(|p| {
+                    p.keys()
+                        .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+                        && p.get("name").is_some_and(Value::is_string)
+                }) =>
+            {
+                let name = self.params["name"].as_str().unwrap();
+                if !matches!(name, "ll_block_search" | "ll_block_get" | "ll_task_context") {
+                    json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32601,"message":"unsupported"}})
+                } else {
+                    self.result(queries.call(view, name, self.params["arguments"].clone()))
+                }
+            }
             _ => {
                 json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32601,"message":"unsupported"}})
             }

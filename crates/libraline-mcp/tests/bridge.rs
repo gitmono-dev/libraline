@@ -30,12 +30,12 @@ fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let service = Arc::new(NoteService::create(dir.path()).unwrap());
     let mut w = Workspace::default();
-    let doc = w.create("private").unwrap();
+    let doc = w.create("CANARY-title-43").unwrap();
     let view = w.open(doc).unwrap();
     w.edit(
         view,
         0,
-        ["A", "B"]
+        ["检查交付", "检查交付"]
             .map(|s| {
                 Edit::Insert(
                     Default::default(),
@@ -196,7 +196,7 @@ fn two_streams_bind_once_then_revoke_or_disconnect() {
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}),
         );
         c.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        assert_eq!(c.recv()["result"]["tools"], json!([]));
+        assert_eq!(c.recv()["result"]["tools"].as_array().unwrap().len(), 3);
         c.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fake","arguments":{"actor":"wrong"}}}));
         assert_eq!(c.recv()["error"]["code"], -32601);
     }
@@ -313,4 +313,134 @@ fn stopped_reader_cannot_pin_bridge_after_lock() {
     s.service.lock_access();
     wait(|| c.child.try_wait().unwrap().is_some());
     drop(input.join().unwrap());
+}
+
+impl Client {
+    fn read_tool(&mut self, name: &str, args: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","method":"tools/call","id":5,"params":{"name":name,"arguments":args}}));
+        let wire = self.recv();
+        let raw = wire.to_string();
+        for forbidden in [
+            "CANARY",
+            "tx_seq",
+            "generation",
+            "file:",
+            "asset:",
+            "actor",
+            "workspace",
+        ] {
+            assert!(!raw.contains(forbidden));
+        }
+        serde_json::from_str(wire["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+}
+#[test]
+fn approved_pages_are_scoped_and_revocable() {
+    use libraline_core::{Marks, Span};
+    let s = setup();
+    let mut w = s.service.snapshot().unwrap().hydrate().unwrap();
+    let v = w.open(s.doc).unwrap();
+    let mut c = Content::from("检查规定");
+    c.body.0.extend([
+        Span::Reference {
+            document: s.doc,
+            block: s.tasks[1],
+            label: "CANARY-alias-44".into(),
+        },
+        Span::Text(
+            "CANARY-path".into(),
+            Marks {
+                href: Some("https://example.org/CANARY".into()),
+                ..Default::default()
+            },
+        ),
+    ]);
+    w.edit(
+        v,
+        1,
+        vec![
+            Edit::Insert(Default::default(), c),
+            Edit::Insert(Default::default(), Content::from("CANARY-foreign-42")),
+            Edit::Insert(Default::default(), Content::from("file:///private/CANARY")),
+        ],
+    )
+    .unwrap();
+    let doc = w.session(v).unwrap().doc();
+    let k = doc.blocks[2].id;
+    let hidden = doc.blocks[1].id;
+    s.service
+        .submit(
+            s.service
+                .prepare(w.session(v).unwrap(), Default::default())
+                .unwrap(),
+        )
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    let mut a = Client::local(&s);
+    let mut b = Client::local(&s);
+    a.send(hello());
+    b.send(hello());
+    let (mut host, code) = a.check();
+    host.write_all(&code).unwrap();
+    wait(|| matches!(a.pair.stage(), Stage::Matched));
+    let mut preview = a.pair.preview(s.doc, s.tasks[0]).unwrap();
+    let i = preview.options().iter().position(|c| c.block == k).unwrap();
+    preview.toggle(i).unwrap();
+    let clips = preview.grant().clips.clone();
+    let grant = a.pair.approve(preview).unwrap();
+    b.approve(&s, 1);
+    for c in [&mut a, &mut b] {
+        c.recv();
+        c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    }
+    for (i, c) in [&mut a, &mut b].into_iter().enumerate() {
+        let body = c.read_tool("ll_task_context", json!({"task_block_id":s.tasks[i]}));
+        assert_eq!(body["data"]["task"]["block_id"], json!(s.tasks[i]));
+        assert_eq!(body["data"]["task"]["text"], "检查交付");
+        assert!(!body.to_string().contains(s.tasks[1 - i].as_str()));
+        let denied = c.read_tool("ll_block_get", json!({"block_id":hidden}));
+        assert_eq!(denied["error"]["code"], "NOT_FOUND_OR_FORBIDDEN");
+        for id in [s.tasks[1 - i], s.doc, "NoSuchId0000".parse().unwrap()] {
+            assert_eq!(denied, c.read_tool("ll_block_get", json!({"block_id":id})));
+        }
+        assert_eq!(
+            denied,
+            c.read_tool("ll_block_get", json!({"block_id":s.tasks[i],"revision":2}))
+        );
+        assert_eq!(
+            denied,
+            c.read_tool("ll_task_context", json!({"task_block_id":s.tasks[1-i]}))
+        );
+        assert_eq!(
+            c.read_tool("ll_block_search", json!({"query":"  "}))["error"]["code"],
+            "INVALID_INPUT"
+        );
+        assert_eq!(
+            c.read_tool("ll_block_search", json!({"query":"CANARY"}))["data"]["hits"],
+            json!([])
+        );
+    }
+    let search = "ll_block_search";
+    let first = a.read_tool(search, json!({"query":"检查","limit":1}));
+    assert_eq!(first["data"]["hits"][0]["text"], clips[0].text);
+    let cursor = &first["meta"]["cursor"];
+    assert!(cursor.is_string());
+    for (c, query) in [(&mut b, "检查"), (&mut a, "规定")] {
+        assert_eq!(
+            c.read_tool(search, json!({"query":query,"limit":1,"cursor":cursor}))["error"]["code"],
+            "NOT_FOUND_OR_FORBIDDEN"
+        );
+    }
+    let second = a.read_tool(search, json!({"query":"检查","limit":1,"cursor":cursor}));
+    assert_eq!(second["data"]["hits"][0]["text"], clips[1].text);
+    assert_eq!(second["data"]["hits"][0]["text"], "检查规定");
+    assert!(second["meta"]["cursor"].is_null());
+    let more = a.read_tool(search, json!({"query":"检查","limit":1}));
+    assert!(more["meta"]["cursor"].is_string());
+    s.service.revoke(grant).unwrap();
+    wait(|| a.child.try_wait().unwrap().is_some());
+    assert!(a.reader.fill_buf().unwrap().is_empty());
+    b.stop();
 }

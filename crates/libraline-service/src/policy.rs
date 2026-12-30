@@ -193,6 +193,13 @@ impl NoteService {
     /// Keep the permission lock through delivery. Only the filtered grant is
     /// passed to the transport. No global clock, count, or document metadata.
     pub fn deliver<T>(&self, p: &Peer, send: impl FnOnce(&[Clip], bool) -> T) -> Option<T> {
+        self.project(p, |view| send(view.clips, view.write))
+    }
+    pub(crate) fn project<T>(
+        &self,
+        p: &Peer,
+        send: impl FnOnce(crate::query::View<'_>) -> T,
+    ) -> Option<T> {
         let mut live = self.live.lock().ok()?;
         self.store
             .with_committed(|h| {
@@ -206,7 +213,16 @@ impl NoteService {
                 {
                     return None;
                 }
-                Some(send(&g.clips, g.write))
+                let stamp = g
+                    .clips
+                    .iter()
+                    .map(|c| h.versions[&g.document].block(c.block))
+                    .collect();
+                Some(send(crate::query::View {
+                    clips: &g.clips,
+                    write: g.write,
+                    stamp,
+                }))
             })
             .ok()
             .flatten()
@@ -215,7 +231,8 @@ impl NoteService {
         self.deliver(p, |clips, _| {
             clips
                 .iter()
-                .find(|c| c.block == id && revision.is_none_or(|r| r == c.revision))
+                .filter(|c| c.block == id && revision.is_none_or(|r| r == c.revision))
+                .max_by_key(|c| c.revision)
                 .cloned()
         })
         .flatten()

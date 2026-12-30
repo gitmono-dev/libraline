@@ -294,6 +294,7 @@ fn session(
         .deliver(&peer, |_, _| reply(&socket, hello))
         .context("denied")??;
     let mut ready = false;
+    let mut queries = crate::query::Queries::default();
 
     loop {
         let rpc = frame(&mut input, || {
@@ -308,17 +309,43 @@ fn session(
         ensure!(requests.len() < 60, "rate");
         requests.push_back(Instant::now());
         let owner = service.upgrade().context("closed")?;
-        owner
-            .deliver(&peer, |_, _| -> Result<()> {
-                if let Some(response) = rpc.dispatch(&mut ready)? {
-                    reply(&socket, response)?;
-                }
-                Ok(())
-            })
-            .context("revoked")??;
+        dispatch(
+            &owner,
+            &peer,
+            &rpc,
+            &mut ready,
+            &mut queries,
+            &socket,
+            || {},
+        )?;
     }
 }
 
+// Do not retain a permission lock across lookup and transport scheduling.
+// The last check and the actual bounded write share the writer barrier.
+fn dispatch(
+    owner: &NoteService,
+    p: &Peer,
+    rpc: &Rpc,
+    ready: &mut bool,
+    queries: &mut crate::query::Queries,
+    socket: &UnixStream,
+    before_delivery: impl FnOnce(),
+) -> Result<()> {
+    let (response, stamp) = owner
+        .project(p, |view| (rpc.dispatch(ready, queries, &view), view.stamp))
+        .context("revoked")?;
+    if let Some(response) = response? {
+        before_delivery();
+        owner
+            .project(p, |view| {
+                ensure!(stamp == view.stamp, "projection changed");
+                reply(socket, response)
+            })
+            .context("revoked")??;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,4 +388,48 @@ fn expired_listener_removes_directory_without_ui_drop() {
         thread::sleep(Duration::from_millis(10));
     }
     panic!("expired directory still present")
+}
+
+#[test]
+fn revoke_after_search_before_delivery_writes_nothing() -> Result<()> {
+    use libraline_core::{Content, Edit, Kind, Workspace};
+    use std::io::Read;
+    let dir = tempfile::tempdir()?;
+    let owner = NoteService::create(dir.path())?;
+    let mut w = Workspace::default();
+    let d = w.create("private")?;
+    let v = w.open(d)?;
+    let task = Content {
+        kind: Kind::Task { done: false },
+        ..Content::from("needle")
+    };
+    w.edit(v, 0, vec![Edit::Insert(Default::default(), task)])?;
+    let session = w.session(v)?;
+    owner
+        .submit(owner.prepare(session, Default::default())?)?
+        .recv_blocking()??;
+    let p = owner.register_peer()?;
+    let grant = owner.approve(owner.preview(&p, d, session.doc().blocks[0].id)?)?;
+    let request=Rpc::parse(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ll_block_search","arguments":{"query":"needle"}}}"#)?;
+    let (socket, mut reader) = UnixStream::pair()?;
+    let mut ready = true;
+    let mut query = Default::default();
+    assert!(
+        dispatch(
+            &owner,
+            &p,
+            &request,
+            &mut ready,
+            &mut query,
+            &socket,
+            || {
+                owner.revoke(grant).unwrap();
+            }
+        )
+        .is_err()
+    );
+    assert!(dispatch(&owner, &p, &request, &mut ready, &mut query, &socket, || {}).is_err());
+    drop(socket);
+    assert_eq!(reader.read(&mut [0; 1])?, 0);
+    Ok(())
 }

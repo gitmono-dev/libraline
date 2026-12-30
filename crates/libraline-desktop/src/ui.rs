@@ -625,6 +625,10 @@ impl Render for Desktop {
                             cx,
                         )));
                     }
+                    list = list.child(format!(
+                        "任务上下文、按版本读取和搜索仅可见已选的 {} 项。文字按下方显示交付。",
+                        g.clips.len()
+                    ));
                     for (i, c) in preview.options().iter().enumerate() {
                         let selected = g.clips.contains(c);
                         let marker = if c == &g.clips[0] {
