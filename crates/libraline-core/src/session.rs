@@ -146,6 +146,7 @@ impl View {
     }
 }
 struct Change {
+    delta: Option<revision::Delta>,
     snapshot: Document,
     maps: Vec<Map>,
     explicit: Option<Point>,
@@ -158,6 +159,7 @@ struct Record {
     positions: BTreeMap<ViewId, (View, View)>,
 }
 pub struct Session {
+    pub(crate) pending: Vec<(u64, revision::Delta)>,
     lineage: Arc<()>,
     doc: Document,
     views: BTreeMap<ViewId, View>,
@@ -173,6 +175,7 @@ impl Session {
             views: BTreeMap::new(),
             undo: vec![],
             redo: vec![],
+            pending: vec![],
             lineage: Arc::new(()),
             allocated: BTreeSet::new(),
             saved,
@@ -249,7 +252,12 @@ impl Session {
             }
             let prior = doc.clone();
             let mut maps = vec![];
+            let moved = match &op {
+                Edit::Move(id, _) | Edit::Indent(id) | Edit::Outdent(id) => Some(*id),
+                _ => None,
+            };
             let explicit = doc.apply(op, pool, &mut maps)?;
+            let delta = revision::Delta::between(&prior, &doc, moved)?;
             self.protect(&doc)?;
             for (v, state) in &mut views {
                 for map in &maps {
@@ -263,12 +271,13 @@ impl Session {
                 state.repair(&prior, &doc);
             }
             changes.push(Change {
+                delta,
                 snapshot: prior,
                 explicit,
                 maps,
             });
         }
-        if doc == self.doc {
+        if doc == self.doc && !changes.iter().any(|c| c.delta.is_some()) {
             return Err(Error::NoChange);
         }
         doc.validate()?;
@@ -287,6 +296,11 @@ impl Session {
                 .map(|(k, v)| (*k, (v.clone(), views[k].clone())))
                 .collect(),
         };
+        self.pending.extend(
+            rec.changes
+                .iter()
+                .filter_map(|c| c.delta.clone().map(|d| (doc.revision, d))),
+        );
         self.doc = doc;
         self.views = views;
         self.undo.push(rec);
@@ -316,6 +330,10 @@ impl Session {
             rec.changes.reverse()
         }
         for change in &mut rec.changes {
+            if let Some(d) = &change.delta {
+                self.pending
+                    .push((revision, if undo { d.inverse() } else { d.clone() }));
+            }
             for (id, state) in &mut self.views {
                 if undo {
                     for map in change.maps.iter().rev() {
@@ -534,6 +552,7 @@ impl<R: Entropy> Workspace<R> {
         if s.saved != base || revision > s.doc.revision || base.is_some_and(|old| old >= revision) {
             return Err(Error::Stale);
         }
+        s.pending.retain(|(r, _)| *r > revision);
         s.saved = Some(revision);
         Ok(())
     }

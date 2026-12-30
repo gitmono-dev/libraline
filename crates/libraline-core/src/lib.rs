@@ -4,6 +4,7 @@ mod format;
 pub mod graph;
 pub use format::Format;
 mod id;
+pub mod revision;
 mod session;
 mod text;
 pub use id::{Entropy, Id, System};

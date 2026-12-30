@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-11 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 14:42:45 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-12 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-30 14:50:45 UTC |
 
 ## 目标与事实基线
 
@@ -131,13 +131,13 @@ LL-11 固定实测客户端、协议版本、SDK 版本和初始化样本。仅�
 
 ### Task LL-12 · 确定持久块修订
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　A、B 同名及 K 的树变体
 - 改动范围　core/{lib,session,edit,id}.rs 和新 revision 模块，核对 desktop 的 projection.rs、measure.rs 及保存基线；不改存储格式
 - 验收条件
-  - [ ] 保存时区分草稿与持久修订，改 A、移父、删除、撤销、复制各产生预期版本，PB 依赖不变。
-  - [ ] 旧基线、非法父环、重复 ID 和版本溢出整笔拒绝，正文与选区不变。
-  - [ ] 分别移动 A 与 B 形成同一交换结果，只升被移子树版本；在途再移动、撤销重做、重启均可查证。一期序列化仍能读，普通双栏操作不生成协作权限。
+  - [x] 保存时区分草稿与持久修订，改 A、移父、删除、撤销、复制各产生预期版本，PB 依赖不变。
+  - [x] 旧基线、非法父环、重复 ID 和版本溢出整笔拒绝，正文与选区不变。
+  - [x] 分别移动 A 与 B 形成同一交换结果，只升被移子树版本；在途再移动、撤销重做、重启均可查证。一期序列化仍能读，普通双栏操作不生成协作权限。
 - 验证方法　对每次编辑前后比对树、版本向量和身份表，重放相同输入。
 - 回滚　停用修订计算，重跑一期 core 测试。
 
@@ -338,6 +338,7 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 11:14:49 UTC | 计划 R1 · ccf5bdd | 隔离清单 328a8b387a426f5a0fa2debe978778a30c29dd128728fa64fabc846d8a42bb8c | 候选文件 SHA-256 1a01e11d9c72511509c38141dd0737f96b75547d6bf4975c9bac70888082e846 | agy Gemini Neon High PASS、隔离 Codex FAIL。修正分角色评分、故障撤权、断线主体与移动记录；复核 Roam 后加入自动积累、原位回复和今日日历，需同版重审。 |
 | 2026-12-30 11:18:19 UTC | 计划 R2 · ccf5bdd | 隔离清单 47f699c800643536aad1eb07188edcf76bfafd0eabe6fdbeb4f1c1224f1853b9 | 候选文件 SHA-256 b4c7f495f2de1c72cee599903560544facc083b59ebef1d7920e25d9decd15f9 | 本机 agy Gemini Neon High PASS、隔离 Codex PASS。均核验 78 项。首轮问题已关闭。执行时重点核验 LL-11 独立配对、LL-12/13 保存兼容、LL-19a 原生勾选确认。仅更新表头和审查日志，未开工。 |
 | 2026-12-30 14:42:45 UTC | LL-11 · 基线 b3aef4546baa129e96534f5b840828e1e6db8b3e6fe4c46828db2f36c8561ad1 | macOS arm64 · 同版清单 5fc7b37b1620b05c995a5099918a24daa9147d94b2c35d649de7fd4879cc469b | 两套 Codex 0.180.0 在隔离 HOME 的探针、S 与 A/K/B/PB 真值复核通过，见 [LL-11](ll-11-host.md)。真实模型留 LL-22。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-30 14:50:45 UTC | LL-12 · 基线 4e4fc742bde56d6520765a417e6c7693e97b04efac2c5bcd78caf0851ad2eb14 | macOS arm64 · 同版清单 24eb9127d2dd51f661686f2fc8b2f054395fc176aebd59c6c84039e1bb7b50d7 | R1 清单 52a84133… agy PASS、Codex FAIL，复现并修复移回原位记录缺失。R2 冻结副本 fmt、Clippy、Debug 134/134、Release 132/132，含 7 个版本模型测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
