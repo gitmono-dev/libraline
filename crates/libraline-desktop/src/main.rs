@@ -1,3 +1,4 @@
+mod appearance;
 mod calendar;
 mod collaboration;
 mod commands;
@@ -266,7 +267,9 @@ impl Desktop {
         let mut map = Projection::default();
         map.assets = self.assets.clone();
         let session = self.workspace.session(id)?;
-        let initial = map.build(session.doc(), session.view(id)?, None);
+        let mut initial = map.build(session.doc(), session.view(id)?, None);
+        // Body insets come from the same window-space column as the heading.
+        initial.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
         let view = editor(initial, cx);
         view.update(cx, |v, cx| {
             v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)

@@ -2610,8 +2610,9 @@ fn search_thousand(cx: &mut TestAppContext) {
             let v = h.active().view.read(cx);
             let caret = v.query(SearchCaret).unwrap();
             let viewport = v.query(SearchViewport).unwrap();
+            // Window-space conversion rounds a boundary at 116 to 115.99999.
             assert!(
-                caret.origin.y >= viewport.origin.y
+                caret.origin.y + px(0.001) >= viewport.origin.y
                     && caret.origin.y + caret.size.height
                         <= viewport.origin.y + viewport.size.height + px(0.1)
             );
@@ -4795,5 +4796,77 @@ fn ll55_delayed_selection_preserves_split_draft(cx: &mut TestAppContext) {
         assert_eq!(before.blocks, f.doc(cx).blocks);
         f.keys(cx, "cmd-shift-z cmd-shift-z");
         assert_eq!(draft.blocks, f.doc(cx).blocks);
+    }
+}
+
+#[gpui::test]
+fn reading_column(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+    for (width, height) in [(1745., 987.), (1150., 760.), (680., 700.), (560., 700.)] {
+        cx.simulate_window_resize(f.window, size(px(width), px(height)));
+        f.draw(cx);
+        let heading = visual.debug_bounds("page-title-0").unwrap();
+        assert_eq!(heading.origin.y, px(81.));
+        assert_eq!(heading.size.width, px(width.min(800.)));
+        assert_eq!(heading.origin.x, px((width - width.min(800.)) / 2.));
+        f.input(cx, "字");
+        f.keys(cx, "cmd-left");
+        f.update(cx, |h, _, c| {
+            let caret = h.active().view.read(c).query(SearchCaret).unwrap();
+            assert!(
+                (caret.origin.x - heading.origin.x - px(appearance::inset(width) + 13.)).abs()
+                    < px(1.)
+            );
+        });
+        let d = f.doc(cx);
+        visual.simulate_click(heading.center(), gpui::Modifiers::default());
+        assert!(f.update(cx, |a, _, _| a.field.is_some()));
+        f.keys(cx, "escape");
+        assert_eq!(f.doc(cx), d);
+        f.update(cx, |h, w, c| {
+            assert!(h.active().view.read(c).focus_handle(c).is_focused(w))
+        });
+    }
+    f.keys(cx, "cmd-a backspace");
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.keys(cx, "cmd-d");
+    let point = visual.debug_bounds("page-title-0").unwrap().center();
+    visual.simulate_click(point, gpui::Modifiers::default());
+    assert!(f.update(cx, |h, _, _| h.side == 0 && h.field.is_some()));
+    f.keys(cx, "escape cmd-w");
+    f.title(cx, &"长标题".repeat(30));
+    assert!(visual.debug_bounds("page-title-0").unwrap().size.height <= px(90.));
+    f.input(cx, "正文");
+    assert_eq!(f.state(cx).1, ["正文"]);
+}
+
+#[gpui::test]
+fn title_does_not_displace_task_overlay(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.input(cx, "任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    for name in ["短".to_string(), "长标题".repeat(30)] {
+        f.title(cx, &name);
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        f.op(cx, Op::Collaborate);
+        let d = f.doc(cx);
+        let task = d.blocks[0].id;
+        let expected = f.update(cx, |h, _, c| {
+            let p = h.active();
+            let view = p.view.read(c);
+            view.query(SearchViewport).unwrap().origin.y
+                + px(p.map.attachment_top(view, task).unwrap())
+        });
+        f.draw(cx);
+        let panel = v.debug_bounds("records").unwrap();
+        assert!((panel.origin.y - expected).abs() < px(1.));
+        f.update(cx, |h, _, _| h.board.task = None);
     }
 }

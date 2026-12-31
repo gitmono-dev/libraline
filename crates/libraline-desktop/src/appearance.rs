@@ -1,0 +1,25 @@
+//! Window-space measurements, shared by the agenda and the writing surface.
+use gpui_kit::{Styled, div, px, rgb};
+pub const INK: u32 = 0x202b33;
+pub const TOP: f32 = 45.;
+pub const WIDTH: f32 = 800.;
+pub fn inset(width: f32) -> f32 {
+    if width < 640. { 20. } else { 42. }
+}
+pub fn title() -> gpui_kit::Div {
+    div()
+        .w_full()
+        .text_size(px(36.))
+        .line_height(px(45.))
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(rgb(INK))
+}
+pub fn header() -> gpui_kit::Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(TOP))
+        .gap_2()
+        .px_3()
+        .flex_none()
+}

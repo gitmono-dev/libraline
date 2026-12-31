@@ -219,7 +219,7 @@ impl Desktop {
         }
         groups
     }
-    pub fn daily_view(&self, cx: &Context<Self>) -> gpui_kit::Div {
+    pub fn daily_view(&self, width: f32, cx: &Context<Self>) -> gpui_kit::Div {
         use Op::*;
         let day = self.calendar.today;
         let weekday = ["一", "二", "三", "四", "五", "六", "日"]
@@ -230,11 +230,13 @@ impl Desktop {
             .flex_col()
             .bg(rgb(0xffffff))
             .font_family("PingFang SC")
-            .text_color(rgb(0x203142))
+            .text_color(rgb(appearance::INK))
             .track_focus(&self.calendar.focus)
             .capture_key_down(cx.listener(Self::key))
             .child(
-                bar()
+                appearance::header()
+                    .id("today-top")
+                    .overflow_x_scroll()
                     .child(button("打开工作区", OpenWorkspace, true, cx))
                     .child(button("新建工作区", CreateWorkspace, false, cx))
                     .child(button("新建文档", New, false, cx))
@@ -254,15 +256,20 @@ impl Desktop {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px_8()
-            .py_6()
+            .w_full()
+            .max_w(px(appearance::WIDTH))
+            .mx_auto()
+            .px(px(appearance::inset(width)))
+            .pt(px(36.))
+            .pb_6()
+            .child(appearance::title().child(format!("{day}   星期{weekday}")))
             .child(
                 div()
+                    .mt(px(32.))
                     .text_sm()
-                    .text_color(rgb(0x146955))
-                    .child(format!("{day}   星期{weekday}")),
-            )
-            .child(div().text_3xl().py_2().child("今天"));
+                    .text_color(rgb(0x526575))
+                    .child("今天"),
+            );
         if self.disk.store.is_none() {
             list = list.child(
                 div()

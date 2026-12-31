@@ -371,7 +371,7 @@ impl Render for Desktop {
         self.prune_repository();
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
-            return self.daily_view(cx);
+            return self.daily_view(w.viewport_size().width.into(), cx);
         }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
@@ -421,7 +421,7 @@ impl Render for Desktop {
                     .child(title),
             );
         }
-        let top = bar()
+        let top = appearance::header()
             .text_sm()
             .child(tabs)
             .child(button("＋", New, false, cx))
@@ -443,7 +443,7 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .bg(rgb(0xffffff))
-            .text_color(rgb(0x263b49))
+            .text_color(rgb(appearance::INK))
             .font_family("PingFang SC")
             .capture_key_down(cx.listener(Self::key))
             .capture_action(
@@ -987,7 +987,7 @@ impl Render for Desktop {
                 }
             }
         }
-        let mut panes = div().flex().flex_1().min_h_0().px_3().gap_2();
+        let mut panes = div().flex().flex_1().min_h_0().gap_2();
         for (i, pane) in self.tabs[self.tab].iter().enumerate() {
             if self.repository.is_some() && i != self.side {
                 continue;
@@ -1031,6 +1031,33 @@ impl Render for Desktop {
                     cx,
                 ))
             });
+            let single = !split && self.repository.is_none();
+            let inset = appearance::inset(if single {
+                w.viewport_size().width.into()
+            } else {
+                0.
+            });
+            let heading = div()
+                .id(("page-title", i))
+                .flex_none()
+                .max_h(px(90.))
+                .mt(px(if single { 36. } else { 12. }))
+                .mb(px(if single { 32. } else { 12. }))
+                .px(px(inset))
+                .overflow_y_scroll()
+                .cursor_pointer()
+                .on_click(cx.listener(move |h, _, w, cx| {
+                    if h.field.is_none()
+                        && !h.tabs[h.tab].iter().any(|p| p.marked)
+                        && h.disk.confirm.is_none()
+                    {
+                        h.side = i;
+                        h.act(Rename, w, cx);
+                    }
+                }))
+                .child(appearance::title().child(d.title.clone()));
+            #[cfg(test)]
+            let heading = heading.debug_selector(|| format!("page-title-{i}"));
             panes = panes.child(
                 div()
                     .flex()
@@ -1038,6 +1065,8 @@ impl Render for Desktop {
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .when(single, |s| s.max_w(px(appearance::WIDTH)).mx_auto())
+                    .child(heading)
                     .when(split, |s| {
                         s.border_t_2().border_color(rgb(if self.side == i {
                             0x4a9989
@@ -1047,15 +1076,24 @@ impl Render for Desktop {
                     })
                     .when(pane.root.is_some(), |s| s.child(path))
                     .child(
-                        gpui_kit::base::FocusableExt::focus_ring(
-                            RichEditor::new(&pane.view),
-                            false,
-                        )
-                        .flex_1()
-                        .size_full(),
-                    )
-                    .relative()
-                    .children(overlay),
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            // Root list indent is 20 pt. Body starts 13 px after title.
+                            .ml(px(inset + 13. - 20. * 4. / 3.))
+                            .mr(px(inset))
+                            .relative()
+                            .flex()
+                            .child(
+                                gpui_kit::base::FocusableExt::focus_ring(
+                                    RichEditor::new(&pane.view),
+                                    false,
+                                )
+                                .flex_1()
+                                .size_full(),
+                            )
+                            .children(overlay),
+                    ),
             )
         }
         if let Some(repo) = &self.repository {
@@ -1223,7 +1261,7 @@ fn task_records(
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
     use libraline_core::{collaboration::Submission, review::Action};
-    let mut panel = div()
+    let panel = div()
         .id("task-records")
         .absolute()
         .top(px(top))
@@ -1237,6 +1275,9 @@ fn task_records(
         .occlude()
         .p_2()
         .text_sm();
+    #[cfg(test)]
+    let panel = panel.debug_selector(|| "records".into());
+    let mut panel = panel;
     let cards = h.board.cards(doc, task);
     panel = panel.child(
         bar()
