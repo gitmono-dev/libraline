@@ -5504,8 +5504,16 @@ fn daily_home_empty_and_navigation(cx: &mut TestAppContext) {
     });
     f.attach(cx, &dir, true);
     let initial = f.doc(cx);
-    let history = f.update(cx, |h, w, _| {
-        assert!(h.calendar.focus.is_focused(w));
+    let history = f.update(cx, |h, w, c| {
+        assert!(
+            h.daily
+                .blank
+                .as_ref()
+                .unwrap()
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        );
         assert!(!h.calendar.visible);
         assert_eq!(
             h.resolve_day(h.daily.current.unwrap()),
@@ -5513,8 +5521,7 @@ fn daily_home_empty_and_navigation(cx: &mut TestAppContext) {
         );
         h.workspace.session(h.active().id).unwrap().history()
     });
-    f.keys(cx, "a cmd-s");
-    assert!(f.update(cx, |h, _, _| h.status.contains("预览")));
+
     f.keys(cx, "cmd-o");
     cx.simulate_path_prompt_response(|_| None);
     f.settle(cx);
@@ -5592,4 +5599,247 @@ fn daily_home_existing_and_switch(cx: &mut TestAppContext) {
     f.attach(cx, &other, false);
     assert!(f.update(cx, |h, _, _| h.daily.current.is_none()
         && !h.diary_available()));
+}
+
+impl Fixture {
+    fn daily_open(&self, cx: &mut TestAppContext, day: chrono::NaiveDate) {
+        self.update(cx, |h, w, c| {
+            h.open_day(h.daily.key(day), w, c).unwrap();
+            h.sync(c);
+            h.focus(w, c);
+        });
+    }
+    fn diary(cx: &mut TestAppContext) -> (Self, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Self::new(cx);
+        f.update(cx, |h, _, _| h.daily.enabled = true);
+        f.attach(cx, &dir, true);
+        (f, dir)
+    }
+}
+
+#[gpui::test]
+fn daily_draft_composition(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let before = f.doc(cx);
+    for commit in ["", "你好"] {
+        let blank = f.update(cx, |h, _, _| h.daily.blank.clone().unwrap());
+        f.update(cx, |_, w, c| {
+            blank.update(c, |v, c| {
+                v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, c)
+            })
+        });
+        assert!(f.update(cx, |h, _, _| h.daily.composing));
+        f.op(cx, Op::Daily);
+        assert_eq!(f.doc(cx), before);
+        f.update(cx, |_, w, c| {
+            blank.update(c, |v, c| v.replace_text_in_range(None, commit, w, c))
+        });
+        if commit.is_empty() {
+            assert!(f.update(cx, |h, _, _| h.pristine()
+                && h.daily.blank.is_some()
+                && !h.daily.composing));
+            f.input(cx, "/");
+            f.keys(cx, "escape");
+            assert_eq!(f.doc(cx), before);
+        }
+    }
+    assert_eq!(f.state(cx).1, ["你好"]);
+    let id = f.doc(cx).id;
+    assert!(f.update(cx, |h, _, _| h.tabs.len() == 1
+        && h.daily.bound == Some(id)
+        && !h.pristine()));
+    f.keys(cx, "cmd-d end");
+    f.input(cx, "！");
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.state(cx).1, ["你好"]);
+    f.op(cx, Op::Diary);
+    assert_eq!(f.doc(cx).id, id);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.state(cx).1, ["你好！"]);
+}
+
+#[gpui::test]
+fn daily_draft_first_actions(cx: &mut TestAppContext) {
+    for op in [
+        "paste", "slash", "save", "enter", "literal", "proposal", "decision", "task",
+    ] {
+        let (f, _dir) = Fixture::diary(cx);
+        match op {
+            "proposal" | "decision" | "task" => {
+                f.keys(cx, "/");
+                f.input(cx, op);
+                f.keys(cx, "enter");
+                let kind = match op {
+                    "proposal" => Kind::Proposal,
+                    "decision" => Kind::Decision,
+                    _ => Kind::Task { done: false },
+                };
+                let d = f.doc(cx);
+                assert_eq!(d.blocks[0].content.kind, kind);
+                assert_eq!(d.revision, 2);
+            }
+            "paste" => {
+                cx.update(|c| c.write_to_clipboard(ClipboardItem::new_string("甲\n乙".into())));
+                f.keys(cx, "cmd-v");
+                assert_eq!(f.state(cx).1, ["甲", "乙"]);
+            }
+            "slash" => {
+                f.keys(cx, "/");
+                f.input(cx, "h2");
+                f.keys(cx, "enter");
+                assert_eq!(f.doc(cx).blocks[0].content.style, libraline_core::Style::H2);
+            }
+            "save" => {
+                f.keys(cx, "cmd-s cmd-s");
+                f.settle(cx);
+                assert!(!f.dirty(cx));
+                assert_eq!(f.state(cx).1, [""]);
+            }
+            "enter" => {
+                f.keys(cx, "enter");
+                assert_eq!(f.state(cx).1, ["", ""]);
+            }
+            _ => {
+                f.keys(cx, "/ /");
+                assert_eq!(f.state(cx).1, ["/"]);
+            }
+        }
+        let d = f.doc(cx);
+        assert_eq!(d.title, daily::title(chrono::Local::now().date_naive()));
+        assert!(f.update(cx, |h, _, _| h.workspace.documents().count() == 1
+            && h.daily.bound == Some(d.id)));
+    }
+}
+
+#[gpui::test]
+fn daily_draft_independent_save(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    let day = f.update(cx, |h, _, _| h.daily.current.unwrap().1);
+    f.input(cx, "今天");
+    let today = f.doc(cx);
+    f.daily_open(cx, day.pred_opt().unwrap());
+    f.input(cx, "昨天");
+    let yesterday = f.doc(cx);
+    f.keys(cx, "cmd-s");
+    f.input(cx, "另改");
+    f.settle(cx);
+    assert!(f.dirty(cx));
+    f.keys(cx, "cmd-o");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm.is_some()));
+    f.keys(cx, "escape");
+    assert_eq!(f.state(cx).1, ["昨天另改"]);
+    f.daily_open(cx, day);
+    assert_eq!(f.doc(cx), today);
+    assert!(f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        let snapshot = h
+            .disk
+            .store
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .hydrate()
+            .unwrap();
+        assert_eq!(snapshot.documents().collect::<Vec<_>>(), [&yesterday]);
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.daily_open(cx, day.pred_opt().unwrap());
+    f.keys(cx, "cmd-shift-backspace cmd-s");
+    f.settle(cx);
+    assert_eq!(f.doc(cx).id, yesterday.id);
+    let other = tempfile::tempdir().unwrap();
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.attach(cx, &other, true);
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        assert!(h.daily.current.is_none());
+        assert!(h.workspace.documents().any(|d| *d == today));
+        assert!(
+            h.workspace
+                .documents()
+                .any(|d| d.id == yesterday.id && d.blocks.is_empty())
+        );
+    });
+}
+
+#[gpui::test]
+fn daily_draft_preserves_cleared_source(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.keys(cx, "escape");
+    f.input(cx, "原");
+    f.keys(cx, "backspace");
+    let old = f.doc(cx);
+    assert!(old.blocks[0].content.body.is_empty());
+    f.op(cx, Op::Diary);
+    f.input(cx, "首笔");
+    assert!(f.update(cx, |h, _, _| h.tabs.len() == 2
+        && h.workspace.documents().any(|d| d == &old)));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-o");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm.is_some()));
+    f.keys(cx, "escape escape");
+    assert_eq!(f.doc(cx), old);
+}
+
+#[gpui::test]
+fn daily_draft_deferred_forms(cx: &mut TestAppContext) {
+    for op in [Op::Link, Op::Source, Op::Formula] {
+        let (f, _dir) = Fixture::diary(cx);
+        let before = f.doc(cx);
+        if matches!(op, Op::Link) {
+            f.keys(cx, "cmd-k enter");
+        } else {
+            f.op(cx, op)
+        }
+        assert!(f.update(cx, |h, _, _| h.daily.form.is_some()));
+        f.keys(cx, "escape");
+        assert_eq!(f.doc(cx), before);
+        assert!(f.update(cx, |h, _, _| h.pristine()
+            && h.daily.blank.is_some()
+            && h.field.is_none()));
+        f.op(cx, op);
+        f.input(
+            cx,
+            match op {
+                Op::Link => "网址 | https://example.org",
+                Op::Source => "网页 | 来源 | 位置",
+                _ => "x^2",
+            },
+        );
+        f.keys(cx, "enter");
+        let d = f.doc(cx);
+        assert_ne!(d.id, before.id);
+        assert_eq!(d.revision, 1);
+        assert!(f.update(cx, |h, _, _| h.daily.bound == Some(d.id)
+            && h.field.is_none()));
+    }
+}
+
+#[gpui::test]
+fn daily_draft_conflict_blocks_hidden_commands(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "原件");
+    let original = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "后台");
+    let hidden = f.doc(cx);
+    f.update(cx, |h, _, _| {
+        h.disk.uncertain.insert(original.id);
+    });
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.daily.unbound()
+        && h.daily.blank.is_none()
+        && !h.can_slash()));
+    f.keys(cx, "/ / cmd-/ /");
+    f.op(cx, Op::Commands { typed_slash: true });
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    f.op(cx, Op::LiteralSlash("/"));
+    assert_eq!(f.doc(cx), hidden);
+    assert!(f.update(cx, |h, _, _| {
+        h.workspace.documents().any(|d| d == &original)
+    }));
 }

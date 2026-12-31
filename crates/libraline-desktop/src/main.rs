@@ -275,7 +275,13 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.calendar.visible || self.daily.current.is_some() {
+        if self.field.is_none()
+            && let Some(v) = &self.daily.blank
+        {
+            w.focus(&v.read(cx).focus_handle(cx), cx);
+            return;
+        }
+        if self.calendar.visible || (self.daily.unbound() && self.field.is_none()) {
             w.focus(&self.calendar.focus, cx);
             return;
         }
@@ -680,6 +686,14 @@ impl Desktop {
                 _ => format!("未执行 · {e}"),
             }
         }
+        if let Some(doc) = self.daily.bound
+            && self
+                .workspace
+                .session(self.active().id)
+                .is_ok_and(|s| s.doc().id != doc)
+        {
+            self.daily.leave();
+        }
         self.sync(cx);
         self.focus(w, cx)
     }
@@ -688,7 +702,16 @@ impl Desktop {
         if self.disk.publishing {
             return Err(Error::Dirty);
         }
+        if self.daily.form.is_some() {
+            return self.blank_form(op, w, cx);
+        }
         if let Some(f) = &self.field {
+            // A delayed file picker from an ordinary pane must never target its
+            // selection once the user has moved to an unbound day.
+            if self.daily.unbound() && f.search.is_none() && f.palette.is_none() {
+                self.field = None;
+                return Err(Error::Stale);
+            }
             if f.excerpt.is_some() {
                 return self.excerpt_op(op, cx);
             }
@@ -719,7 +742,11 @@ impl Desktop {
                 return self.palette_op(op, w, cx);
             }
             if f.search.is_some() {
-                return self.search_op(op, cx);
+                let result = self.search_op(op, cx);
+                if result.is_ok() && self.field.is_none() && !matches!(op, Cancel) {
+                    self.daily.leave();
+                }
+                return result;
             }
             match op {
                 Cancel => self.field = None,
@@ -783,30 +810,66 @@ impl Desktop {
             }
             return Ok(());
         }
+        if self.daily.retained {
+            return Err(Error::Dirty);
+        }
+        if self.daily.composing {
+            return Err(Error::Composing);
+        }
         if matches!(op, Diary) {
-            return self.open_diary();
+            return self.open_diary(w, cx);
         }
         if self.daily.current.is_some() {
+            if self.active().marked {
+                return Err(Error::Composing);
+            }
             match op {
                 Resume => {
-                    self.daily.current = None;
+                    self.resume_editor();
                     return Ok(());
                 }
                 Daily => {
                     self.today()?;
-                    self.daily.current = None;
+                    self.daily.leave();
                     return Ok(());
                 }
                 New if self.pristine() => {
-                    self.daily.current = None;
+                    self.daily.leave();
                     return Ok(());
                 }
-                New | Show(_) | SaveDirty => self.daily.current = None,
-                OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll => (),
-                _ => {
-                    self.status = "日记预览暂不支持编辑与保存，请打开原件".into();
+                New | Show(_) | SaveDirty => self.daily.leave(),
+                OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll | Restore | Upgrade
+                | UpgradeEvidence | Backup => (),
+                Search => return self.start_search(w, cx),
+                Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
+                Delegate(delegation::Choice::Lock) => {
+                    self.emergency_stop(CrossLock);
                     return Ok(());
                 }
+                Close if self.daily.unbound() => {
+                    self.intent(Intent::Quit, false, w, cx);
+                    return Ok(());
+                }
+                Paste | Plain if self.daily.blank.is_some() => {
+                    return self.first_edit(Content::default(), Some(op), w, cx);
+                }
+                Source | Formula | Image | Link if self.daily.blank.is_some() => {
+                    return self.blank_prompt(op, w, cx);
+                }
+                Save | Enter | Break | Task | Paragraph | Proposal | Decision | Style(_)
+                | CodeBlock
+                    if self.daily.blank.is_some() =>
+                {
+                    self.materialize("", w, cx)?;
+                }
+                _ if self.daily.unbound() => {
+                    self.status = "请先输入日记正文，或打开原件核对".into();
+                    return Ok(());
+                }
+                Follow | Choose(_) | Back | Zoom | Split | Other | Close | Evidence(_) => {
+                    self.daily.leave()
+                }
+                _ => (),
             }
         }
         if self.calendar.visible {

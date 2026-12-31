@@ -257,20 +257,17 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if self.daily.current.is_some() {
-            let op = match (cmd, key) {
-                (false, "escape") => Op::Resume,
-                (true, "o") => Op::OpenWorkspace,
-                (true, "n") => Op::New,
-                (true, "s") => Op::Save,
-                _ => {
-                    self.status = "仅供预览，未写入。按 Esc 返回编辑器".into();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-            };
-            self.act(op, w, cx);
+        if self.daily.composing {
+            return;
+        }
+        if self.daily.current.is_some()
+            && !cmd
+            && key == "escape"
+            && self.field.is_none()
+            && self.menu.is_none()
+            && !self.active().marked
+        {
+            self.act(Op::Resume, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -464,7 +461,7 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if self.field.is_some() || self.active().marked {
+        if self.daily.unbound() || self.field.is_some() || self.active().marked {
             return;
         }
         let p = self.active();
@@ -529,10 +526,6 @@ impl Render for Desktop {
                 || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
                 || appearance::fits_pair(window_width - appearance::RAIL));
         let width = window_width - if dock { appearance::RAIL } else { 0. };
-        if self.daily.current.is_some() {
-            w.set_window_title("每日日记 · 预览 — LibraLine");
-            return self.shell(self.diary_preview(width, cx), dock, cx);
-        }
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
             return self.shell(self.daily_view(width, cx), dock, cx);
@@ -558,12 +551,28 @@ impl Render for Desktop {
             self.side + 1,
             if p.marked { " · 拼音" } else { "" }
         ));
+        if let Some(key) = self.daily.current {
+            w.set_window_title(&format!(
+                "每日日记 · {} — LibraLine{}",
+                key.1,
+                if self.daily.composing || p.marked {
+                    " · 拼音"
+                } else {
+                    ""
+                }
+            ));
+        }
         let top = appearance::header()
             .id("editor-top")
             .overflow_x_scroll()
             .text_sm()
             .child(self.nav_button(cx))
-            .when(split, |s| {
+            .when(self.daily.current.is_some(), |s| {
+                s.child(button("今天 · 任务", Daily, false, cx))
+                    .child(button("返回编辑器", Resume, false, cx))
+                    .child(button("打开工作区", OpenWorkspace, false, cx))
+            })
+            .when(split && !self.daily.unbound(), |s| {
                 s.child(button(
                     if self.side == 0 {
                         "① → ②"
@@ -685,6 +694,13 @@ impl Render for Desktop {
                         r.label()
                     } else if f.search.is_some() {
                         "搜索工作区"
+                    } else if let Some(form) = self.daily.form {
+                        match form {
+                            Source => "类别 | 标签 | 位置",
+                            Formula => "公式源码 · LaTeX",
+                            Image => "图片替代文本",
+                            _ => "标签 | https://…",
+                        }
                     } else if let Some(detail) = &f.detail {
                         detail.label()
                     } else if f.excerpt.is_some() {
@@ -735,11 +751,12 @@ impl Render for Desktop {
                 root = root.child(list);
             }
 
-            if let Some(Kind::Source {
-                category,
-                label,
-                locator,
-            }) = kind
+            if !self.daily.unbound()
+                && let Some(Kind::Source {
+                    category,
+                    label,
+                    locator,
+                }) = kind
             {
                 root = root.child(
                     bar()
@@ -804,6 +821,63 @@ impl Render for Desktop {
                 ));
             }
             root = root.child(header).child(results);
+        }
+        if let Some(key) = self.daily.current.filter(|_| self.daily.unbound()) {
+            let mut body = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .max_w(px(appearance::WIDTH))
+                .mx_auto()
+                .px(px(appearance::inset(width)))
+                .pt(px(36.))
+                .child(appearance::title().child(daily::title(key.1)));
+            if let Some(view) = &self.daily.blank {
+                body = body
+                    .child(
+                        div()
+                            .mt_6()
+                            .text_sm()
+                            .child("今日还没有记录 · 直接输入，⌘S 保存"),
+                    )
+                    .child(RichEditor::new(view).flex_1().w_full());
+            } else {
+                body = body
+                    .track_focus(&self.calendar.focus)
+                    .child("标题冲突或保存待确认，请核对原件");
+                let ids = match self.resolve_day(key) {
+                    Ok(daily::Page::Conflict(ids)) => ids,
+                    Ok(daily::Page::One(id)) => vec![id],
+                    _ => vec![],
+                };
+                for (i, t) in self.tabs.iter().enumerate() {
+                    let doc = self.workspace.session(t[0].id).unwrap().doc();
+                    if ids.contains(&doc.id) {
+                        body = body.child(button(
+                            format!("打开原件 · {} · {}", doc.title, doc.id),
+                            Show(i),
+                            false,
+                            cx,
+                        ));
+                    }
+                }
+            }
+            root = root.child(body).child(
+                bar()
+                    .child(self.status.clone())
+                    .child(button("保存", Save, false, cx)),
+            );
+            return self.shell(self.with_commands(root, false, w, cx), dock, cx);
+        }
+        if self.daily.current.is_some() {
+            root = root.child(
+                bar()
+                    .text_sm()
+                    .child("每日日记 · 按规范标题识别，与原文共享草稿")
+                    .child(button("打开原件", Show(self.tab), false, cx)),
+            );
         }
         if let Some(collaboration::Confirmation {
             intent: collaboration::Intent::Share(card, target, (rev, _), preview),
@@ -1283,18 +1357,34 @@ impl Render for Desktop {
                 .child(format!("{} 块", d.blocks.len()))
                 .child(button(state, Save, session.dirty(), cx)),
         );
+        self.shell(self.with_commands(root, split && !compact, w, cx), dock, cx)
+    }
+}
+impl Desktop {
+    fn with_commands(
+        &self,
+        mut root: gpui_kit::Div,
+        paired: bool,
+        w: &mut Window,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        use Op::*;
         if let Some(f) = &self.field
             && let Some(commands) = &f.palette
         {
             let entries = commands.entries();
             let n = entries.len();
             let (x, y, width, height) = commands.placement(
-                self.active().view.read(cx),
+                self.daily
+                    .blank
+                    .as_ref()
+                    .unwrap_or(&self.active().view)
+                    .read(cx),
                 w,
                 cx,
                 n,
                 self.side,
-                split && !compact,
+                paired,
             );
             if commands.last.replace(Some(commands.index)) != Some(commands.index) {
                 commands.scroll.scroll_to_item(commands.index % 7);
@@ -1410,7 +1500,7 @@ impl Render for Desktop {
                 ))
                 .child(list);
         }
-        self.shell(root, dock, cx)
+        root
     }
 }
 
@@ -1857,6 +1947,7 @@ impl Desktop {
             && self.disk.confirm.is_none()
             && !self.disk.choosing
             && !self.disk.publishing
+            && !self.daily.composing
             && !self.tabs.iter().flatten().any(|p| p.marked)
         {
             self.menu = None;

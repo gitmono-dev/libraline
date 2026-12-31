@@ -134,6 +134,9 @@ impl Palette {
 }
 impl Desktop {
     pub(super) fn can_slash(&self) -> bool {
+        if self.daily.unbound() {
+            return self.daily.blank.is_some();
+        }
         let p = self.active();
         let Ok(s) = self.workspace.session(p.id) else {
             return false;
@@ -186,12 +189,21 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        if self.daily.unbound() && self.daily.blank.is_none() {
+            return Err(Error::Duplicate);
+        }
         if self.active().marked {
             return Err(Error::Composing);
         }
         let p = self.active();
         let owner = Some((p.id, self.workspace.session(p.id)?.view(p.id)?.selection));
-        let anchor = p.view.read(cx).query(gpui_rich::gpui::view::CaretBounds);
+        let anchor = self
+            .daily
+            .blank
+            .as_ref()
+            .unwrap_or(&p.view)
+            .read(cx)
+            .query(gpui_rich::gpui::view::CaretBounds);
         self.show_field(None, None, String::new(), cx);
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
@@ -275,6 +287,9 @@ impl Desktop {
         }
         if let Op::LiteralSlash(ch) = op {
             self.field = None;
+            if self.daily.unbound() {
+                return self.materialize(ch, w, cx);
+            }
             self.focus(w, cx);
             self.active().view.update(cx, |v, cx| {
                 v.dispatch_command(RichCommand::InsertText(ch.into()), cx);

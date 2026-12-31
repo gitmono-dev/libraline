@@ -7,6 +7,13 @@ pub struct Daily {
     pub enabled: bool,
     generation: u64,
     pub current: Option<Key>,
+    pub bound: Option<Id>,
+    pub blank: Option<Entity<RichDocumentView>>,
+    pub composing: bool,
+    pub retained: bool,
+    pub form: Option<Op>,
+    pub image: Option<Raster>,
+    previous: Option<ViewId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,7 +39,7 @@ pub fn parse(name: &str) -> Option<NaiveDate> {
 impl Daily {
     pub fn switched(&mut self) {
         self.generation += 1;
-        self.current = None;
+        self.leave();
     }
     pub fn key(&self, day: NaiveDate) -> Key {
         Key(self.generation, day)
@@ -96,16 +103,44 @@ impl Desktop {
         self.daily.enabled && self.disk.store.is_some()
     }
 
-    pub fn open_diary(&mut self) -> Result<()> {
+    pub fn open_diary(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.calendar.refresh(chrono::Utc::now(), &chrono::Local);
+        self.open_day(self.daily.key(self.calendar.today), w, cx)
+    }
+
+    pub fn open_day(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         if !self.diary_available() || self.disk.choosing || self.repository.is_some() {
             return Err(Error::Dirty);
         }
-        if self.tabs.iter().flatten().any(|p| p.marked) {
+        if self.daily.retained {
+            return Err(Error::Dirty);
+        }
+        if self.daily.composing || self.tabs.iter().flatten().any(|p| p.marked) {
             return Err(Error::Composing);
         }
-        self.calendar.refresh(chrono::Utc::now(), &chrono::Local);
-        let key = self.daily.key(self.calendar.today);
-        self.resolve_day(key)?;
+        let page = self.resolve_day(key)?;
+        if self.daily.current.is_none() {
+            self.daily.previous = Some(self.active().id);
+        }
+        self.daily.blank = None;
+        self.daily.bound = None;
+        match page {
+            Page::One(id) => {
+                self.tab = self
+                    .tabs
+                    .iter()
+                    .position(|tab| {
+                        self.workspace
+                            .session(tab[0].id)
+                            .is_ok_and(|s| s.doc().id == id)
+                    })
+                    .ok_or(Error::Stale)?;
+                self.side = 0;
+                self.daily.bound = Some(id);
+            }
+            Page::Empty => self.init_blank(key, w, cx),
+            Page::Conflict(_) => self.status = "标题冲突或保存待确认，请核对原件".into(),
+        }
         self.calendar.visible = false;
         self.board.task = None;
         self.board.memory = None;
@@ -113,88 +148,303 @@ impl Desktop {
         Ok(())
     }
 
-    pub fn diary_preview(&self, width: f32, cx: &Context<Self>) -> gpui_kit::Div {
-        use gpui_kit::{
-            InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb,
-        };
-        use ui::button;
-        let key = self.daily.current.unwrap();
-        let top = appearance::header()
-            .id("diary-actions")
-            .overflow_x_scroll()
-            .child(self.nav_button(cx))
-            .child(button("今天 · 任务", Op::Daily, false, cx))
-            .child(button("回到编辑器 Esc", Op::Resume, false, cx))
-            .child(button("打开工作区", Op::OpenWorkspace, false, cx))
-            .child(button("新建工作区", Op::CreateWorkspace, false, cx))
-            .child(button("保存", Op::Save, false, cx));
-        let root = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0xffffff))
-            .font_family(self.family)
-            .text_color(rgb(appearance::INK))
-            .track_focus(&self.calendar.focus)
-            .capture_key_down(cx.listener(Self::key))
-            .child(top);
-        let mut body = div()
-            .id("diary-preview")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .w_full()
-            .max_w(px(appearance::WIDTH))
-            .mx_auto()
-            .px(px(appearance::inset(width)))
-            .pt(px(36.))
-            .child(appearance::title().child(format!(
-                "{}  星期{}",
-                key.1,
-                ["一", "二", "三", "四", "五", "六", "日"]
-                    [key.1.weekday().num_days_from_monday() as usize]
-            )))
-            .child("每日日记 · 仅供预览，尚未开放编辑和保存");
-        match self.resolve_day(key) {
-            Ok(Page::Empty) => body = body.child(div().mt_6().child("•   今日还没有记录")),
-            result => {
-                let ids = match result {
-                    Ok(Page::One(id)) => {
-                        body = body.child("按规范标题识别，原文保留");
-                        vec![id]
-                    }
-                    Ok(Page::Conflict(ids)) => {
-                        body = body.child("标题冲突或保存待确认，暂停创建。可打开原件核对。");
-                        ids
-                    }
-                    _ => return root.child("日期已失效"),
-                };
-                for id in ids {
-                    if let Some(i) = self.tabs.iter().position(|t| {
-                        self.workspace
-                            .session(t[0].id)
-                            .is_ok_and(|s| s.doc().id == id)
-                    }) {
-                        let doc = self.workspace.session(self.tabs[i][0].id).unwrap().doc();
-                        body = body.child(button(
-                            format!("打开原件 · {} · {}", doc.title, id),
-                            Op::Show(i),
-                            false,
-                            cx,
-                        ));
-                        for b in &doc.blocks {
-                            body = body.child(
-                                div()
-                                    .pl(px(b.depth.min(12) as f32 * 16.))
-                                    .child(format!("•   {}", b.content.body.plain())),
-                            );
-                        }
-                    }
+    pub fn resume_editor(&mut self) {
+        if let Some(previous) = self.daily.previous {
+            for (i, t) in self.tabs.iter().enumerate() {
+                if let Some(j) = t.iter().position(|p| p.id == previous) {
+                    self.tab = i;
+                    self.side = j;
+                    break;
                 }
             }
         }
-        self.safety_bars(root, cx)
-            .child(body)
-            .child(ui::bar().child(self.status.clone()))
+        self.daily.leave()
+    }
+
+    fn init_blank(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
+        let mut doc = Document::new();
+        doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
+        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
+        let block = doc.add_paragraph(InlineContent::empty(), Default::default());
+        let view = editor(doc, cx);
+        view.update(cx, |v, c| {
+            v.dispatch_command(
+                RichCommand::SetSelection(Some(Box::new(DocumentSelection::caret(
+                    DocPos::top_level(block, 0),
+                    Affinity::Downstream,
+                )))),
+                c,
+            );
+        });
+        cx.observe_in(&view, w, move |h, v, w, c| {
+            if h.daily.current != Some(key) || h.daily.blank.as_ref() != Some(&v) {
+                return;
+            }
+            let marked = v.update(c, |v, c| v.marked_text_range(w, c)).is_some();
+            let was = std::mem::replace(&mut h.daily.composing, marked);
+            if was != marked {
+                c.notify();
+            }
+            if marked {
+                return;
+            }
+            let value = v
+                .read(c)
+                .document()
+                .blocks()
+                .iter()
+                .map(text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            h.daily.retained = false;
+            if value.is_empty() {
+                return;
+            }
+            if !was && matches!(value.as_str(), "/" | "／") {
+                h.init_blank(key, w, c);
+                h.act(Op::Commands { typed_slash: true }, w, c);
+                return;
+            }
+            match h.materialize(&value, w, c) {
+                Ok(()) => {
+                    let _ = h.complete();
+                    h.sync(c);
+                    h.focus(w, c);
+                }
+                Err(e) => {
+                    h.daily.retained = true;
+                    h.status = format!("首笔未写入，请保留输入并重试 · {e}");
+                    c.notify()
+                }
+            }
+        })
+        .detach();
+        self.daily.blank = Some(view);
+    }
+
+    pub fn materialize(
+        &mut self,
+        value: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.first_edit(
+            Content {
+                body: libraline_editor::text_body(value),
+                ..Default::default()
+            },
+            None,
+            w,
+            cx,
+        )
+    }
+
+    // A rejected paste must not turn either the placeholder or its source into a dirty page.
+    pub fn first_edit(
+        &mut self,
+        content: Content,
+        action: Option<Op>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let previous = (self.tab, self.side);
+        let blank = self.daily.blank.clone();
+        let key = self.daily.current.ok_or(Error::Stale)?;
+        if self.daily.composing {
+            return Err(Error::Composing);
+        }
+        if self.daily.blank.is_none() || self.resolve_day(key)? != Page::Empty {
+            return Err(Error::Duplicate);
+        }
+        let replace = self.pristine()
+            && self.disk.pending.is_empty()
+            && self.disk.uncertain.is_empty()
+            && self.disk.failed.is_empty();
+        let doc = self.workspace.create(title(key.1))?;
+        let pane = self.pane(doc, w, cx)?;
+        let id = pane.id;
+        let revision =
+            match self
+                .workspace
+                .edit(id, 0, vec![Edit::Insert(Slot::default(), content)])
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    self.workspace.close(id, libraline_core::Close::Discard)?;
+                    return Err(e);
+                }
+            };
+        self.tab = self.tabs.len();
+        self.side = 0;
+        self.tabs.push(vec![pane]);
+        self.daily.blank = None;
+        self.daily.bound = Some(doc);
+        self.disk.confirm = None;
+        let first = &self.workspace.session(id)?.doc().blocks[0];
+        let caret = Selection::caret(Point::new(first.id, first.content.body.len()));
+        self.workspace
+            .update_view(id, revision, Some(caret), None, Default::default())?;
+        self.sync(cx);
+        if let Some(op) = action {
+            let result = self.run(op, w, cx);
+            if self.workspace.session(id)?.doc().revision == revision {
+                self.workspace.close(id, libraline_core::Close::Discard)?;
+                self.tabs.pop();
+                self.forget_pane(id);
+                (self.tab, self.side) = previous;
+                self.daily.blank = blank;
+                self.daily.bound = None;
+                return result;
+            }
+        }
+        if replace {
+            self.tab -= 1;
+            for old in self.tabs.remove(0) {
+                self.workspace
+                    .close(old.id, libraline_core::Close::Discard)?;
+                self.forget_pane(old.id);
+            }
+        }
+        self.sync(cx);
+        Ok(())
+    }
+}
+impl Daily {
+    pub fn leave(&mut self) {
+        self.form = None;
+        self.image = None;
+        self.current = None;
+        self.previous = None;
+        self.blank = None;
+        self.bound = None;
+        self.composing = false;
+        self.retained = false;
+    }
+    pub fn unbound(&self) -> bool {
+        self.current.is_some() && self.bound.is_none()
+    }
+}
+
+impl Desktop {
+    pub fn blank_prompt(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if matches!(op, Op::Image) {
+            let origin = self.daily.blank.clone().ok_or(Error::Stale)?;
+            let chosen = cx.prompt_for_paths(disk::picker(true, "选择 PNG 或 JPEG"));
+            cx.spawn_in(w, async move |weak, cx| {
+                let Ok(Ok(Some(paths))) = chosen.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let alt = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let image = cx
+                    .background_executor()
+                    .spawn(async move { Raster::read(&path) })
+                    .await;
+                let _ = weak.update_in(cx, |h, w, c| {
+                    if h.daily.blank.as_ref() != Some(&origin)
+                        || h.daily.composing
+                        || h.daily.retained
+                        || h.field.is_some()
+                        || h.nav.is_some()
+                        || h.disk.choosing
+                        || h.disk.confirm.is_some()
+                    {
+                        return;
+                    }
+                    if let Ok(image) = image {
+                        h.daily.image = Some(image);
+                        h.daily.form = Some(op);
+                        h.show_field(None, None, alt, c);
+                        h.focus(w, c);
+                    } else {
+                        h.status = "图片不可用，请选择有效的 PNG 或 JPEG".into();
+                    }
+                    c.notify();
+                });
+            })
+            .detach();
+        } else {
+            self.daily.form = Some(op);
+            self.show_field(
+                None,
+                None,
+                match op {
+                    Op::Link => " | https://",
+                    Op::Source => "网页 | 标题 | 地址",
+                    _ => "",
+                }
+                .into(),
+                cx,
+            );
+        }
+        Ok(())
+    }
+
+    pub fn blank_form(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        use libraline_core::Span;
+        if !matches!(op, Op::Cancel) {
+            if !matches!(op, Op::Apply | Op::Enter) {
+                return Err(Error::Stale);
+            }
+            let f = self.field.as_ref().ok_or(Error::Stale)?;
+            if f.view
+                .update(cx, |v, c| v.marked_text_range(w, c))
+                .is_some()
+            {
+                return Err(Error::Composing);
+            }
+            let value = text(&f.view.read(cx).document().blocks()[0]);
+            let mut content = Content::default();
+            match self.daily.form {
+                Some(Op::Source) => {
+                    let mut parts = value
+                        .splitn(3, '|')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    content.kind = Kind::Source {
+                        category: parts.next().ok_or(Error::Range)?.into(),
+                        label: parts.next().ok_or(Error::Range)?.into(),
+                        locator: parts.next().ok_or(Error::Range)?.into(),
+                    };
+                }
+                Some(Op::Formula) if !value.trim().is_empty() => {
+                    content.body = Body(vec![Span::Formula(value.into())])
+                }
+                Some(Op::Link) => {
+                    let (label, url) = value.rsplit_once('|').ok_or(Error::Range)?;
+                    if label.trim().is_empty() {
+                        return Err(Error::Range);
+                    }
+                    let href = libraline_editor::html::web_url(url).ok_or(Error::Range)?;
+                    content.body = Body(vec![Span::Text(
+                        label.trim_end().into(),
+                        Marks {
+                            href: Some(href),
+                            ..Default::default()
+                        },
+                    )]);
+                }
+                Some(Op::Image) => {
+                    let image = self.daily.image.as_ref().ok_or(Error::Stale)?;
+                    content.body = Body(vec![Span::Image {
+                        asset: image.key.clone(),
+                        alt: value.into(),
+                    }]);
+                    self.assets.borrow_mut().insert(image.clone());
+                }
+                _ => return Err(Error::Range),
+            }
+            self.first_edit(content, None, w, cx)?;
+        }
+        self.daily.form = None;
+        self.daily.image = None;
+        self.field = None;
+        Ok(())
     }
 }

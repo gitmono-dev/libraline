@@ -31,7 +31,9 @@ impl Desktop {
             .collect()
     }
     fn blocked(&self) -> bool {
-        self.field.is_some()
+        self.daily.composing
+            || self.daily.retained
+            || self.field.is_some()
             || self.tabs.iter().flatten().any(|p| p.marked)
             || self.disk.choosing
             || !self.disk.pending.is_empty()
@@ -45,6 +47,7 @@ impl Desktop {
         self.tabs.len() == 1
             && self.workspace.session(self.active().id).is_ok_and(|s| {
                 s.saved_revision().is_none()
+                    && s.doc().title == "未命名 1"
                     && s.doc().revision == 1
                     && s.doc().blocks.len() == 1
                     && s.doc().blocks[0].content == Content::default()
@@ -217,7 +220,7 @@ impl Desktop {
         self.daily.switched();
         self.calendar.switched();
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
-        if self.daily.enabled && self.open_diary().is_err() {
+        if self.daily.enabled && self.open_diary(w, cx).is_err() {
             self.status = "日记暂不可用，请从文档导航重试".into();
         }
         self.sync(cx);
