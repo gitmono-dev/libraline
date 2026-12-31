@@ -54,6 +54,9 @@ enum Op {
     MemoryKind,
     MemoryEdit(bool),
     MemoryJump,
+    CrossPick,
+    CrossStop(Id),
+    CrossLock,
     CloseMemory,
     Suppress(libraline_core::candidate::Suppression),
     Collaborate,
@@ -139,6 +142,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    experimental: bool,
     calendar: calendar::Calendar,
     board: collaboration::Board,
     delegation: Option<delegation::Panel>,
@@ -187,6 +191,7 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             replay: None,
             calendar: calendar::Calendar::new(cx),
+            experimental: std::env::args_os().skip(1).any(|a| a == "--cross-memory"),
             board: Default::default(),
             delegation: None,
             menu: None,
@@ -218,6 +223,9 @@ impl Desktop {
             weak.update(cx, |h, cx| h.request_exit(w, cx))
                 .unwrap_or(true)
         });
+        if this.experimental {
+            this.watch_cross(w, cx);
+        }
         this.focus(w, cx);
         this
     }
@@ -553,6 +561,11 @@ impl Desktop {
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         self.status.clear();
+        if matches!(op, Op::CrossStop(_) | Op::CrossLock) {
+            self.emergency_stop(op);
+            cx.notify();
+            return;
+        }
         if !matches!(op, Op::Delegate(_)) {
             self.delegation = None;
         }
@@ -785,7 +798,8 @@ impl Desktop {
                     cx,
                 );
             }
-            MemoryNext(_) | MemoryKind | MemoryEdit(_) | MemoryJump => return Err(Error::Stale),
+            CrossStop(_) | CrossLock | CrossPick | MemoryNext(_) | MemoryKind | MemoryEdit(_)
+            | MemoryJump => return Err(Error::Stale),
             CloseMemory => self.board.memory = None,
             Suppress(key) => return self.memory(d.id, Some(key)),
             Collaborate => return self.open_board(d.id, at),

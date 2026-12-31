@@ -118,7 +118,7 @@ impl Live {
 
 #[derive(Clone)]
 pub struct Preview {
-    limits: BTreeMap<Id, u64>,
+    limits: BTreeMap<Id, Lease>,
     requested: u64,
     seal: Option<(Arc<()>, String)>,
     peer: Peer,
@@ -126,6 +126,13 @@ pub struct Preview {
     options: Vec<Clip>,
 }
 impl Preview {
+    pub fn expired(&self) -> bool {
+        !(self.grant.issued..self.grant.expires).contains(&now())
+            || self.limits.values().any(|l| !l.valid())
+    }
+    pub fn expires_for(&self, id: Id) -> Option<u64> {
+        self.limits.get(&id).map(|l| l.expires)
+    }
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
@@ -150,7 +157,7 @@ impl Preview {
             .clips
             .iter()
             .filter_map(|c| self.limits.get(&c.block))
-            .fold(self.requested, |n, x| n.min(*x));
+            .fold(self.requested, |n, x| n.min(x.expires));
     }
     pub fn toggle_write(&mut self) {
         self.grant.write = !self.grant.write;
@@ -283,7 +290,7 @@ impl NoteService {
                     && x.task == task
                     && lease.valid()
                 {
-                    limits.insert(id, x.expires);
+                    limits.insert(id, lease.clone());
                     options.push(x.clip());
                 }
             }
@@ -824,13 +831,18 @@ impl NoteService {
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(test, feature = "test-support"))]
 impl CrossPreview {
+    #[cfg(feature = "test-support")]
+    pub fn expire_for_test(&self) {
+        self.lease.stop();
+    }
+    pub fn expired(&self) -> bool {
+        !self.lease.valid()
+    }
     pub fn record(&self) -> &libraline_core::memory::Cross {
         &self.record
     }
 }
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
 pub struct CrossPreview {
     sealed: Vec<u8>,
@@ -840,7 +852,6 @@ pub struct CrossPreview {
     lease: Lease,
 }
 
-#[cfg(any(test, feature = "test-support"))]
 impl NoteService {
     pub fn preview_cross(
         &self,

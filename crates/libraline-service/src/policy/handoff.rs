@@ -41,6 +41,15 @@ pub(crate) fn markdown(clips: &[Clip]) -> String {
     text
 }
 impl Handoff {
+    pub fn expired(&self) -> bool {
+        self.preview.expired()
+    }
+    pub fn expires(&self) -> u64 {
+        self.preview.grant.expires
+    }
+    pub fn expires_for(&self, id: Id) -> Option<u64> {
+        self.preview.expires_for(id)
+    }
     pub fn options(&self) -> &[Clip] {
         self.preview.options()
     }
@@ -67,6 +76,8 @@ impl Handoff {
                 && g.task == self.task(),
             "交接对象不一致"
         );
+        ensure!(g.issued < self.expires(), "交接预览已到期");
+        paired.requested = paired.requested.min(self.expires());
         g.clips = self.clips().to_vec();
         g.handoff = true;
         paired.clamp();

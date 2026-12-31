@@ -89,6 +89,11 @@ const ENTRIES: &[Entry] = &[
     ("恢复", "restore", Op::Restore),
     ("今天", "today calendar", Op::Daily),
     ("安排日期", "schedule date", Op::Schedule),
+    (
+        "跨文档记录",
+        "cross memory log",
+        Op::Delegate(delegation::Choice::Log),
+    ),
 ];
 impl Palette {
     pub fn entries(&self) -> Vec<Entry> {

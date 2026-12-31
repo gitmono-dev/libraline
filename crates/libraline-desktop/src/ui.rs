@@ -132,6 +132,9 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
+                (true, "g") if self.experimental && f.memory.is_some() => {
+                    self.act(Op::CrossPick, w, cx)
+                }
                 (true, "j") if f.memory.is_some() => self.act(Op::Other, w, cx),
                 (false, "up" | "down") if f.memory.is_some() => {
                     self.act(Op::MemoryNext(key == "down"), w, cx)
@@ -302,6 +305,7 @@ pub(super) fn button(
     let control = div().id(label.clone());
     #[cfg(test)]
     let control = control.debug_selector(|| match op {
+        Op::CrossStop(_) => "stop-excerpt".into(),
         Op::Found(_) => format!("search-hit-{}", label.split_whitespace().next().unwrap()),
         _ => label.to_string(),
     });
@@ -465,6 +469,38 @@ impl Render for Desktop {
             );
         }
 
+        if self.experimental
+            && let Some(h) = &self.board.current
+            && h.access.cross.len() != h.access.cross_ended.len()
+        {
+            let mut strip = bar()
+                .id("active-excerpts")
+                .overflow_x_scroll()
+                .text_sm()
+                .child(button("锁定全部协作", CrossLock, false, cx));
+            for (id, (_, x)) in h
+                .access
+                .cross
+                .iter()
+                .filter(|(id, _)| !h.access.cross_ended.contains_key(id))
+            {
+                let status = if h.access.frozen.contains(id) {
+                    "冻结 · 重试"
+                } else {
+                    "撤回"
+                };
+                strip = strip
+                    .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
+                    .child(format!(
+                        "{} → {} · 任务 {} · 截止 {}",
+                        h.snapshot.docs[&x.source].title,
+                        h.snapshot.docs[&x.target].title,
+                        x.task,
+                        delegation::cutoff(x.expires)
+                    ));
+            }
+            root = root.child(strip);
+        }
         if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
@@ -629,7 +665,7 @@ impl Render for Desktop {
             );
         }
         if let Some(browser) = self.field.as_ref().and_then(|f| f.memory.as_ref()) {
-            root = root.child(browser.panel(cx));
+            root = root.child(browser.panel(self.experimental, cx));
         }
         if self
             .field
@@ -661,9 +697,40 @@ impl Render for Desktop {
                 cx,
             ));
             match panel {
+                Panel::Log(items) => {
+                    let mut list = div()
+                        .id("cross-log")
+                        .overflow_y_scroll()
+                        .max_h(px(280.))
+                        .px_4()
+                        .text_sm()
+                        .child("仅本人可见 · 已导出副本无法收回");
+                    if items.is_empty() {
+                        list = list.child(div().child("暂无交付记录"));
+                    }
+                    for (id, active, description) in items {
+                        list = list.child(
+                            div()
+                                .py_2()
+                                .when(*active, |el| {
+                                    el.child(button(
+                                        format!("停止交付 {id}"),
+                                        CrossStop(*id),
+                                        false,
+                                        cx,
+                                    ))
+                                })
+                                .child(div().child(format!("{id} · {description}"))),
+                        );
+                    }
+                    root = root.child(header).child(list);
+                }
                 Panel::Handoff(draft, pair, write) => {
                     use libraline_service::ipc::Stage;
-                    header = header.child("交接 · 导出的副本无法收回");
+                    header = header.child(format!(
+                        "交接 · 截止 {} · 导出的副本无法收回",
+                        delegation::cutoff(draft.expires())
+                    ));
                     if let Some(pair) = pair {
                         header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));
                         header = match pair.stage() {
@@ -678,9 +745,9 @@ impl Render for Desktop {
                             )),
                             Stage::Matched => header.child(button(
                                 if *write {
-                                    "确认交接并允许追加 · 30 分钟"
+                                    "确认交接并允许追加"
                                 } else {
-                                    "确认只读交接 · 30 分钟"
+                                    "确认只读交接"
                                 },
                                 Delegate(C::Approve),
                                 true,
@@ -705,7 +772,7 @@ impl Render for Desktop {
                         .min_w_0()
                         .h(px(216.))
                         .overflow_y_scroll()
-                        .child("仅显示已结束委派的历史。勾选要交付的资料。");
+                        .child("按已保存版本勾选资料。跨文档摘录须再次勾选。");
                     if pair.is_none() {
                         for (i, c) in draft.options().iter().enumerate() {
                             if c.block != draft.task() {
@@ -713,7 +780,12 @@ impl Render for Desktop {
                                     div()
                                         .py_1()
                                         .child(button(
-                                            format!("{} r{}", c.block, c.revision),
+                                            format!(
+                                                "{} r{}{}",
+                                                c.block,
+                                                c.revision,
+                                                cross_label(draft.expires_for(c.block))
+                                            ),
                                             Delegate(C::Toggle(i)),
                                             draft.clips().contains(c),
                                             cx,
@@ -832,8 +904,9 @@ impl Render for Desktop {
                         )));
                     }
                     list = list.child(format!(
-                        "任务上下文、按版本读取和搜索仅可见已选的 {} 项。文字按下方显示交付。",
-                        g.clips.len()
+                        "已选 {} 项 · 截止 {} · 仅交付所示已保存版本，已送达的副本无法收回。",
+                        g.clips.len(),
+                        delegation::cutoff(g.expires)
                     ));
                     for (i, c) in preview.options().iter().enumerate() {
                         let selected = g.clips.contains(c);
@@ -848,7 +921,12 @@ impl Render for Desktop {
                             div()
                                 .py_1()
                                 .child(button(
-                                    format!("{marker} · {} r{}", c.block, c.revision),
+                                    format!(
+                                        "{marker} · {} r{}{}",
+                                        c.block,
+                                        c.revision,
+                                        cross_label(preview.expires_for(c.block))
+                                    ),
                                     Delegate(C::Toggle(i)),
                                     selected,
                                     cx,
@@ -1426,7 +1504,7 @@ fn note_memory(
 }
 
 impl collaboration::Browser {
-    fn panel(&self, cx: &Context<Desktop>) -> impl IntoElement {
+    fn panel(&self, experimental: bool, cx: &Context<Desktop>) -> impl IntoElement {
         use libraline_core::memory::MemoryKind::*;
         let section = match self.filter {
             None => "全部",
@@ -1460,6 +1538,38 @@ impl collaboration::Browser {
                     .child(button("隐藏或撤回 ⌘⌫", Op::MemoryEdit(true), false, cx)),
             );
         }
+        if experimental
+            && let Some(row) = self.rows.get(self.selected).filter(|r| r.kind == Current)
+        {
+            if self.action.is_none() {
+                panel = panel.child(
+                    bar()
+                        .child(button("跨文档摘录 ⌘G", Op::CrossPick, false, cx))
+                        .child("只向选定任务提供本人填写的摘录"),
+                );
+            } else if let Some((_, _, target)) = self.targets.get(self.target) {
+                if let Some(preview) = &self.preview {
+                    let x = preview.record();
+                    return panel.child(div().id("cross-preview").max_h(px(365.)).overflow_y_scroll()
+                        .child(format!("来源 {} · 决定 {} v{} · {}\n目标 {target}\n本机截止 {} · {}\n再次勾选后才能交付，已导出副本无法收回。",x.source,x.decision,x.version,row.scope,delegation::cutoff(x.expires),x.previous.map(|id|format!("替代 {id} 并停用旧连接")).unwrap_or_else(||"仅本次会话".into())))
+                        .child(div().p_3().bg(rgb(0xffffff)).child(x.summary.clone())));
+                }
+                panel = panel
+                    .child(
+                        bar()
+                            .child(button("上个目标 ↑", Op::MemoryNext(false), false, cx))
+                            .child(format!("{} / {}", self.target + 1, self.targets.len()))
+                            .child(button("下个目标 ↓", Op::MemoryNext(true), false, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("target-detail")
+                            .max_h(px(105.))
+                            .overflow_y_scroll()
+                            .child(target.clone()),
+                    );
+            }
+        }
         if self.rows.iter().filter(|r| r.kind == Current).count() > 1 {
             panel = panel.child("多条有效决定 · 请逐条核对适用范围和冲突");
         }
@@ -1471,4 +1581,10 @@ impl collaboration::Browser {
                 .child(self.detail.clone()),
         )
     }
+}
+
+fn cross_label(expiry: Option<u64>) -> String {
+    expiry
+        .map(|t| format!(" · 跨文档摘录 · {}", delegation::cutoff(t)))
+        .unwrap_or_default()
 }

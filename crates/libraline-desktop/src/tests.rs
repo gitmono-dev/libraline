@@ -3898,3 +3898,364 @@ fn memory_withdrawal_shows_original_revision(cx: &mut TestAppContext) {
         );
     });
 }
+
+fn cross_desk(cx: &mut TestAppContext, dir: &tempfile::TempDir) -> Fixture {
+    let f = Fixture::new(cx);
+    f.attach(cx, dir, true);
+    f.input(cx, "不应外发的原文");
+    f.op(cx, Op::Decision);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "tab cmd-enter");
+    f.input(cx, "桌面 | 私有摘要");
+    f.keys(cx, "enter");
+    f.op(cx, Op::New);
+    f.input(cx, "同名任务");
+    f.op(cx, Op::Task);
+    f.keys(cx, "enter");
+    f.input(cx, "同名任务");
+    if !matches!(f.doc(cx).blocks[1].content.kind, Kind::Task { done: false }) {
+        f.op(cx, Op::Task);
+    }
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g");
+    f.update(cx, |h, _, _| {
+        assert!(!h.experimental);
+        assert!(
+            h.field
+                .as_ref()
+                .unwrap()
+                .memory
+                .as_ref()
+                .unwrap()
+                .targets
+                .is_empty()
+        );
+        h.experimental = true;
+    });
+    f.keys(cx, "escape");
+    f
+}
+
+#[gpui::test]
+fn cross_desktop_preview_and_stop(cx: &mut TestAppContext) {
+    use delegation::Choice::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let service = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let task = f.focus_point(cx);
+    let doc = f.doc(cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "桌面适用 · 绿色");
+    f.keys(cx, "enter");
+    let x = f.update(cx, |h, _, _| {
+        let m = h.field.as_ref().unwrap().memory.as_ref().unwrap();
+        assert_eq!(m.targets.len(), 2);
+        assert_eq!(m.target, 1);
+        let x = m
+            .preview
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", h.status))
+            .record()
+            .clone();
+        assert_eq!(x.task, task.block);
+        assert_eq!(x.summary, "桌面适用 · 绿色");
+        x
+    });
+    f.keys(cx, "enter");
+    assert!(service.history(None).unwrap().access.cross.is_empty());
+    f.input(cx, "批准");
+    f.keys(cx, "enter");
+    assert_eq!(f.focus_point(cx), task);
+    assert_eq!(service.history(None).unwrap().access.cross.len(), 1);
+    f.op(cx, Op::Apply);
+    assert_eq!(service.history(None).unwrap().access.cross.len(), 1);
+    f.op(cx, Op::Delegate(Start));
+    let i = f.update(cx, |h, _, _| {
+        let Some(delegation::Panel::Task { preview, .. }) = &h.delegation else {
+            panic!("{}", h.status)
+        };
+        assert_eq!(preview.grant().clips.len(), 1);
+        preview
+            .options()
+            .iter()
+            .position(|c| c.block == x.id)
+            .unwrap()
+    });
+    f.op(cx, Op::Delegate(Toggle(i)));
+    f.op(cx, Op::Delegate(Approve));
+    assert_eq!(
+        service
+            .history(None)
+            .unwrap()
+            .access
+            .grants
+            .values()
+            .next()
+            .unwrap()
+            .clips[1],
+        x.clip()
+    );
+    f.op(cx, Op::Delegate(Handoff));
+    f.op(cx, Op::Delegate(Toggle(i)));
+    f.update(cx, |h, _, _| {
+        let Some(delegation::Panel::Handoff(draft, ..)) = &h.delegation else {
+            panic!("{}", h.status)
+        };
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(service.export_handoff(draft, d.path()).unwrap()).unwrap(),
+            draft.markdown()
+        );
+        assert!(!draft.markdown().contains("私有摘要"));
+    });
+    f.op(cx, Op::Delegate(Cancel));
+    assert_eq!(f.doc(cx), doc);
+    f.input(cx, "未保存");
+    assert!(f.dirty(cx));
+    let before = f.doc(cx);
+    f.draw(cx);
+    #[cfg(debug_assertions)]
+    {
+        let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+        let bounds = visual.debug_bounds("stop-excerpt").unwrap();
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    }
+    #[cfg(not(debug_assertions))]
+    f.op(cx, Op::CrossStop(x.id));
+    f.draw(cx);
+    assert!(
+        service
+            .history(None)
+            .unwrap()
+            .access
+            .cross_ended
+            .contains_key(&x.id)
+    );
+    assert_eq!(f.doc(cx), before);
+    f.op(cx, Op::Delegate(Log));
+    assert!(f.update(
+        cx,
+        |h, _, _| matches!(&h.delegation,Some(delegation::Panel::Log(rows)) if !rows[0].1)
+    ));
+}
+
+#[gpui::test]
+fn cross_desktop_rejects_changed_targets_and_cancel(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let s = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let point = f.focus_point(cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g escape");
+    assert_eq!(f.focus_point(cx), point);
+    f.op(cx, Op::Browse);
+    f.draw(cx);
+    #[cfg(debug_assertions)]
+    {
+        let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+        let bounds = visual.debug_bounds("跨文档摘录 ⌘G").unwrap();
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+    }
+    #[cfg(not(debug_assertions))]
+    f.op(cx, Op::CrossPick);
+    f.draw(cx);
+    f.input(cx, "仅限该任务");
+    f.keys(cx, "enter");
+    let x = f.update(cx, |h, _, _| {
+        h.field
+            .as_ref()
+            .unwrap()
+            .memory
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap()
+            .record()
+            .clone()
+    });
+    f.input(cx, "批准");
+    f.update(cx, |h, _, _| {
+        h.disk.pending.insert(x.source, x.id);
+    });
+    f.keys(cx, "enter");
+    assert!(s.history(None).unwrap().access.cross.is_empty());
+    f.update(cx, |h, _, _| h.disk.pending.clear());
+    s.schedule(
+        x.target,
+        libraline_core::access::Schedule {
+            task: x.task,
+            revision: x.revision,
+            previous: None,
+            day: Some("2028-03-01".parse().unwrap()),
+        },
+    )
+    .unwrap();
+    f.keys(cx, "enter");
+    assert!(s.history(None).unwrap().access.cross.is_empty());
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    assert_eq!(f.focus_point(cx), point);
+}
+
+#[gpui::test]
+fn cross_lock_preserves_marked_text_and_dirty_source_blocks_delivery(cx: &mut TestAppContext) {
+    use delegation::Choice::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "仅桌面 · 允许交付");
+    f.keys(cx, "enter");
+    f.input(cx, "批准");
+    f.keys(cx, "enter");
+    let h = owner.history(None).unwrap();
+    let x = h.access.cross.values().next().unwrap().1.clone();
+    f.op(cx, Op::Show(0));
+    f.input(cx, "未保存的来源");
+    assert!(f.dirty(cx));
+    f.op(cx, Op::Show(1));
+    f.op(cx, Op::Delegate(Connect));
+    assert!(f.update(cx, |h, _, _| h.delegation.is_none()
+        && h.status.contains("来源")));
+    f.op(cx, Op::Delegate(Start));
+    let index = f.update(cx, |h, _, _| {
+        let Some(delegation::Panel::Task { preview, .. }) = &h.delegation else {
+            panic!("{}", h.status)
+        };
+        preview
+            .options()
+            .iter()
+            .position(|c| c.block == x.id)
+            .unwrap()
+    });
+    f.op(cx, Op::Delegate(Toggle(index)));
+    f.op(cx, Op::Delegate(Approve));
+    assert!(owner.history(None).unwrap().access.grants.is_empty());
+    f.op(cx, Op::Delegate(Cancel));
+    f.op(cx, Op::Split);
+    let before = f.doc(cx);
+    f.update(cx, |h, w, cx| {
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        })
+    });
+    f.draw(cx);
+    #[cfg(debug_assertions)]
+    {
+        let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+        let bounds = visual.debug_bounds("锁定全部协作").unwrap();
+        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+        f.draw(cx);
+    }
+    #[cfg(not(debug_assertions))]
+    f.op(cx, Op::CrossLock);
+    f.update(cx, |h, w, cx| {
+        assert!(h.active().marked);
+        h.active().view.update(cx, |v, cx| {
+            assert!(v.focus_handle(cx).is_focused(w));
+            assert!(v.marked_text_range(w, cx).is_some());
+            v.replace_text_in_range(None, "你好", w, cx);
+        });
+    });
+    f.draw(cx);
+    assert!(
+        owner
+            .history(None)
+            .unwrap()
+            .access
+            .cross_ended
+            .contains_key(&x.id)
+    );
+    assert!(f.state(cx).1.iter().any(|text| text.contains("你好")));
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, before.blocks);
+}
+
+#[gpui::test]
+fn cross_timer_defers_ime_close_and_tracks_lease_not_only_wall_time(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    f.update(cx, |h, w, cx| h.watch_cross(w, cx));
+    let tick = |cx: &mut TestAppContext| {
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_secs(2));
+        f.draw(cx);
+    };
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "仅在桌面使用");
+    f.keys(cx, "enter");
+    f.update(cx, |h, w, cx| {
+        let field = h.field.as_ref().unwrap();
+        field.view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "pizhun", Some(6..6), w, cx)
+        });
+        field
+            .memory
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap()
+            .expire_for_test();
+    });
+    tick(cx);
+    f.update(cx, |h, w, cx| {
+        assert!(h.status.contains("到期"), "{}", h.status);
+        let field = h.field.as_ref().unwrap();
+        field.view.update(cx, |v, cx| {
+            assert!(v.marked_text_range(w, cx).is_some() && v.focus_handle(cx).is_focused(w));
+            v.replace_text_in_range(None, "批准", w, cx);
+        });
+    });
+    tick(cx);
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    assert!(owner.history(None).unwrap().access.cross.is_empty());
+    for action in [delegation::Choice::Start, delegation::Choice::Handoff] {
+        f.op(cx, Op::Browse);
+        f.keys(cx, "cmd-g down");
+        f.input(cx, "仅在桌面使用");
+        f.keys(cx, "enter");
+        let p = f.update(cx, |h, _, _| {
+            h.field
+                .as_ref()
+                .unwrap()
+                .memory
+                .as_ref()
+                .unwrap()
+                .preview
+                .clone()
+                .unwrap()
+        });
+        f.input(cx, "批准");
+        f.keys(cx, "enter");
+        f.op(cx, Op::Delegate(action));
+        let index = f.update(cx, |h, _, _| {
+            let opts = match &h.delegation {
+                Some(delegation::Panel::Handoff(d, ..)) => d.options(),
+                Some(delegation::Panel::Task { preview, .. }) => preview.options(),
+                _ => panic!("{}", h.status),
+            };
+            opts.iter().position(|c| c.block == p.record().id).unwrap()
+        });
+        f.op(cx, Op::Delegate(delegation::Choice::Toggle(index)));
+        p.expire_for_test();
+        tick(cx);
+        assert!(f.update(cx, |h, _, _| h.delegation.is_none()));
+        assert!(
+            owner
+                .history(None)
+                .unwrap()
+                .access
+                .cross_ended
+                .contains_key(&p.record().id)
+        );
+    }
+}

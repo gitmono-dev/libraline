@@ -86,10 +86,11 @@ impl Desktop {
         let rx = owner.listen();
         self.board = Board {
             listening: Some(identity),
-            current: owner
-                .history(None)
-                .ok()
-                .filter(|h| !h.access.grants.is_empty() || !h.access.dates.is_empty()),
+            current: owner.history(None).ok().filter(|h| {
+                !h.access.grants.is_empty()
+                    || !h.access.dates.is_empty()
+                    || !h.access.cross.is_empty()
+            }),
             ..Default::default()
         };
         cx.spawn(async move |weak, cx| {
@@ -367,6 +368,9 @@ use libraline_core::{
 };
 #[derive(Clone)]
 pub struct Browser {
+    pub targets: Vec<(Id, Id, String)>,
+    pub target: usize,
+    pub preview: Option<libraline_service::policy::CrossPreview>,
     pub query: String,
     pub filter: Option<MemoryKind>,
     pub rows: Vec<MemoryRow>,
@@ -492,6 +496,9 @@ impl Desktop {
         }
         rows.retain(|r| filter.is_none_or(|k| k == r.kind));
         let mut b = Browser {
+            targets: vec![],
+            target: 0,
+            preview: None,
             query: query.clone(),
             filter,
             rows,
@@ -545,7 +552,9 @@ impl Desktop {
             if value != b.query {
                 return Err(Error::Stale);
             }
-        } else if !matches!(op, Op::Apply) {
+        } else if !matches!(op, Op::Apply)
+            && (b.targets.is_empty() || !matches!(op, Op::MemoryNext(_)))
+        {
             return Err(Error::Stale);
         }
         let owner = self.disk.store.as_ref().ok_or(Error::Dirty)?;
@@ -553,6 +562,103 @@ impl Desktop {
         if h.seq != b.seq || owner.identity().generation != b.generation {
             self.field = None;
             self.status = "记录已变，请重新检索".into();
+            return Ok(());
+        }
+        if self.experimental && (matches!(op, Op::CrossPick) || !b.targets.is_empty()) {
+            let row = b
+                .rows
+                .get(b.selected)
+                .filter(|r| r.kind == MemoryKind::Current)
+                .ok_or(Error::Structure)?;
+            let decision = row.decision.ok_or(Error::Missing)?;
+            let source = row.document;
+            if b.targets.is_empty() {
+                for (&id, d) in &h.snapshot.docs {
+                    if id == source {
+                        continue;
+                    }
+                    for block in &d.blocks {
+                        if matches!(block.content.kind, Kind::Task { done: false })
+                            && !h.access.stopped(block.id)
+                            && let Some(body) = libraline_core::access::excerpt(block)
+                        {
+                            b.targets.push((
+                                id,
+                                block.id,
+                                format!(
+                                    "{} · {id}\n{body} · {} r{}",
+                                    d.title,
+                                    block.id,
+                                    h.versions[&id].block(block.id).ok_or(Error::Missing)?
+                                ),
+                            ));
+                        }
+                    }
+                }
+                if b.targets.is_empty() {
+                    self.status = "请在另一份文档保存未完成任务".into();
+                    return Ok(());
+                }
+                b.action = Some("填写纯文本摘录（含适用条件） · 回车预览");
+                self.show_field(None, None, String::new(), cx);
+            } else if let Op::MemoryNext(down) = op {
+                if b.preview.is_some() {
+                    return Err(Error::Stale);
+                }
+                let n = b.targets.len();
+                b.target = (b.target + if down { 1 } else { n - 1 }) % n;
+            } else {
+                let (doc, task, _) = b.targets[b.target];
+                if self.disk.choosing
+                    || !self.disk.pending.is_empty()
+                    || !self.disk.uncertain.is_empty()
+                    || !self.saved_endpoint(source)
+                    || !self.saved_endpoint(doc)
+                {
+                    return Err(Error::Dirty);
+                }
+                if let Some(p) = &b.preview {
+                    if value != "批准" || !matches!(op, Op::Apply) {
+                        return Err(Error::Range);
+                    }
+                    let id = p.record().id;
+                    let result = owner.approve_cross(p);
+                    self.field = None;
+                    self.board.current = owner.history(None).ok();
+                    self.status = match result {
+                        Ok(_) => format!("已批准 {id} · 在目标任务的委派或交接中再次勾选"),
+                        Err(e) => format!("未批准，请重新核对来源和目标 · {e}"),
+                    };
+                    return Ok(());
+                }
+                let prior = h.access.cross.values().find_map(|(_, x)| {
+                    (x.decision == decision
+                        && x.task == task
+                        && !h.access.cross_ended.contains_key(&x.id))
+                    .then_some(x.id)
+                });
+                match owner.preview_cross(decision, doc, task, value, prior) {
+                    Ok(preview) => {
+                        let x = preview.record();
+                        if x.version != row.version
+                            || x.source_seq != h.note_revisions[&source]
+                            || x.target_seq != h.note_revisions[&doc]
+                        {
+                            self.field = None;
+                            self.status = "来源或目标已更新，请重新选择".into();
+                            return Ok(());
+                        }
+                        b.preview = Some(preview);
+                    }
+                    Err(e) => {
+                        self.status = format!("无法预览 · {e}");
+                        return Ok(());
+                    }
+                }
+                b.action = Some("核对下方摘录 · 输入「批准」并回车");
+                self.show_field(None, None, String::new(), cx);
+            }
+            self.field.as_mut().unwrap().memory = Some(b);
             return Ok(());
         }
         if let Op::MemoryNext(down) = op {
@@ -719,5 +825,75 @@ impl Desktop {
         self.board.current = owner.history(None).ok();
         self.status = "已记录 · 原文未改动".into();
         Ok(())
+    }
+}
+
+impl Desktop {
+    pub fn watch_cross(&self, w: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let Ok(Some(owner)) = weak.update(cx, |h, _| h.disk.store.clone()) else {
+                    if weak.upgrade().is_none() {
+                        break;
+                    }
+                    continue;
+                };
+                let identity = owner.identity();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { owner.flush_expired() })
+                    .await;
+                if weak
+                    .update_in(cx, |h, w, cx| {
+                        if h.disk
+                            .store
+                            .as_ref()
+                            .is_none_or(|s| s.identity() != identity)
+                        {
+                            return;
+                        }
+                        if result.is_err() {
+                            h.status = "授权已冻结 · 请重试撤回".into();
+                            cx.notify();
+                        }
+                        if h.field
+                            .as_ref()
+                            .and_then(|f| f.memory.as_ref())
+                            .and_then(|b| b.preview.as_ref())
+                            .is_some_and(|p| p.expired())
+                        {
+                            let composing = h.field.as_ref().is_some_and(|f| {
+                                f.view
+                                    .update(cx, |v, cx| v.marked_text_range(w, cx))
+                                    .is_some()
+                            });
+                            if !composing {
+                                h.field = None;
+                                h.focus(w, cx);
+                            }
+                            h.status = "摘录预览已到期，请重新选择".into();
+                            cx.notify();
+                        }
+                        let expired = match &h.delegation {
+                            Some(delegation::Panel::Handoff(d, ..)) => d.expired(),
+                            Some(delegation::Panel::Task { preview, .. }) => preview.expired(),
+                            _ => false,
+                        };
+                        if expired {
+                            h.delegation = None;
+                            h.status = "委派预览已到期，请重新选择".into();
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach()
     }
 }

@@ -4,6 +4,7 @@ use libraline_service::{ipc::Pairing, policy::Preview};
 
 #[derive(Clone, Copy)]
 pub enum Choice {
+    Log,
     Handoff,
     ExportHandoff,
     Start,
@@ -20,6 +21,7 @@ pub enum Choice {
     Cancel,
 }
 pub enum Panel {
+    Log(Vec<(Id, bool, String)>),
     Handoff(
         Box<libraline_service::policy::Handoff>,
         Option<Pairing>,
@@ -39,6 +41,70 @@ impl Desktop {
         use Choice::*;
         if matches!(choice, Cancel) {
             self.delegation = None;
+            return Ok(());
+        }
+        if matches!(choice, Log) {
+            ensure!(
+                self.experimental,
+                "跨文档实验未启用 · 请使用 --cross-memory 启动"
+            );
+            let owner = self.disk.store.as_ref().context("请先保存工作区")?;
+            let h = owner.history(None)?;
+            let mut items = Vec::new();
+            for (id, (seq, x)) in &h.access.cross {
+                let end = h.access.cross_ended.get(id);
+                let at = end.map(|n| owner.history(Some(*n))).transpose()?;
+                let event = at.as_ref().unwrap_or(&h);
+                let reason = if x.generation != owner.identity().generation {
+                    "旧世代 · 不交付"
+                } else if event
+                    .access
+                    .cross
+                    .values()
+                    .any(|(_, next)| next.previous == Some(*id))
+                {
+                    "已被替代"
+                } else if event.versions[&x.target].block(x.task) != Some(x.revision)
+                    || event.access.stopped(x.task)
+                {
+                    "目标已变更或停止"
+                } else if event
+                    .access
+                    .current_decision(x.decision, x.generation, &event.versions[&x.source])
+                    .is_none_or(|d| d.version != x.version)
+                {
+                    "来源、依赖或决定已变更"
+                } else if end.is_some() {
+                    "已终止 · 撤回、过期、锁定或重启"
+                } else if h.access.frozen.contains(id) {
+                    "已冻结 · 核对索引或重试撤回"
+                } else {
+                    "仅供目标任务再次勾选"
+                };
+                items.push((
+                    *seq,
+                    (
+                        *id,
+                        end.is_none(),
+                        format!(
+                            "{reason} · 截止 {}\n{} {} · 决定 {} v{} → {} {} · 任务 {} r{}\n{}",
+                            cutoff(x.expires),
+                            h.snapshot.docs[&x.source].title,
+                            x.source,
+                            x.decision,
+                            x.version,
+                            h.snapshot.docs[&x.target].title,
+                            x.target,
+                            x.task,
+                            x.revision,
+                            x.summary
+                        ),
+                    ),
+                ));
+            }
+            items.sort_by_key(|item| std::cmp::Reverse(item.0));
+            self.board.current = Some(h);
+            self.delegation = Some(Panel::Log(items.into_iter().map(|(_, v)| v).collect()));
             return Ok(());
         }
         if matches!(choice, Lock) {
@@ -108,6 +174,14 @@ impl Desktop {
         ensure!(!s.dirty(), "请先保存当前文档");
         let service = self.disk.store.as_ref().context("请先保存")?;
         ensure!(self.disk.uncertain.is_empty(), "请先查证保存结果");
+        let selected = match (&self.delegation, choice) {
+            (Some(Panel::Handoff(draft, ..)), Approve | Connect) => Some(draft.clips()),
+            (Some(Panel::Task { preview, .. }), Approve) => Some(preview.grant().clips.as_slice()),
+            _ => None,
+        };
+        if matches!(choice, Connect | Approve | Match) {
+            self.validate_sources(d.id, task, selected)?;
+        }
         if matches!(choice, Handoff) {
             self.delegation = Some(Panel::Handoff(
                 Box::new(service.handoff(d.id, task)?),
@@ -200,8 +274,81 @@ impl Desktop {
                     self.status = format!("本地委派已记录 · {id} · 未连接外部 Agent");
                 }
             }
-            _ => unreachable!(),
+            _ => anyhow::bail!("请重新打开委派预览"),
         }
         Ok(())
+    }
+}
+
+pub fn cutoff(seconds: u64) -> String {
+    chrono::DateTime::from_timestamp(seconds as i64, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "时间不可用".into())
+}
+impl Desktop {
+    pub fn saved_endpoint(&self, doc: Id) -> bool {
+        !self.disk.pending.contains_key(&doc)
+            && !self.disk.uncertain.contains(&doc)
+            && self.tabs.iter().flatten().all(|p| {
+                self.workspace
+                    .session(p.id)
+                    .is_ok_and(|s| s.doc().id != doc || (!s.dirty() && !p.marked))
+            })
+    }
+    pub fn validate_sources(
+        &self,
+        doc: Id,
+        task: Id,
+        clips: Option<&[libraline_core::access::Clip]>,
+    ) -> anyhow::Result<()> {
+        ensure!(self.saved_endpoint(doc), "请先保存目标文档");
+        if !self.experimental {
+            return Ok(());
+        }
+        let h = self
+            .disk
+            .store
+            .as_ref()
+            .context("没有工作区")?
+            .history(None)?;
+        for (_, x) in h.access.cross.values() {
+            if x.target == doc
+                && x.task == task
+                && !h.access.cross_ended.contains_key(&x.id)
+                && clips.is_none_or(|list| list.iter().any(|c| c.block == x.id))
+            {
+                ensure!(
+                    self.saved_endpoint(x.source),
+                    "来源有未保存修改，请保存后重新预览"
+                );
+            }
+        }
+        Ok(())
+    }
+    // No focus changes or document projection while the native IME owns marked text.
+    pub fn emergency_stop(&mut self, op: Op) {
+        let Some(owner) = self.disk.store.as_ref() else {
+            return;
+        };
+        self.delegation = None;
+        let result = if let Op::CrossStop(id) = op {
+            owner.stop_cross(id)
+        } else {
+            owner.lock_access();
+            owner.flush_expired()
+        };
+        self.status = if result.is_ok() {
+            "已停用 · 发出的副本无法收回"
+        } else {
+            "已冻结 · 终止记录未保存，请重试撤回"
+        }
+        .into();
+        if let Ok(h) = owner.history(None) {
+            self.board.current = Some(h);
+        }
     }
 }

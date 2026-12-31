@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-30 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:20:57 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-31 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:32:49 UTC |
 
 ## 目标与事实基线
 
@@ -185,12 +185,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-31 · 让本人预览和撤销每一份交付
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-30，桌面两文档并行打开、旧提案和两项授权。
 - 改动范围　desktop 的 delegation.rs、collaboration.rs、commands.rs、ui.rs、disk.rs、main.rs 和说明。实验开关只由本人本次启动选择。
 - 验收条件
-  - [ ] 从来源选目标文档与任务，核对同名对象、适用范围、截止时间和将发送的纯文本。接收端二次勾选，能查原因、单项撤销和全部锁定。
-  - [ ] 预览后改版、未保存、在途保存、切库或过期时阻止新交付。撤权按钮不受脏草稿阻挡。已导出副本不可收回有明确提示。
+  - [x] 从来源选目标文档与任务，核对同名对象、适用范围、截止时间和将发送的纯文本。接收端二次勾选，能查原因、单项撤销和全部锁定。
+  - [x] 预览后改版、未保存、在途保存、切库或过期时阻止新交付。撤权按钮不受脏草稿阻挡。已导出副本不可收回有明确提示。
 - 验证方法　T5–T9，测试键盘、鼠标、取消与双击，核对实际导出及回原任务焦点。
 - 回滚　关闭实验模式并核对无活动会话，不删除用户 Note。
 
@@ -264,6 +264,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 02:36:15 UTC | LL-28 · 基线 a9bb5bdb61ea | macOS arm64 · 清单 96db5fb960d5aabd1eed766423d7b13bde3d1950e2e6b19a6981ecc67910c560 | 定向四测、fmt、Clippy、Debug 208 与 Release 206 通过。R1 Codex FAIL、agy PASS。补正反序保存、直接读取两端 HEADS 与恢复重放对比，统一事件水位。R2 整版复审。仅内部测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:56:41 UTC | LL-29 · 基线 c06376640637 | macOS arm64 · 清单 238a460861065751084f07458d81c7fdfb919add1d7fd5b3471a103ff4b26116 | 定向 12 项、fmt、Clippy、Debug 216 与 Release 214 通过。前三轮修正时钟回拨与首次预览、撤回失败隔离、索引丢失和冻结视图，第四轮整卡复审。真实桥及游标归 LL-30。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 03:20:57 UTC | LL-30 · 基线 e2882b0f0cc7 | macOS arm64 · 清单 b7557a50eb478d75aa7587818d3f7803f5fbc622f433a7dd3ed0db0cfe87f84c | fmt、Clippy、Debug 220、Release 218 及两模式各 2 项显式桥测试通过。真实桥预览、文件和接收字节一致，未勾选与旁支零命中，20 条完整返回、21 条拒绝。前三轮修正游标投递到期、真实桥断线、提交窗口清理与排队撤回，增加 store 锁协调，第四轮整卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 03:32:49 UTC | LL-31 · 基线 c0ba3eca4e3b | macOS arm64 · 清单 cf7b65ff48a517c182fd6a8241368baf511ca0da4708e30ac88f2ec527feef0e | GPUI 定向 6 项、fmt、Clippy、Debug 224、Release 222 及两模式各 2 项显式桥测试通过。首轮修正来源预览到期夺焦和接收端时钟异常未关闭，第二轮整卡复审。真实微信输入与签名包验收归 LL-33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

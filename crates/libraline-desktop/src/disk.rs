@@ -505,6 +505,10 @@ impl Desktop {
         let Some(delegation::Panel::Handoff(draft, None, _)) = &self.delegation else {
             return;
         };
+        if let Err(e) = self.validate_sources(draft.document(), draft.task(), Some(draft.clips())) {
+            self.status = e.to_string();
+            return;
+        }
         let draft = draft.clone();
         self.disk.choosing = true;
         let choice = cx.prompt_for_paths(picker(false, "将预览的交接文件写入此目录（不覆盖）"));
@@ -518,6 +522,7 @@ impl Desktop {
                         matches!(&h.delegation,Some(delegation::Panel::Handoff(current,None,_)) if current.markdown()==draft.markdown()),"交接已取消或内容变化");
                     let session=h.workspace.session(h.active().id)?;
                     ensure!(session.doc().id==draft.document() && !session.dirty(),"请先保存并重新预览");
+                    h.validate_sources(draft.document(),draft.task(),Some(draft.clips()))?;
                     h.disk.store.as_ref().context("工作区已关闭")?.export_handoff(&draft,&dir).map(Some)
                 })();
                 h.status=match result{Ok(Some(path))=>format!("已导出 {} · 副本无法收回",path.display()),Ok(None)=>"已取消".into(),Err(e)=>format!("未导出 · {e:#}")};
