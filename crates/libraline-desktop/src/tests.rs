@@ -4710,3 +4710,72 @@ fn ll49_status_paths() {
     assert!(repository::git_status(b"? truncated").is_err());
     assert!(repository::git_status(b"unknown\0").is_err());
 }
+
+#[gpui::test]
+fn ll55_delayed_selection_preserves_split_draft(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    for (repo, cross) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::new(cx);
+        f.update(cx, |h, w, cx| {
+            h.repo_evidence = repo;
+            h.experimental = cross;
+            h.attach(
+                dir.path().into(),
+                libraline_service::NoteService::create_for(dir.path(), repo).unwrap(),
+                w,
+                cx,
+            )
+            .unwrap();
+        });
+        f.input(cx, "合成任务");
+        f.op(cx, Op::Task);
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        f.op(cx, Op::Split);
+        let before = f.doc(cx);
+        let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+        let seq = owner.history(None).unwrap().seq;
+        f.op(cx, Op::Evidence(Open));
+        assert_eq!(f.update(cx, |h, _, _| h.repository.is_some()), repo);
+        if repo {
+            f.op(cx, Op::Evidence(Choose(false)));
+        }
+        f.keys(cx, "cmd-j");
+        f.input(cx, "草稿");
+        let draft = f.doc(cx);
+        assert!(draft.blocks[0].content.body.plain().contains("草稿"));
+        let state = |cx: &mut TestAppContext| {
+            f.update(cx, |h, _, _| {
+                let panes = &h.tabs[h.tab];
+                assert_eq!(panes.len(), 2);
+                (
+                    h.side,
+                    panes
+                        .iter()
+                        .map(|p| {
+                            let session = h.workspace.session(p.id).unwrap();
+                            assert_eq!(session.doc(), &draft);
+                            (p.id, session.view(p.id).unwrap().selection)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
+        let prior = state(cx);
+        if repo {
+            let delayed = tempfile::tempdir().unwrap();
+            cx.simulate_path_prompt_response(|_| Some(vec![delayed.path().to_owned()]));
+            f.draw(cx);
+        }
+        f.op(cx, Op::Evidence(Open));
+        assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+        assert!(!owner.has_registered_sources());
+        assert_eq!(owner.history(None).unwrap().seq, seq);
+        assert_eq!(prior, state(cx));
+        f.keys(cx, "cmd-z cmd-z");
+        assert_eq!(before.blocks, f.doc(cx).blocks);
+        f.keys(cx, "cmd-shift-z cmd-shift-z");
+        assert_eq!(draft.blocks, f.doc(cx).blocks);
+    }
+}

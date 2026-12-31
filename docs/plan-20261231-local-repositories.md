@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草，用户决定范围与启用 | 实施中 · LL-54 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:55:31 UTC |
+| Codex 起草，用户决定范围与启用 | 实施中 · LL-55 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:57:51 UTC |
 
 ## 目标与事实基线
 
@@ -210,7 +210,7 @@ U 分操作登记。身份是 Libra 读的共同前置，状态历史、固定�
 ### Task LL-55 · 验收 macOS 双栏与真实仓只读流程
 
 - 类型：交接
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / blocked
 - 输入基线：LL-53、54 后候选，隔离签名 Release，已授权的无敏感数据试点仓和合成仓。
 - 改动范围：desktop/{measure.rs,tests.rs}、docs/ll-55-desktop.md、docs/ll-55-latency.csv。先完成测量支持再冻结候选，测试通道不得进入普通发布路径。
 - 验收条件
@@ -297,6 +297,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 10:49:08 UTC | LL-52 · 基线 ff3e2731c3ff | macOS arm64 | 仅测试关系投影与独立真值比较。cargo test -p libraline-adapter ll52 通过 ll52_explicit_link_only 和 ll52_coverage_is_not_row_count 两项。无正式查询、真实关联或生产展示。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:52:13 UTC | LL-53 · 基线 d15b091ef357 | macOS arm64 | Git 与已有样本路径。cargo test --release -p libraline-service ll42_evidence_barriers_and_replay 通过 1 项，新增 confirm_close、confirm_identity、export_identity。复现并修复记录证据时漏检取消许可，必要联动 store/journal.rs、adapter/tool.rs 和 policy/handoff.rs。正式 U 仍待复测。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:55:31 UTC | LL-54 · 基线 16322e550409 | macOS arm64 | [Git 成本分解](ll-54-profile.md)。cargo test --release -p libraline-adapter ll54_git_fixed_cost 通过 1 项。每次 7 个进程，未优化。缺 U 等正式输入，T10 与双仓分段未测。 | 最终双审及验证回执随本卡提交。 |
+| 2026-12-31 10:57:51 UTC | LL-55 · 基线 5813e3f40548 | macOS arm64 | [桌面分项](ll-55-desktop.md)。四组开关的 GPUI 定向用例及旧合成接口四例通过。五期隔离测量包获准按键，锁屏未发送。真实 U、P 与 T11 原生保留待验证。 | 最终双审及验证回执随本卡提交。 |
 
 计划、后续各卡及整期分开审查。冻结隔离副本，核对文件清单和计划 SHA-256。无历史 Codex 与本机 agy Gemini Neon High 只读审同一版本，各自明确给出 `VERDICT: PASS` 才通过。任一失败逐条处理并重跑双方，超时、空结果不计。计划回执随交付消息保存，避免修改送审字节。实施时逐卡追加提交、UTC、命令、脱敏实测、失败、恢复与双审记录。代码变化重跑受影响验收，最终候选不得拼接不同路径版本。
 
