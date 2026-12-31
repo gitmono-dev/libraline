@@ -6028,3 +6028,372 @@ fn daily_rollover_keeps_panels(cx: &mut TestAppContext) {
         });
     }
 }
+
+impl Fixture {
+    fn stream_sample(
+        cx: &mut TestAppContext,
+        n: usize,
+        stride: i64,
+        long: bool,
+    ) -> (Self, tempfile::TempDir, chrono::NaiveDate) {
+        let (f, dir) = Self::diary(cx);
+        cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+        f.input(cx, "today");
+        let day = f.update(cx, |h, w, c| {
+            let day = h.calendar.today;
+            for i in 1..n {
+                let d = day - chrono::Duration::days(i as i64 * stride);
+                let doc = h.workspace.create(daily::title(d)).unwrap();
+                let id = h.workspace.open(doc).unwrap();
+                let count = if long && i == 2 {
+                    1000
+                } else if n > 100 {
+                    10
+                } else {
+                    1
+                };
+                h.workspace
+                    .edit(
+                        id,
+                        0,
+                        (0..count)
+                            .map(|index| {
+                                Edit::Insert(
+                                    Slot {
+                                        parent: None,
+                                        index,
+                                    },
+                                    Content::from(format!("block{index} 日记{i} 🙂").as_str()),
+                                )
+                            })
+                            .collect(),
+                    )
+                    .unwrap();
+                let p = h.pane(doc, w, c).unwrap();
+                h.workspace
+                    .close(id, libraline_core::Close::IfClean)
+                    .unwrap();
+                h.tabs.push(vec![p]);
+            }
+            day
+        });
+        for _ in 0..3 {
+            f.draw(cx);
+        }
+        (f, dir, day)
+    }
+}
+#[gpui::test]
+fn daily_stream_click_scroll_and_save(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 37, false);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let older = day - chrono::Duration::days(37);
+    let second = &*format!("daily-{older}").leak();
+    let b = v.debug_bounds(second).unwrap();
+    let before = f.doc(cx);
+    v.simulate_click(b.origin + gpui::point(px(43.), px(10.)), Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).title, daily::title(older));
+    f.input(cx, "X");
+    let saved = f.doc(cx);
+    assert!(
+        saved.blocks[0].content.body.plain().starts_with("blX"),
+        "{:?}",
+        f.state(cx)
+    );
+    let port = v.debug_bounds("daily-stream").unwrap();
+    v.simulate_event(gpui::ScrollEvent {
+        position: b.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-70.))),
+        ..Default::default()
+    });
+    f.draw(cx);
+    let next = v.debug_bounds(second).unwrap();
+    assert!(
+        (f32::from(b.origin.y - next.origin.y) - 70.).abs() <= 2.,
+        "{b:?} {next:?}"
+    );
+    v.simulate_event(gpui::ScrollEvent {
+        position: port.center(),
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -80.)),
+        ..Default::default()
+    });
+    f.draw(cx);
+    assert!(f.update(cx, |h, w, _| h.daily.flow.borrow().hidden
+        && h.calendar.focus.is_focused(w)));
+    f.keys(cx, "a cmd-v cmd-z cmd-s");
+    f.settle(cx);
+    assert_eq!(f.doc(cx), saved);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        assert!(h.workspace.documents().any(|d| *d == before))
+    });
+    f.op(cx, Op::JumpFocus);
+    assert!(!f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
+    f.keys(cx, "cmd-z");
+    assert!(f.state(cx).1[0].starts_with("block0"));
+}
+
+#[gpui::test]
+fn daily_stream_long(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 6, 1, true);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let port = v.debug_bounds("daily-stream").unwrap();
+    let long = format!("daily-{}", day - chrono::Duration::days(2));
+    let after = format!("daily-{}", day - chrono::Duration::days(3));
+    for _ in 0..12 {
+        v.simulate_event(gpui::ScrollEvent {
+            position: port.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-450.))),
+            ..Default::default()
+        });
+        f.draw(cx);
+    }
+    assert!(
+        v.debug_bounds(long.leak())
+            .unwrap()
+            .contains(&port.center())
+    );
+    v.simulate_click(port.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).blocks.len(), 1000);
+    f.input(cx, "目标");
+    let n = f
+        .state(cx)
+        .1
+        .iter()
+        .position(|s| s.contains("目标"))
+        .unwrap();
+    assert!((140..230).contains(&n), "{n}");
+    for _ in 0..55 {
+        f.keys(cx, "pagedown");
+    }
+    assert!(v.debug_bounds(after.leak()).is_some());
+    assert_eq!(f.doc(cx).blocks.len(), 1000);
+    for _ in 0..60 {
+        f.keys(cx, "pageup");
+    }
+    assert!(v.debug_bounds(format!("daily-{day}").leak()).is_some());
+}
+
+#[gpui::test]
+fn daily_stream_ime_and_boundaries(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 1, false);
+    let others = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        h.workspace
+            .documents()
+            .filter(|d| d.title != daily::title(day))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let before = f.update(cx, others);
+    f.keys(cx, "home backspace cmd-a");
+    f.input(cx, "替");
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.state(cx).1, ["today"]);
+    f.keys(cx, "end");
+    let view = f.update(cx, |h, w, c| {
+        let v = h.active().view.clone();
+        v.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "ni", Some(2..2), w, c)
+        });
+        v
+    });
+    f.update(cx, |h, _, c| h.scroll_days(3500., c));
+    f.update(cx, |h, w, c| {
+        assert!(h.active().marked && h.daily.flow.borrow().hidden);
+        assert!(view.read(c).focus_handle(c).is_focused(w));
+        view.update(c, |v, c| v.replace_text_in_range(None, "你", w, c));
+    });
+    assert_eq!(f.state(cx).1, ["today你"]);
+    assert_eq!(f.update(cx, others), before);
+}
+
+#[gpui::test]
+fn daily_stream_density(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 365, 1, false);
+    for (width, height) in [(680., 700.), (1150., 760.), (1745., 987.)] {
+        cx.simulate_window_resize(f.window, size(px(width), px(height)));
+        f.draw(cx);
+        let mut counts = vec![];
+        for i in 0..10 {
+            for delta in [1e6, -1e6] {
+                f.update(cx, |h, _, c| h.scroll_days(delta, c));
+                f.draw(cx);
+                let (top, mounted, offset) = f.update(cx, |h, _, _| {
+                    let a = h.daily.flow.borrow();
+                    assert_eq!(h.tabs.iter().flatten().count(), 365);
+                    assert!(a.mounted <= 20);
+                    (a.top.unwrap(), a.mounted, a.offset)
+                });
+                assert_eq!(
+                    top,
+                    if delta > 0. {
+                        day - chrono::Duration::days(364)
+                    } else {
+                        day
+                    }
+                );
+                if delta < 0. {
+                    assert!(offset.abs() <= 2.);
+                    if i == 1 || i == 9 {
+                        counts.push(mounted)
+                    }
+                }
+            }
+        }
+        assert_eq!(counts[0], counts[1]);
+        eprintln!("daily stream {width} mounts {counts:?}");
+    }
+}
+
+#[gpui::test]
+fn daily_stream_anchor_and_drag(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (f, _dir, day) = Fixture::stream_sample(cx, 6, 1, true);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let pos = v
+        .debug_bounds(format!("daily-{day}").leak())
+        .unwrap()
+        .origin
+        + gpui::point(px(32.), px(10.));
+    let below = pos + gpui::point(px(10.), px(168.));
+    let neighbour = f.update(cx, |h, _, _| {
+        h.workspace.session(h.tabs[1][0].id).unwrap().doc().clone()
+    });
+    v.simulate_mouse_down(pos, Left, Default::default());
+    v.simulate_mouse_move(below, Left, Default::default());
+    v.simulate_mouse_up(below, Left, Default::default());
+    f.draw(cx);
+    f.input(cx, "A");
+    assert_eq!(f.doc(cx).title, daily::title(day));
+    assert_eq!(
+        neighbour,
+        f.update(cx, |h, _, _| h
+            .workspace
+            .session(h.tabs[1][0].id)
+            .unwrap()
+            .doc()
+            .clone())
+    );
+    f.daily_open(cx, day - chrono::Duration::days(2));
+    f.update(cx, |h, _, c| h.scroll_days(650., c));
+    f.draw(cx);
+    let block = f.doc(cx).blocks[22].id;
+    let capture = |h: &mut Desktop, _: &mut Window, c: &mut Context<Desktop>| {
+        let p = h.active();
+        p.view
+            .read(c)
+            .query(RowBounds(p.map.target(block).unwrap()))
+            .unwrap()
+            .origin
+            .y
+    };
+    let before = f.update(cx, capture);
+    f.update(cx, |h, _, c| {
+        let v = h.active().id;
+        let d = h.workspace.session(v).unwrap().doc();
+        h.workspace
+            .edit(
+                v,
+                d.revision,
+                vec![Edit::Insert(
+                    Slot::default(),
+                    Content::from("插入高行".repeat(180).as_str()),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    for _ in 0..5 {
+        f.draw(cx);
+    }
+    let after = f.update(cx, capture);
+    assert!(
+        f32::from(after - before).abs() <= 28.,
+        "{before:?} {after:?}"
+    );
+}
+
+#[gpui::test]
+fn daily_stream_keyboard_follow(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 6, 1, true);
+    f.daily_open(cx, day - chrono::Duration::days(2));
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let port = v.debug_bounds("daily-stream").unwrap();
+    f.keys(cx, "home");
+    for _ in 0..46 {
+        f.keys(cx, "enter");
+    }
+    for _ in 0..3 {
+        f.draw(cx);
+    }
+    let position = |h: &mut Desktop, _: &mut Window, c: &mut Context<Desktop>| {
+        h.active().view.read(c).query(NativeCaret).unwrap().center()
+    };
+    let pos = f.update(cx, position);
+    assert!(port.contains(&pos), "{pos:?} outside {port:?}");
+    f.input(cx, "屏");
+    f.keys(cx, "pageup pageup");
+    f.op(cx, Op::JumpFocus);
+    for _ in 0..3 {
+        f.draw(cx);
+    }
+    assert!(port.contains(&f.update(cx, position)));
+    f.input(cx, "内");
+    assert!(f.state(cx).1.iter().any(|s| s.contains("屏内")));
+}
+
+#[gpui::test]
+fn daily_stream_conflict_neighbours(cx: &mut TestAppContext) {
+    let (f, _dir, today) = Fixture::stream_sample(cx, 8, 1, false);
+    let original = f.doc(cx);
+    let older = today - chrono::Duration::days(2);
+    let conflict = f.update(cx, |h, w, c| {
+        h.disk.uncertain.insert(original.id);
+        let id = h
+            .workspace
+            .create(format!(" {} ", daily::title(older)))
+            .unwrap();
+        let pane = h.pane(id, w, c).unwrap();
+        h.tabs.push(vec![pane]);
+        h.open_diary(w, c).unwrap();
+        h.focus(w, c);
+        id
+    });
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let yesterday = today.pred_opt().unwrap();
+    let b = v.debug_bounds(format!("daily-{yesterday}").leak()).unwrap();
+    v.simulate_click(b.origin + gpui::point(px(42.), px(10.)), Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).title, daily::title(yesterday));
+    f.input(cx, "旧");
+    assert!(f.state(cx).1[0].contains("旧"));
+    let key = f.update(cx, |h, _, _| h.daily.key(older));
+    f.update(cx, |h, _, c| h.scroll_days(3000., c));
+    assert!(f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
+    f.op(cx, Op::Delegate(delegation::Choice::Lock));
+    assert!(f.update(cx, |h, _, _| h.status.contains("已停用")
+        || h.status.contains("已冻结")));
+    f.op(cx, Op::Original(key, conflict));
+    assert_eq!(f.doc(cx).id, conflict);
+    assert!(f.update(cx, |h, _, _| {
+        h.workspace.documents().any(|d| d == &original)
+    }));
+}
+use gpui_rich::gpui::view::CaretBounds as NativeCaret;
+
+#[gpui::test]
+fn daily_stream_offscreen_navigation(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 1, false);
+    let today = f.doc(cx);
+    for op in [Op::Daily, Op::Show(0)] {
+        f.daily_open(cx, day);
+        f.update(cx, |h, _, c| h.scroll_days(3500., c));
+        assert!(f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
+        f.op(cx, op);
+        assert!(f.update(cx, |h, _, _| h.daily.current.is_none()
+            && h.calendar.visible == matches!(op, Op::Daily)));
+        assert_eq!(f.doc(cx), today);
+    }
+}

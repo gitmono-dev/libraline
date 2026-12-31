@@ -3,6 +3,7 @@ mod calendar;
 mod collaboration;
 mod commands;
 mod daily;
+mod daily_stream;
 mod delegation;
 mod disk;
 mod links;
@@ -51,6 +52,9 @@ enum Op {
     Evidence(repository::Action),
     Daily,
     Diary,
+    Original(daily::Key, Id),
+    JumpFocus,
+    RetryDays,
     Resume,
     Schedule,
     Visit(Id, Id, u64),
@@ -275,6 +279,14 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.flow.borrow().hidden
+            && !self.daily.composing
+            && !self.active().marked
+            && self.field.is_none()
+        {
+            w.focus(&self.calendar.focus, cx);
+            return;
+        }
         if self.field.is_none()
             && let Some(v) = &self.daily.blank
         {
@@ -810,6 +822,41 @@ impl Desktop {
             }
             return Ok(());
         }
+        if let Original(key, id) = op {
+            if self.daily.current.is_none()
+                || self.active().marked
+                || self.daily.composing
+                || self.daily.retained
+            {
+                return Err(Error::Stale);
+            }
+            let valid = match self.resolve_day(key)? {
+                daily::Page::One(found) => found == id,
+                daily::Page::Conflict(ids) => ids.contains(&id),
+                _ => false,
+            };
+            if !valid {
+                return Err(Error::Stale);
+            }
+            let index = self
+                .tabs
+                .iter()
+                .position(|t| {
+                    self.workspace
+                        .session(t[0].id)
+                        .is_ok_and(|s| s.doc().id == id)
+                })
+                .ok_or(Error::Missing)?;
+            return self.run(Show(index), w, cx);
+        }
+        if matches!(op, RetryDays) {
+            self.daily.flow.get_mut().failed = false;
+            return Ok(());
+        }
+        if matches!(op, JumpFocus) {
+            self.jump_day_focus(cx);
+            return Ok(());
+        }
         if self.daily.retained {
             return Err(Error::Dirty);
         }
@@ -841,11 +888,16 @@ impl Desktop {
                 OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll | Restore | Upgrade
                 | UpgradeEvidence | Backup => (),
                 Search => return self.start_search(w, cx),
-                Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
                 Delegate(delegation::Choice::Lock) => {
                     self.emergency_stop(CrossLock);
                     return Ok(());
                 }
+                // Keep this guard after navigation, recovery and emergency controls.
+                _ if self.daily.flow.borrow().hidden && !matches!(op, Save | Close) => {
+                    self.status = "编辑位置在屏幕外，请点击正文或跳回".into();
+                    return Ok(());
+                }
+                Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
                 Close if self.daily.unbound() => {
                     self.intent(Intent::Quit, false, w, cx);
                     return Ok(());
@@ -964,7 +1016,9 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            Diary | Visit(..) | Resume => return Err(Error::Stale),
+            Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+                return Err(Error::Stale);
+            }
             Schedule => return self.start_date(d.id, at, cx),
             Memory => return self.memory(d.id, None),
             RebuildMemory => {

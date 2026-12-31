@@ -5,6 +5,7 @@ use chrono::{Datelike, NaiveDate};
 #[derive(Default)]
 pub struct Daily {
     pub enabled: bool,
+    pub flow: RefCell<daily_stream::Flow>,
     generation: u64,
     pub current: Option<Key>,
     pub bound: Option<Id>,
@@ -147,6 +148,7 @@ impl Desktop {
         self.board.memory = None;
         self.daily.engaged = false;
         self.daily.current = Some(key);
+        self.daily.flow.get_mut().reset(key);
         Ok(())
     }
 
@@ -317,6 +319,7 @@ impl Daily {
         self.form = None;
         self.image = None;
         self.current = None;
+        self.flow = Default::default();
         self.previous = None;
         self.blank = None;
         self.bound = None;

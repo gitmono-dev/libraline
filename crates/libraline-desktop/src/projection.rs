@@ -167,6 +167,18 @@ impl Projection {
         doc.reserve_block_ids_up_to(self.ids.len() as u64 + 1);
         doc
     }
+    pub fn stream_mark(&self, v: &RichDocumentView, local_y: f32) -> Option<Bookmark> {
+        let port = v.query(ViewportBounds)?;
+        self.rows.iter().enumerate().find_map(|(index, id)| {
+            let rect = v.query(BlockBounds(self.ids[id]))?;
+            let offset = local_y - f32::from(rect.origin.y - port.origin.y);
+            (offset < f32::from(rect.size.height)).then(|| Bookmark {
+                rows: self.rows.clone().into(),
+                index,
+                offset,
+            })
+        })
+    }
     pub fn bookmark(&self, v: &RichDocumentView) -> Option<Bookmark> {
         let (id, offset) = self.anchor(v)?;
         let index = self.rows.iter().position(|x| *x == id)?;

@@ -185,6 +185,9 @@ impl Desktop {
         if self.daily.blank.is_some() {
             self.daily.engaged = true;
         }
+        if !self.daily.flow.get_mut().hidden && self.field.is_none() {
+            self.daily.flow.get_mut().reading = false;
+        }
         let k = &e.keystroke;
         let key = k.key.as_str();
         let cmd = k.modifiers.platform;
@@ -257,6 +260,16 @@ impl Desktop {
             return;
         }
         if self.panel_focus.is_focused(w) && !(cmd && matches!(key, "s" | "j")) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.daily.current.is_some()
+            && self.field.is_none()
+            && self.menu.is_none()
+            && matches!(key, "pageup" | "pagedown")
+        {
+            let step = self.daily.flow.borrow().port * 0.9;
+            self.scroll_days(if key == "pageup" { -step } else { step }, cx);
             cx.stop_propagation();
             return;
         }
@@ -578,6 +591,9 @@ impl Render for Desktop {
                     |s| s.child(button("回到今天", Diary, true, cx)),
                 )
                 .child(button("今天 · 任务", Daily, false, cx))
+                .when(self.daily.bound.is_some(), |s| {
+                    s.child(button("打开原件", Show(self.tab), false, cx))
+                })
                 .child(button("返回编辑器", Resume, false, cx))
                 .child(button("打开工作区", OpenWorkspace, false, cx))
             })
@@ -831,66 +847,29 @@ impl Render for Desktop {
             }
             root = root.child(header).child(results);
         }
-        if let Some(key) = self.daily.current.filter(|_| self.daily.unbound()) {
-            let mut body = div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .max_w(px(appearance::WIDTH))
-                .mx_auto()
-                .px(px(appearance::inset(width)))
-                .pt(px(36.))
-                .child(appearance::title().child(daily::title(key.1)));
-            if let Some(view) = &self.daily.blank {
-                body = body
-                    .child(
-                        div()
-                            .mt_6()
-                            .text_sm()
-                            .child("该日还没有记录 · 直接输入，⌘S 保存"),
-                    )
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(|h, _, _, _| h.daily.engaged = true),
-                    )
-                    .child(RichEditor::new(view).flex_1().w_full());
-            } else {
-                body = body
-                    .track_focus(&self.calendar.focus)
-                    .child("标题冲突或保存待确认，请核对原件");
-                let ids = match self.resolve_day(key) {
-                    Ok(daily::Page::Conflict(ids)) => ids,
-                    Ok(daily::Page::One(id)) => vec![id],
-                    _ => vec![],
-                };
-                for (i, t) in self.tabs.iter().enumerate() {
-                    let doc = self.workspace.session(t[0].id).unwrap().doc();
-                    if ids.contains(&doc.id) {
-                        body = body.child(button(
-                            format!("打开原件 · {} · {}", doc.title, doc.id),
-                            Show(i),
-                            false,
-                            cx,
-                        ));
-                    }
-                }
+        if let Some(key) = self.daily.current {
+            let stream = self.stream(key, width, w, cx);
+            let hidden = self.daily.flow.borrow().hidden;
+            if self.daily.flow.borrow().failed {
+                root = root.child(bar().child(button("加载失败 · 重试", RetryDays, true, cx)));
             }
-            root = root.child(body).child(
+            let status = if self.status.is_empty() {
+                "按规范标题识别 · 与原文共享草稿".to_owned()
+            } else {
+                self.status.clone()
+            };
+            root = root.child(stream).child(
                 bar()
-                    .child(self.status.clone())
+                    .text_sm()
+                    .child(button(format!("编辑 {}", key.1), JumpFocus, hidden, cx))
+                    .child(div().flex_1().truncate().child(if hidden {
+                        "已离开编辑位置 · 点击日期跳回".into()
+                    } else {
+                        status
+                    }))
                     .child(button("保存", Save, false, cx)),
             );
             return self.shell(self.with_commands(root, false, w, cx), dock, cx);
-        }
-        if self.daily.current.is_some() {
-            root = root.child(
-                bar()
-                    .text_sm()
-                    .child("每日日记 · 按规范标题识别，与原文共享草稿")
-                    .child(button("打开原件", Show(self.tab), false, cx)),
-            );
         }
         if let Some(collaboration::Confirmation {
             intent: collaboration::Intent::Share(card, target, (rev, _), preview),
@@ -2135,7 +2114,7 @@ impl Desktop {
 
 // Decoration only: no second text or input layer. Query the current frame
 // at paint time so scroll and composition use the editor's actual geometry.
-fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoElement {
+pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoElement {
     use gpui_kit::{ContentMask, canvas, fill, point};
     use gpui_rich::gpui::view::{BlockBounds, ViewState};
     let view = pane.view.clone();
