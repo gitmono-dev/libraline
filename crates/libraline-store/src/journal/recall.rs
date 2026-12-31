@@ -67,6 +67,9 @@ pub(super) fn advance(tx: &redb::WriteTransaction, seq: u64, v: &Versions) -> Re
 }
 impl Store {
     pub fn rebuild_recall(&self) -> Result<()> {
+        self.rebuild_checked(|| Ok(()))
+    }
+    pub(super) fn rebuild_checked(&self, before_commit: impl FnOnce() -> Result<()>) -> Result<()> {
         let _exclusive = self
             .delivery
             .lock()
@@ -77,6 +80,7 @@ impl Store {
         tx.delete_table(INDEX)?;
         tx.delete_table(OWNER)?;
         h.project(&tx)?;
+        before_commit()?;
         tx.commit()?;
         Ok(())
     }

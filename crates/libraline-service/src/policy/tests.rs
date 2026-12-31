@@ -2608,3 +2608,334 @@ fn cross_interrupted_after_commit_releases_the_writer_slot() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ll32_restore_child() -> Result<()> {
+    let Some(root) = std::env::var_os("LL32_RESTORE") else {
+        return Ok(());
+    };
+    let root = Path::new(&root);
+    let dest = root.join("copy");
+    NoteService::restore_backup(&root.join("workspace.json"), &dest)?;
+    let owner = NoteService::open(&dest)?;
+    let h = owner.history(None)?;
+    owner.store.assert_direct_heads(&h)?;
+    assert!(
+        h.access
+            .cross
+            .keys()
+            .all(|id| h.access.cross_ended.contains_key(id))
+    );
+    assert!(h.access.grants.keys().all(|id| h.access.ended.contains(id)));
+    assert!(owner.owner_memory("")?.iter().all(|r| matches!(
+        r.kind,
+        libraline_core::memory::MemoryKind::Original | libraline_core::memory::MemoryKind::History
+    )));
+    Ok(())
+}
+
+#[test]
+fn ll32_four_recovery_points_preserve_history_without_regrant() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        memory::{DecisionChange, MemoryKind, OwnerDecision},
+    };
+    let original = tempdir()?;
+    let s = NoteService::create(original.path())?;
+    let f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    let id = x.record.id;
+    let original_identity = s.identity();
+    let capture = || -> Result<_> {
+        let root = tempdir()?;
+        let file = s.backup(root.path())?;
+        let bytes = std::fs::read(file)?;
+        Ok((root, bytes, s.history(None)?))
+    };
+    let before = capture()?;
+    s.approve_cross(&x)?;
+    let approved = capture()?;
+    let p = s.register_peer()?;
+    let mut preview = s.preview(&p, f.target, f.b)?;
+    preview.toggle(
+        preview
+            .options()
+            .iter()
+            .position(|c| c.block == id)
+            .unwrap(),
+    )?;
+    preview.toggle_write();
+    let old = preview.grant().clone();
+    s.approve(preview)?;
+    let request = Submission::Propose(Propose {
+        block_id: f.b,
+        expected_rev: 1,
+        suggestion: "旧建议".into(),
+        next_step: "核对".into(),
+        read_set: old.vector(),
+        dependency_vector: old.vector(),
+        op_id: format!("{}.restore", old.id),
+    });
+    let child = s.contribute(&p, request.clone())?;
+    let delegated = capture()?;
+    s.stop_cross(id)?;
+    let stopped = capture()?;
+    let unchanged = stopped.1.clone();
+    let mut generations = std::collections::BTreeSet::from([original_identity.generation]);
+    for (root, bytes, history) in [before, approved, delegated, stopped] {
+        let file = root.path().join("workspace.json");
+        let dest = root.path().join("copy");
+        std::fs::create_dir(&dest)?;
+        let truncated = root.path().join("truncated.json");
+        std::fs::write(&truncated, &bytes[..bytes.len() / 2])?;
+        assert!(NoteService::restore_backup(&truncated, &dest).is_err());
+        assert!(std::fs::read_dir(&dest)?.next().is_none());
+        assert!(NoteService::restore_backup(&file, original.path()).is_err());
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "policy::tests::ll32_restore_child"])
+            .env("LL32_RESTORE", root.path())
+            .status()?;
+        assert!(status.success());
+        let r = NoteService::open(&dest)?;
+        assert_eq!(r.identity().workspace, original_identity.workspace);
+        assert!(generations.insert(r.identity().generation));
+        let h = r.history(None)?;
+        assert_eq!(h.snapshot, history.snapshot);
+        assert_eq!(h.access.decisions, history.access.decisions);
+        assert_eq!(h.access.cross, history.access.cross);
+        assert_eq!(h.access.grants, history.access.grants);
+        assert_eq!(h.access.children, history.access.children);
+        if h.access.children.contains_key(&child) {
+            assert!(h.access.card(child, &h.versions[&f.target]).unwrap().stale);
+        }
+        let backup = tempdir()?;
+        let archived: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(r.backup(backup.path())?)?)?;
+        let old_bytes: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let inherited = old_bytes["payload"]["entries"].as_array().unwrap();
+        assert_eq!(
+            &archived["payload"]["entries"].as_array().unwrap()[..inherited.len()],
+            inherited
+        );
+        assert_eq!(
+            archived["payload"]["snapshot_sha256"],
+            old_bytes["payload"]["snapshot_sha256"]
+        );
+        assert!(r.visible(&p, id, None).is_none());
+        assert!(r.approve_cross(&x).is_err());
+        assert!(r.contribute(&p, request.clone()).is_err());
+        assert!(
+            r.preview_cross(f.decision, f.target, f.b, "旧决定".into(), None)
+                .is_err()
+        );
+        let prior = h.access.decisions[&f.decision].last().unwrap();
+        r.decide(
+            f.source,
+            OwnerDecision {
+                id: f.decision,
+                previous: Some(prior.version),
+                generation: r.identity().generation,
+                change: DecisionChange::Confirm {
+                    source: f.block,
+                    revision: 1,
+                    dependencies: prior.dependencies.clone(),
+                    scope: "桌面".into(),
+                    summary: "只用新规则".into(),
+                },
+            },
+        )?;
+        r.rebuild_recall()?;
+        let current = r.owner_memory("")?;
+        assert_eq!(
+            current
+                .iter()
+                .filter(|row| row.kind == MemoryKind::Current)
+                .count(),
+            1
+        );
+        assert!(current.iter().all(|row| row.kind != MemoryKind::Candidate));
+        let y = r.preview_cross(f.decision, f.target, f.b, "仅限新版".into(), None)?;
+        r.approve_cross(&y)?;
+        let fresh = r.register_peer()?;
+        let mut selected = r.preview(&fresh, f.target, f.b)?;
+        assert!(!selected.options().iter().any(|c| c.block == id));
+        selected.toggle(
+            selected
+                .options()
+                .iter()
+                .position(|c| c.block == y.record.id)
+                .unwrap(),
+        )?;
+        selected.toggle_write();
+        r.approve(selected)?;
+        let seq = r.history(None)?.seq;
+        assert!(r.contribute(&fresh, request.clone()).is_err());
+        assert_eq!(r.history(None)?.seq, seq);
+        assert_eq!(
+            r.project(&fresh, |v| v
+                .memory
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()),
+            Some(vec![y.record.clip()])
+        );
+        assert_eq!(std::fs::read(file)?, bytes);
+        drop(r);
+        let reopened = NoteService::open(&dest)?;
+        assert!(reopened.visible(&fresh, y.record.id, None).is_none());
+        assert!(reopened.selectable_cross(f.target, f.b)?.is_empty());
+        reopened
+            .store
+            .assert_direct_heads(&reopened.history(None)?)?;
+    }
+    assert_eq!(s.identity(), original_identity);
+    assert_eq!(capture()?.1, unchanged);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ll32_crash_writer() -> Result<()> {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    let Some(path) = std::env::var_os("LL32_WRITE") else {
+        return Ok(());
+    };
+    let mode = std::env::var("LL32_AT")?;
+    let path = Path::new(&path);
+    let fault = Arc::new(AtomicI32::new(0));
+    let s = NoteService {
+        notifications: Default::default(),
+        store: Store::open_with_fault(path, fault.clone())?,
+        live: Default::default(),
+    };
+    let mut f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    let h = s.history(None)?;
+    std::fs::write(
+        path.join("before.json"),
+        serde_json::to_vec(&(s.identity(), h.seq, &x.record))?,
+    )?;
+    if mode == "pre" {
+        let checks = AtomicI32::new(0);
+        s.store.record_until(
+            f.source,
+            Event::Cross(Box::new(x.record.clone())),
+            Some(libraline_store::Permit {
+                deadline: Instant::now() + std::time::Duration::from_secs(30),
+                connected: Box::new(move || {
+                    if checks.fetch_add(1, Ordering::SeqCst) == 1 {
+                        // The journal entry, both heads and all indexes are staged.
+                        std::process::exit(61)
+                    }
+                    true
+                }),
+            }),
+        )?;
+        panic!("missed pre-commit barrier");
+    }
+    if mode == "disk" {
+        fault.store(28, Ordering::SeqCst);
+        assert!(s.approve_cross(&x).is_err());
+        assert!(s.stopped());
+        std::process::exit(62)
+    }
+    s.approve_cross(&x)?;
+    match mode.as_str() {
+        "post" => std::process::exit(63),
+        "stop" => {
+            s.stop_cross(x.record.id)?;
+            std::process::exit(64)
+        }
+        "end-full" => {
+            fault.store(28, Ordering::SeqCst);
+            assert!(s.stop_cross(x.record.id).is_err());
+            assert!(!x.lease.valid());
+            assert!(s.stopped());
+            std::process::exit(65)
+        }
+        "queue" => {
+            f.w.edit(f.to, 1, vec![Edit::Replace(f.b2, 0..0, "队列".into())])?;
+            let q = s.prepare(f.w.session(f.to)?, Default::default())?;
+            let hold = s.store.pause();
+            let first = s.submit(q.clone())?;
+            let start = Instant::now();
+            while !first.started() {
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::yield_now();
+            }
+            let rest = (0..64)
+                .map(|_| s.submit(q.clone()))
+                .collect::<Result<Vec<_>>>()?;
+            assert!(s.submit(q.clone()).is_err());
+            assert!(s.stop_cross(x.record.id).is_err());
+            assert!(!x.lease.valid());
+            drop(hold);
+            let receipt = first.recv_blocking()??;
+            for ticket in rest {
+                assert_eq!(ticket.recv_blocking()??, receipt);
+            }
+            assert_eq!(s.confirm(&q)?, Some(receipt));
+            s.flush_expired()?;
+            std::process::exit(66)
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ll32_reopen_after_commit_exit_queue_and_disk_failure() -> Result<()> {
+    for (mode, code, delta) in [
+        ("pre", 61, 0),
+        ("disk", 62, 0),
+        ("post", 63, 1),
+        ("stop", 64, 2),
+        ("end-full", 65, 1),
+        ("queue", 66, 3),
+    ] {
+        let dir = tempdir()?;
+        let original = NoteService::create(dir.path())?.identity();
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "policy::tests::ll32_crash_writer"])
+            .env("LL32_WRITE", dir.path())
+            .env("LL32_AT", mode)
+            .status()?;
+        assert_eq!(result.code(), Some(code), "{mode}");
+        let (identity, seq, x): (Identity, u64, libraline_core::memory::Cross) =
+            serde_json::from_slice(&std::fs::read(dir.path().join("before.json"))?)?;
+        // Bypass checked_open's automatic cache rebuild for the FIRST inspection.
+        let raw = Store::open_with_fault(dir.path(), Default::default())?;
+        assert_eq!(original, identity);
+        assert_eq!(raw.identity(), identity);
+        let h = raw.history(None)?;
+        raw.assert_direct_heads(&h)?;
+        assert_eq!(h.seq, seq + delta, "{mode}");
+        assert_eq!(h.access.cross.contains_key(&x.id), delta > 0);
+        assert_eq!(h.access.cross_ended.contains_key(&x.id), delta >= 2);
+        assert_eq!(h.snapshot.owners.contains_key(&x.id), delta > 0);
+        assert_eq!(
+            h.snapshot.docs[&x.target].revision,
+            if mode == "queue" { 2 } else { 1 }
+        );
+        if delta > 0 {
+            assert_eq!(h.access.cross[&x.id], (seq + 1, x.clone()));
+            assert_eq!(h.note_revisions[&x.source], h.seq);
+            assert_eq!(h.note_revisions[&x.target], h.seq);
+            assert!(h.cross_ready);
+        } else {
+            assert_eq!(h.note_revisions[&x.source], x.source_seq);
+            assert_eq!(h.note_revisions[&x.target], x.target_seq);
+        }
+        drop(raw);
+        let reopened = NoteService::open(dir.path())?;
+        assert!(reopened.selectable_cross(x.target, x.task)?.is_empty());
+        let after = reopened.history(None)?;
+        assert_eq!(after.seq, h.seq + u64::from(delta == 1));
+        assert_eq!(after.access.cross_ended.len(), usize::from(delta > 0));
+        reopened.store.assert_direct_heads(&after)?;
+        reopened.rebuild_recall()?;
+        assert_eq!(after.seq, reopened.history(None)?.seq);
+        assert!(reopened.selectable_cross(x.target, x.task)?.is_empty());
+    }
+    Ok(())
+}

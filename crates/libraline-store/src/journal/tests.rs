@@ -322,3 +322,109 @@ fn task_date_survives_restore_and_clears_on_kind_change() -> Result<()> {
     assert!(store.history(None)?.access.dates.is_empty());
     Ok(())
 }
+
+#[test]
+fn ll32_rebuild_and_save_share_one_commit_barrier() -> Result<()> {
+    use libraline_core::Kind;
+    let dir = tempdir()?;
+    let s = Store::create_v3(dir.path())?;
+    let id = s.identity();
+    let mut w = Workspace::default();
+    let doc = w.create("千块")?;
+    let a = w.open(doc)?;
+    let b = w.open(doc)?;
+    let edits = (0..1000)
+        .map(|n| {
+            Edit::Insert(
+                Default::default(),
+                Content {
+                    kind: if n == 0 {
+                        Kind::Decision
+                    } else {
+                        Kind::Paragraph
+                    },
+                    ..Content::from(format!("记录 {n:04}").as_str())
+                },
+            )
+        })
+        .collect();
+    w.edit(a, 0, edits)?;
+    s.submit(Request::from_session(id, w.session(a)?)?)?
+        .recv_blocking()??;
+    w.acknowledge(doc, None, 1)?;
+    assert_eq!(w.session(b)?.doc().blocks.len(), 1000);
+    let source = w
+        .session(b)?
+        .doc()
+        .blocks
+        .iter()
+        .find(|r| r.content.kind == Kind::Decision)
+        .unwrap()
+        .id;
+    let old = s.owner_memory(|_| {}, "记录 0000")?;
+    assert!(!old.is_empty());
+    s.clear_recall()?;
+    assert!(s.rebuild_checked(|| anyhow::bail!("模拟中断")).is_err());
+    assert!(s.owner_memory(|_| {}, "记录 0000").is_err());
+    assert_eq!(s.committed_sequence()?, 1);
+    w.edit(b, 1, vec![Edit::Replace(source, 0..0, "最新".into())])?;
+    let q = Request::from_session(id, w.session(a)?)?;
+    let start = Instant::now();
+    let mut ticket = None;
+    s.rebuild_checked(|| {
+        let t = s.submit(q.clone())?;
+        assert!(!t.started());
+        assert_eq!(s.committed_sequence()?, 1);
+        ticket = Some(t);
+        Ok(())
+    })?;
+    let elapsed = start.elapsed();
+    let receipt = ticket.unwrap().recv_blocking()??;
+    assert_eq!(receipt.tx_seq, Some(2));
+    assert_eq!(s.confirm(&q)?, Some(receipt));
+    assert_eq!(s.snapshot()?.docs[&doc], q.doc);
+    let expected = s.owner_memory(|_| {}, "最新")?;
+    assert!(!expected.is_empty());
+    assert!(
+        expected
+            .iter()
+            .all(|r| r.source == source && r.revision == 2)
+    );
+    s.rebuild_recall()?;
+    assert_eq!(s.owner_memory(|_| {}, "最新")?, expected);
+    assert_eq!(s.committed_sequence()?, 2);
+    drop(s);
+    let reopened = Store::open_v3(dir.path())?;
+    assert_eq!(id, reopened.identity());
+    let h = reopened.history(None)?;
+    reopened.assert_direct_heads(&h)?;
+    assert_eq!(h.snapshot.docs[&doc], q.doc);
+    assert_eq!(reopened.owner_memory(|_| {}, "最新")?, expected);
+    eprintln!(
+        "LL32 rebuild={elapsed:?} blocks=1000 seq={} generation_unchanged=true",
+        h.seq
+    );
+    Ok(())
+}
+
+#[test]
+fn ll32_truncated_workspace_never_overwrites_the_source() -> Result<()> {
+    let source = tempdir()?;
+    let s = Store::create_v3(source.path())?;
+    let (_, _, q) = new_doc(s.identity(), "保留")?;
+    s.submit(q.clone())?.recv_blocking()??;
+    drop(s);
+    let path = source.path().join(FILE);
+    let bytes = fs::read(&path)?;
+    for n in [0, 16, bytes.len() / 4] {
+        let damaged = tempdir()?;
+        let file = damaged.path().join(FILE);
+        fs::write(&file, &bytes[..n])?;
+        assert!(Store::open_v3(damaged.path()).is_err());
+        assert_eq!(fs::read(&file)?, bytes[..n]);
+    }
+    assert_eq!(bytes, fs::read(path)?);
+    let reopened = Store::open_v3(source.path())?;
+    assert_eq!(reopened.snapshot()?.docs[&q.doc.id], q.doc);
+    Ok(())
+}

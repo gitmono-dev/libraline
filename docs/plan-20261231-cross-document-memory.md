@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-31 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:32:49 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-32 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:38:47 UTC |
 
 ## 目标与事实基线
 
@@ -196,12 +196,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-32 · 演练灾难恢复与旧授权隔离
 
-- 类型与负责人　验收 · Codex / pending
+- 类型与负责人　验收 · Codex / done
 - 输入基线　LL-31，批准前后、撤销前后四份备份及旧版工作区。
 - 改动范围　store 的 exchange.rs、journal/archive.rs、journal/tests.rs，service/policy/tests.rs，desktop/disk.rs 与恢复说明。
 - 验收条件
-  - [ ] 还原至独立目录，原库不变，所有者历史完整。旧备份的 D1、X、候选、旧会话和重试号不作为新授权。确认新决定并重新授权后只见新版。
-  - [ ] 事务提交前后强退、磁盘满、写入队列满、截断、损坏索引、重建与保存交错均无半提交或静默丢失。
+  - [x] 还原至独立目录，原库不变，所有者历史完整。旧备份的 D1、X、候选、旧会话和重试号不作为新授权。确认新决定并重新授权后只见新版。
+  - [x] 事务提交前后强退、磁盘满、写入队列满、截断、损坏索引、重建与保存交错均无半提交或静默丢失。
 - 验证方法　T2、T4、T7、T10，隔离进程逐一复开，删除试验副本前比较摘要及世代。
 - 回滚　隔离损坏副本，保存诊断摘要，按 ADR-14 退回原库并列出未迁回修改。
 
@@ -265,6 +265,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 02:56:41 UTC | LL-29 · 基线 c06376640637 | macOS arm64 · 清单 238a460861065751084f07458d81c7fdfb919add1d7fd5b3471a103ff4b26116 | 定向 12 项、fmt、Clippy、Debug 216 与 Release 214 通过。前三轮修正时钟回拨与首次预览、撤回失败隔离、索引丢失和冻结视图，第四轮整卡复审。真实桥及游标归 LL-30。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 03:20:57 UTC | LL-30 · 基线 e2882b0f0cc7 | macOS arm64 · 清单 b7557a50eb478d75aa7587818d3f7803f5fbc622f433a7dd3ed0db0cfe87f84c | fmt、Clippy、Debug 220、Release 218 及两模式各 2 项显式桥测试通过。真实桥预览、文件和接收字节一致，未勾选与旁支零命中，20 条完整返回、21 条拒绝。前三轮修正游标投递到期、真实桥断线、提交窗口清理与排队撤回，增加 store 锁协调，第四轮整卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 03:32:49 UTC | LL-31 · 基线 c0ba3eca4e3b | macOS arm64 · 清单 cf7b65ff48a517c182fd6a8241368baf511ca0da4708e30ac88f2ec527feef0e | GPUI 定向 6 项、fmt、Clippy、Debug 224、Release 222 及两模式各 2 项显式桥测试通过。首轮修正来源预览到期夺焦和接收端时钟异常未关闭，第二轮整卡复审。真实微信输入与签名包验收归 LL-33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 03:38:47 UTC | LL-32 · 基线 aed0250836d6 | macOS arm64 · 清单 528d6909e4fc4b09ee7a38ca0ede3bc4c3278e59bc70fddaaaac60fd62782124 | 四恢复副本、六写进程、千块重建排入保存、截断与旧版定向测试通过。fmt、Clippy、Debug 230、Release 228 及两模式各 2 项显式桥测试通过。首轮整卡复审。详见 ll-32-recovery.md。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
