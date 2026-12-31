@@ -101,6 +101,7 @@ const ENTRIES: &[Entry] = &[
     ("升级证据副本", "upgrade evidence", Op::UpgradeEvidence),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
+    ("跳转日期", "go to date", Op::PickDay),
     ("每日日记", "daily diary", Op::Diary),
     ("今天", "today calendar", Op::Daily),
     ("安排日期", "schedule date", Op::Schedule),
@@ -116,7 +117,7 @@ impl Palette {
         ENTRIES
             .iter()
             .copied()
-            .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary))
+            .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary | Op::PickDay))
             .filter(|(_, _, op)| {
                 self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
             })

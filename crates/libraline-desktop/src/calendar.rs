@@ -371,3 +371,142 @@ impl Desktop {
             .child(bar().text_sm().child(self.status.clone()))
     }
 }
+
+impl Desktop {
+    pub fn pick_day(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if !self.diary_available()
+            || self.daily.composing
+            || self.daily.retained
+            || self.tabs.iter().flatten().any(|p| p.marked)
+            || self.disk.choosing
+            || self.repository.is_some()
+            || self.calendar.visible
+        {
+            return Err(Error::Stale);
+        }
+        self.calendar.refresh(Utc::now(), &Local);
+        let key = self
+            .daily
+            .current
+            .unwrap_or_else(|| self.daily.key(self.calendar.today));
+        self.daily.picker = Some(key);
+        self.show_field(None, None, key.1.to_string(), cx);
+        Ok(())
+    }
+    pub fn picker_op(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let key = self.daily.picker.ok_or(Error::Stale)?;
+        let f = self.field.as_ref().ok_or(Error::Stale)?;
+        if f.view
+            .update(cx, |v, c| v.marked_text_range(w, c))
+            .is_some()
+        {
+            return Err(Error::Composing);
+        }
+        if matches!(op, Op::Cancel) {
+            self.daily.picker = None;
+            self.field = None;
+            return Ok(());
+        }
+        self.resolve_day(key)?;
+        let selected = match op {
+            Op::DateGo(origin, target) if origin == key => target,
+            Op::DateMove(origin, target) if origin == key => {
+                self.resolve_day(target)?;
+                self.daily.picker = Some(target);
+                self.show_field(None, None, target.1.to_string(), cx);
+                return Ok(());
+            }
+            Op::Apply | Op::Enter => {
+                let raw = text(&f.view.read(cx).document().blocks()[0]);
+                let Some(day) = daily::parse(&format!("Daily · {raw}")) else {
+                    self.status = "日期无效，请输入 YYYY-MM-DD 格式的有效公历日期".into();
+                    return Ok(());
+                };
+                self.daily.key(day)
+            }
+            _ => return Err(Error::Stale),
+        };
+        self.open_day(selected, w, cx)?;
+        self.daily.picker = None;
+        self.field = None;
+        Ok(())
+    }
+
+    pub fn month_grid(&self, key: daily::Key, cx: &Context<Self>) -> gpui_kit::Div {
+        let day = key.1;
+        let start = day.with_day(1).unwrap();
+        let mut head = bar().id("month-move").overflow_x_scroll().child(format!(
+            "{} 年 {} 月",
+            day.year(),
+            day.month()
+        ));
+        for (name, target) in [
+            ("上月", day.checked_sub_months(chrono::Months::new(1))),
+            ("下月", day.checked_add_months(chrono::Months::new(1))),
+        ] {
+            if let Some(target) = target.filter(|d| (1..=9999).contains(&d.year())) {
+                head = head.child(button(
+                    name,
+                    Op::DateMove(key, self.daily.key(target)),
+                    false,
+                    cx,
+                ));
+            }
+        }
+        for (name, target) in [
+            ("今天", Some(self.calendar.today)),
+            ("昨天", self.calendar.today.pred_opt()),
+        ] {
+            if let Some(target) = target.filter(|d| (1..=9999).contains(&d.year())) {
+                head = head.child(button(
+                    name,
+                    Op::DateGo(key, self.daily.key(target)),
+                    false,
+                    cx,
+                ));
+            }
+        }
+        let mut month = div()
+            .w_full()
+            .max_w(px(480.))
+            .mx_auto()
+            .child(head)
+            .child("↑ ↓ 选择相邻日 · 回车跳转 · Esc 取消");
+        let lead = start.weekday().num_days_from_monday() as i64;
+        for week in 0..6 {
+            let mut line = div().flex().w_full().items_center();
+            for i in 0..7 {
+                let mut cell = div().flex_1();
+                if let Some(d) = start
+                    .checked_add_signed(chrono::Duration::days(week * 7 + i - lead))
+                    .filter(|d| d.month() == day.month())
+                {
+                    cell = cell.child(button(
+                        d.day().to_string(),
+                        Op::DateGo(key, self.daily.key(d)),
+                        d == day,
+                        cx,
+                    ));
+                }
+                line = line.child(cell);
+            }
+            month = month.child(line);
+        }
+        month
+    }
+}
+
+impl Desktop {
+    pub fn move_picker(&mut self, forward: bool, w: &mut Window, c: &mut Context<Self>) {
+        if let Some(key) = self.daily.picker
+            && let Some(next) = if forward {
+                key.1.succ_opt()
+            } else {
+                key.1.pred_opt()
+            }
+            && (1..=9999).contains(&next.year())
+        {
+            self.act(Op::DateMove(key, self.daily.key(next)), w, c);
+        }
+    }
+}

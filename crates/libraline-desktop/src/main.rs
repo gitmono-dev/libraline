@@ -53,6 +53,11 @@ enum Op {
     Daily,
     Diary,
     Original(daily::Key, Id),
+    PickDay,
+    DateMove(daily::Key, daily::Key),
+    DateGo(daily::Key, daily::Key),
+    SingleDay(daily::Key, Option<Id>),
+    MakeDay(daily::Key),
     JumpFocus,
     RetryDays,
     Resume,
@@ -279,6 +284,10 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.confirm.is_some() {
+            w.focus(&self.calendar.focus, cx);
+            return;
+        }
         if self.daily.flow.borrow().hidden
             && !self.daily.composing
             && !self.active().marked
@@ -714,6 +723,12 @@ impl Desktop {
         if self.disk.publishing {
             return Err(Error::Dirty);
         }
+        if self.daily.confirm.is_some() {
+            return self.confirm_day(op, w, cx);
+        }
+        if self.daily.picker.is_some() {
+            return self.picker_op(op, w, cx);
+        }
         if self.daily.form.is_some() {
             return self.blank_form(op, w, cx);
         }
@@ -822,6 +837,15 @@ impl Desktop {
             }
             return Ok(());
         }
+        if matches!(op, PickDay) {
+            return self.pick_day(cx);
+        }
+        if let SingleDay(key, id) = op {
+            return self.single_day(key, id, false, w, cx);
+        }
+        if matches!(op, Back) && self.back_to_stream(w, cx)? {
+            return Ok(());
+        }
         if let Original(key, id) = op {
             if self.daily.current.is_none()
                 || self.active().marked
@@ -884,6 +908,9 @@ impl Desktop {
                     self.daily.leave();
                     return Ok(());
                 }
+                Show(i) if i == self.tab && self.daily.bound.is_some() => {
+                    return self.push_stream();
+                }
                 New | Show(_) | SaveDirty => self.daily.leave(),
                 OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll | Restore | Upgrade
                 | UpgradeEvidence | Backup => (),
@@ -902,6 +929,16 @@ impl Desktop {
                     self.intent(Intent::Quit, false, w, cx);
                     return Ok(());
                 }
+                Split => {
+                    return self.single_day(
+                        self.daily.current.unwrap(),
+                        self.daily.bound,
+                        true,
+                        w,
+                        cx,
+                    );
+                }
+                Zoom if self.daily.bound.is_some() => self.push_stream()?,
                 Paste | Plain if self.daily.blank.is_some() => {
                     return self.first_edit(Content::default(), Some(op), w, cx);
                 }
@@ -918,9 +955,7 @@ impl Desktop {
                     self.status = "请先输入日记正文，或打开原件核对".into();
                     return Ok(());
                 }
-                Follow | Choose(_) | Back | Zoom | Split | Other | Close | Evidence(_) => {
-                    self.daily.leave()
-                }
+                Follow | Choose(_) | Back | Other | Close | Evidence(_) => self.daily.leave(),
                 _ => (),
             }
         }
@@ -1016,7 +1051,8 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..)
+            | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

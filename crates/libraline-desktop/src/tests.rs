@@ -6397,3 +6397,166 @@ fn daily_stream_offscreen_navigation(cx: &mut TestAppContext) {
         assert_eq!(f.doc(cx), today);
     }
 }
+
+#[gpui::test]
+fn daily_navigation_picker(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let initial = f.doc(cx);
+    f.keys(cx, "/");
+    f.input(cx, "跳转日期");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.daily.picker.is_some()));
+    f.input(cx, "2027-02-29");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, c| h.status.contains("日期无效")
+        && text(&h.field.as_ref().unwrap().view.read(c).document().blocks()[0])
+            == "2027-02-29"));
+    f.keys(cx, "escape");
+    assert_eq!(initial, f.doc(cx));
+    f.op(cx, Op::PickDay);
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter");
+    let leap = daily::parse("Daily · 2028-02-29").unwrap();
+    let key = f.update(cx, |h, _, _| h.daily.key(leap));
+    assert_eq!(f.update(cx, |h, _, _| h.daily.current), Some(key));
+    f.op(cx, Op::PickDay);
+    f.keys(cx, "down enter");
+    assert_eq!(
+        f.update(cx, |h, _, _| h.daily.current.unwrap().1),
+        leap.succ_opt().unwrap()
+    );
+    f.keys(cx, "cmd-d escape");
+    assert!(f.update(cx, |h, _, _| h.pristine()
+        && h.daily.confirm.is_none()
+        && h.daily.blank.is_some()));
+    f.keys(cx, "cmd-d enter");
+    assert_eq!(f.doc(cx).title, "Daily · 2028-03-01");
+    assert_eq!(f.state(cx).0, 1);
+    f.input(cx, "未来");
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.state(cx).1, ["未来"]);
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_some()));
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.daily.blank.is_some()
+        && h.workspace.documents().count() == 1));
+}
+
+#[gpui::test]
+fn daily_navigation_single_and_split(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 37, false);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.update(cx, |h, _, c| h.scroll_days(45., c));
+    let selector = &*format!("daily-{day}").leak();
+    let pos = v.debug_bounds(selector).unwrap().origin;
+    v.simulate_click(pos + gpui::point(px(70.), px(-44.)), Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, w, c| {
+        h.active().view.read(c).focus_handle(c).is_focused(w)
+    }));
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_none()));
+    f.keys(cx, "cmd-d end");
+    f.input(cx, "!");
+    f.keys(cx, "cmd-j cmd-shift-b escape");
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.draw(cx);
+    f.keys(cx, "cmd-j cmd-w cmd-.");
+    assert!(f.update(cx, |h, _, _| h.active().root.is_some()));
+    f.keys(cx, "cmd-, cmd-,");
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_some()));
+    let returned = v.debug_bounds(selector).unwrap().origin;
+    assert!(f32::from(pos.y - returned.y).abs() <= 28.);
+    assert_eq!(f.state(cx).1, ["today!"]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.state(cx).1, ["today"]);
+}
+
+#[gpui::test]
+fn daily_navigation_disabled_and_stale(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let key = f.update(cx, |h, _, _| h.daily.current.unwrap());
+    let other = tempfile::tempdir().unwrap();
+    f.attach(cx, &other, true);
+    let now = f.update(cx, |h, _, _| h.daily.current.unwrap());
+    f.op(cx, Op::PickDay);
+    f.op(cx, Op::DateGo(key, key));
+    assert_eq!(f.update(cx, |h, _, _| h.daily.picker), Some(now));
+    f.keys(cx, "escape escape");
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.op(cx, Op::PickDay);
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    f.keys(cx, "/");
+    f.input(cx, "跳转日期");
+    assert!(f.update(cx, |h, _, _| {
+        h.field
+            .as_ref()
+            .unwrap()
+            .palette
+            .as_ref()
+            .unwrap()
+            .entries()
+            .is_empty()
+    }));
+}
+
+#[gpui::test]
+fn daily_navigation_bidirectional(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 50, 3, false);
+    let gap = day - chrono::Duration::days(70);
+    f.daily_open(cx, gap);
+    for (delta, expected) in [
+        (-1e6, day),
+        (1e6, day - chrono::Duration::days(147)),
+        (-1e6, day),
+    ] {
+        f.update(cx, |h, _, c| h.scroll_days(delta, c));
+        assert_eq!(
+            f.update(cx, |h, _, _| h.daily.flow.borrow().top),
+            Some(expected)
+        );
+    }
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.workspace.documents().count() == 50
+        && h.daily.current.unwrap().1 == day));
+}
+
+#[gpui::test]
+fn daily_navigation_origin(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 3, false);
+    let gap = day - chrono::Duration::days(70);
+    f.daily_open(cx, gap);
+    let neighbor = gap - chrono::Duration::days(2);
+    let op = f.update(cx, |h, _, _| {
+        let key = h.daily.key(neighbor);
+        let daily::Page::One(id) = h.resolve_day(key).unwrap() else {
+            panic!()
+        };
+        Op::SingleDay(key, Some(id))
+    });
+    f.op(cx, op);
+    f.keys(cx, "cmd-,");
+    assert!(f.update(cx, |h, _, _| h.daily.blank.is_some()
+        && h.daily.flow.borrow().top == Some(gap)));
+    f.daily_open(cx, day);
+    let op = f.update(cx, |h, _, _| Op::SingleDay(h.daily.key(day), h.daily.bound));
+    f.op(cx, op);
+    f.keys(cx, "cmd-. cmd-d");
+    assert!(f.update(cx, |h, _, _| h.side == 1 && h.tabs[h.tab][0].root.is_some()));
+    f.keys(cx, "cmd-,");
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_some()
+        && h.side == 0
+        && h.active().root.is_none()));
+
+    f.op(cx, op);
+    assert!(f.update(cx, |h, _, _| h.tabs[h.tab].len() == 1));
+    f.keys(cx, "cmd-.");
+    let other = f.update(cx, |h, _, _| (h.tab + 1) % h.tabs.len());
+    f.op(cx, Op::Show(other));
+    f.keys(cx, "cmd-d");
+    assert!(f.update(cx, |h, _, _| h.side == 1));
+    f.daily_open(cx, day);
+    assert!(f.update(cx, |h, _, _| h.side == 0 && h.active().root.is_none()));
+    f.keys(cx, "cmd-d cmd-, cmd-d");
+    assert!(f.update(cx, |h, _, _| h.side == 1 && h.tabs[h.tab].len() == 2));
+}

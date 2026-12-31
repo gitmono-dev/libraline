@@ -225,6 +225,21 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if let Some((key_day, _)) = self.daily.confirm {
+            if cmd && key == "q" {
+                self.act(Op::Cancel, w, cx);
+                self.intent(Intent::Quit, false, w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            match key {
+                "escape" => self.act(Op::Cancel, w, cx),
+                "enter" => self.act(Op::MakeDay(key_day), w, cx),
+                _ => (),
+            }
+            cx.stop_propagation();
+            return;
+        }
         let toggle = cmd && shift && !k.modifiers.control && !k.modifiers.alt && key == "b";
         if toggle || (self.nav.is_some() && !(cmd && key == "q")) {
             if toggle || key == "escape" {
@@ -321,6 +336,9 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
+                (false, "up" | "down") if self.daily.picker.is_some() => {
+                    self.move_picker(key == "down", w, cx)
+                }
                 (true, "g") if self.experimental && f.memory.is_some() => {
                     self.act(Op::CrossPick, w, cx)
                 }
@@ -583,6 +601,9 @@ impl Render for Desktop {
             .overflow_x_scroll()
             .text_sm()
             .child(self.nav_button(cx))
+            .when(self.diary_available(), |s| {
+                s.child(button("日历", PickDay, self.daily.picker.is_some(), cx))
+            })
             .when(self.daily.current.is_some(), |s| {
                 s.when(
                     self.daily
@@ -654,7 +675,10 @@ impl Render for Desktop {
             .capture_key_down(cx.listener(Self::key))
             .capture_action(
                 cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, w, cx| {
-                    if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
+                    if h.daily.picker.is_some() {
+                        cx.stop_propagation();
+                        h.move_picker(true, w, cx)
+                    } else if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
                         cx.stop_propagation();
                         h.act(Op::MemoryNext(true), w, cx)
                     } else {
@@ -663,7 +687,10 @@ impl Render for Desktop {
                 }),
             )
             .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::MoveUp, w, cx| {
-                if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
+                if h.daily.picker.is_some() {
+                    cx.stop_propagation();
+                    h.move_picker(false, w, cx)
+                } else if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
                     cx.stop_propagation();
                     h.act(Op::MemoryNext(false), w, cx)
                 } else {
@@ -713,6 +740,8 @@ impl Render for Desktop {
                 bar()
                     .child(if let Some(browser) = &f.memory {
                         browser.label()
+                    } else if self.daily.picker.is_some() {
+                        "跳转日期 · YYYY-MM-DD"
                     } else if f.date.is_some() {
                         "日期 YYYY-MM-DD · 留空取消安排"
                     } else if let Some(r) = &f.review {
@@ -790,6 +819,28 @@ impl Render for Desktop {
                         .child(format!("{category}  /  {label}    {locator}")),
                 );
             }
+        }
+        if let Some(key) = self.daily.picker {
+            root = root.child(self.month_grid(key, cx));
+        }
+        if let Some((key, split)) = self.daily.confirm {
+            root = root.child(
+                bar()
+                    .id("make-day")
+                    .overflow_x_scroll()
+                    .child(format!("{} 尚未建页", key.1))
+                    .child(button(
+                        if split {
+                            "建立草稿并分栏"
+                        } else {
+                            "建立单日草稿"
+                        },
+                        MakeDay(key),
+                        true,
+                        cx,
+                    ))
+                    .child(button("取消 Esc", Cancel, false, cx)),
+            );
         }
         if let Some(search) = self.field.as_ref().and_then(|f| f.search.as_ref()) {
             let total = search.hits.len();
@@ -1931,6 +1982,9 @@ fn cross_label(expiry: Option<u64>) -> String {
 
 impl Desktop {
     fn toggle_nav(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.confirm.is_some() {
+            return;
+        }
         if self.nav.take().is_some() {
             self.focus(w, cx);
         } else if self.field.is_none()

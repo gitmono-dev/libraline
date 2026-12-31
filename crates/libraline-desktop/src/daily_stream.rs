@@ -160,7 +160,8 @@ impl Flow {
 
 impl Desktop {
     pub fn scroll_days(&mut self, delta: f32, cx: &mut Context<Self>) {
-        if !delta.is_finite()
+        if self.daily.confirm.is_some()
+            || !delta.is_finite()
             || self.daily.current.is_none()
             || self.field.is_some()
             || self.nav.is_some()
@@ -253,6 +254,7 @@ impl Desktop {
     fn activate_row(&mut self, key: Key, doc: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
         if self.daily.current.is_none()
             || self.daily.composing
+            || self.daily.confirm.is_some()
             || self.active().marked
             || self.field.is_some()
             || self.disk.confirm.is_some()
@@ -327,7 +329,8 @@ impl Desktop {
             }
         }
         let visible = f.layout(&rows);
-        let locked = self.daily.composing
+        let locked = self.daily.confirm.is_some()
+            || self.daily.composing
             || self.active().marked
             || self.field.is_some()
             || self.disk.confirm.is_some()
@@ -475,6 +478,16 @@ impl Desktop {
                     }
                 }
             }
+            if !locked && !conflict {
+                heading = heading.cursor_pointer().on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |h, _, w, c| {
+                        w.prevent_default();
+                        c.stop_propagation();
+                        h.act(Op::SingleDay(day, id), w, c)
+                    }),
+                );
+            }
             if row.day == rows[0].day {
                 note.push_str(" · 最新");
             }
@@ -485,7 +498,8 @@ impl Desktop {
                 body = body.debug_selector(move || format!("daily-{}", day.1));
             }
             if locked
-                && (!active
+                && (self.daily.confirm.is_some()
+                    || !active
                     || self.field.is_some()
                     || self.nav.is_some()
                     || self.disk.confirm.is_some())

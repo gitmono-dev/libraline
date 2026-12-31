@@ -5,6 +5,9 @@ use chrono::{Datelike, NaiveDate};
 #[derive(Default)]
 pub struct Daily {
     pub enabled: bool,
+    pub picker: Option<Key>,
+    pub confirm: Option<(Key, bool)>,
+    trail: Option<Trail>,
     pub flow: RefCell<daily_stream::Flow>,
     generation: u64,
     pub current: Option<Key>,
@@ -40,6 +43,7 @@ pub fn parse(name: &str) -> Option<NaiveDate> {
 
 impl Daily {
     pub fn switched(&mut self) {
+        self.trail = None;
         self.generation += 1;
         self.leave();
     }
@@ -110,6 +114,26 @@ impl Desktop {
         self.open_day(self.daily.key(self.calendar.today), w, cx)
     }
 
+    fn full_days(&mut self, cx: &mut Context<Self>) {
+        let current = (self.tab, self.side);
+        for i in 0..self.tabs.len() {
+            let p = &mut self.tabs[i][0];
+            if p.root.is_some()
+                && self
+                    .workspace
+                    .session(p.id)
+                    .is_ok_and(|s| parse(&s.doc().title).is_some())
+            {
+                p.root = None;
+                p.saved_anchor = None;
+                self.tab = i;
+                self.side = 0;
+                self.sync(cx);
+            }
+        }
+        (self.tab, self.side) = current;
+    }
+
     pub fn open_day(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         if !self.diary_available() || self.disk.choosing || self.repository.is_some() {
             return Err(Error::Dirty);
@@ -122,6 +146,8 @@ impl Desktop {
         }
         let page = self.resolve_day(key)?;
         if self.daily.current.is_none() {
+            self.full_days(cx);
+            self.daily.trail = None;
             self.daily.previous = Some(self.active().id);
         }
         self.daily.blank = None;
@@ -316,6 +342,8 @@ impl Desktop {
 }
 impl Daily {
     pub fn leave(&mut self) {
+        self.picker = None;
+        self.confirm = None;
         self.form = None;
         self.image = None;
         self.current = None;
@@ -453,5 +481,207 @@ impl Desktop {
         self.daily.image = None;
         self.field = None;
         Ok(())
+    }
+}
+
+struct Trail {
+    day: Key,
+    target: Id,
+    doc: Option<Id>,
+    pane: ViewId,
+    previous: Option<ViewId>,
+    flow: daily_stream::Flow,
+    selection: Option<Selection>,
+    depth: usize,
+}
+
+impl Desktop {
+    pub fn single_day(
+        &mut self,
+        key: Key,
+        doc: Option<Id>,
+        split: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if !self.diary_available()
+            || self.daily.current.is_none()
+            || self.daily.retained
+            || self.daily.composing
+            || self.active().marked
+            || self.disk.choosing
+        {
+            return Err(Error::Stale);
+        }
+        let page = self.resolve_day(key)?;
+        if doc.is_none() && page == Page::Empty {
+            self.daily.confirm = Some((key, split));
+            self.daily.engaged = true;
+            return Ok(());
+        }
+        let id = doc.ok_or(Error::Stale)?;
+        if page != Page::One(id)
+            && !(self.daily.bound == Some(id) && self.daily.current == Some(key))
+        {
+            return Err(Error::Stale);
+        }
+        let tab = self
+            .tabs
+            .iter()
+            .position(|t| {
+                self.workspace
+                    .session(t[0].id)
+                    .is_ok_and(|s| s.doc().id == id)
+            })
+            .ok_or(Error::Stale)?;
+        if self.tabs[tab].iter().any(|p| p.marked) {
+            return Err(Error::Composing);
+        }
+        if !split && self.tabs[tab].len() == 2 {
+            let peer = self.tabs[tab][1].id;
+            self.workspace.close(peer, libraline_core::Close::IfClean)?;
+            self.tabs[tab].pop();
+            self.forget_pane(peer);
+            if self.tab == tab {
+                self.side = 0;
+            }
+        }
+        self.capture_stream(id)?;
+        self.tab = tab;
+        self.side = 0;
+        if split {
+            self.run(Op::Split, w, cx)?
+        }
+        Ok(())
+    }
+
+    pub fn push_stream(&mut self) -> Result<()> {
+        self.capture_stream(self.daily.bound.ok_or(Error::Stale)?)
+    }
+
+    fn capture_stream(&mut self, target: Id) -> Result<()> {
+        let day = self.daily.current.ok_or(Error::Stale)?;
+        let doc = self.daily.bound;
+        let pane = self.active().id;
+        let session = self.workspace.session(pane)?;
+        if doc.is_some_and(|id| session.doc().id != id) {
+            return Err(Error::Stale);
+        }
+        let selection = session.view(pane)?.selection;
+        self.daily.trail = Some(Trail {
+            target,
+            day,
+            doc,
+            pane,
+            selection,
+            previous: self.daily.previous,
+            flow: std::mem::take(self.daily.flow.get_mut()),
+            depth: self.returns.len(),
+        });
+        self.daily.leave();
+        Ok(())
+    }
+
+    pub fn back_to_stream(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<bool> {
+        let Some(t) = self.daily.trail.as_ref() else {
+            return Ok(false);
+        };
+        if self.daily.current.is_some()
+            || !self.diary_available()
+            || self.active().root.is_some()
+            || self.returns.len() > t.depth
+            || self.workspace.session(self.active().id)?.doc().id != t.target
+        {
+            return Ok(false);
+        }
+        if self.tabs.iter().flatten().any(|p| p.marked) {
+            return Err(Error::Composing);
+        }
+        if self.daily.key(t.day.1) != t.day {
+            return Err(Error::Stale);
+        }
+        let origin = self
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(i, tab)| tab.iter().position(|p| p.id == t.pane).map(|j| (i, j)));
+        if t.doc.is_none() {
+            let t = self.daily.trail.take().unwrap();
+            if let Some((i, j)) = origin {
+                self.tab = i;
+                self.side = j;
+            }
+            self.open_day(t.day, w, cx)?;
+            self.daily.previous = t.previous;
+            *self.daily.flow.get_mut() = t.flow;
+            self.daily.engaged = true;
+            return Ok(true);
+        }
+        let (tab, side) = origin
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .position(|tab| {
+                        self.workspace
+                            .session(tab[0].id)
+                            .is_ok_and(|s| Some(s.doc().id) == t.doc)
+                    })
+                    .map(|i| (i, 0))
+            })
+            .ok_or(Error::Stale)?;
+        let view = self.tabs[tab][side].id;
+        let s = self.workspace.session(view)?;
+        let d = s.doc();
+        if Some(d.id) != t.doc || d.title != title(t.day.1) {
+            return Err(Error::Stale);
+        }
+        let state = s.view(view)?;
+        let clamp = |p: Point| {
+            Some(Point::new(
+                p.block,
+                p.gap.min(d.block(p.block).ok()?.content.body.len()),
+            ))
+        };
+        if let Some(selection) = t.selection.and_then(|s| {
+            Some(Selection {
+                anchor: clamp(s.anchor)?,
+                focus: clamp(s.focus)?,
+            })
+        }) {
+            self.workspace.update_view(
+                view,
+                d.revision,
+                Some(selection),
+                state.scroll,
+                state.folded.clone(),
+            )?;
+        }
+        let t = self.daily.trail.take().unwrap();
+        self.tab = tab;
+        self.side = side;
+        self.full_days(cx);
+        self.daily.previous = t.previous;
+        self.daily.current = Some(t.day);
+        self.daily.bound = t.doc;
+        self.daily.engaged = true;
+        *self.daily.flow.get_mut() = t.flow;
+        Ok(true)
+    }
+
+    pub fn confirm_day(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let (key, split) = self.daily.confirm.ok_or(Error::Stale)?;
+        if matches!(op, Op::Cancel) {
+            self.daily.confirm = None;
+            return Ok(());
+        }
+        if !matches!(op,Op::MakeDay(k) if k==key) || self.resolve_day(key)? != Page::Empty {
+            return Err(Error::Stale);
+        }
+        self.daily.confirm = None;
+        if self.daily.current != Some(key) {
+            self.open_day(key, w, cx)?;
+        }
+        self.materialize("", w, cx)?;
+        self.single_day(key, self.daily.bound, split, w, cx)
     }
 }
