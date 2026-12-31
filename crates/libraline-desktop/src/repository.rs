@@ -653,6 +653,7 @@ impl Desktop {
                 r.confirm = Some(EvidenceChange::Detach(item.id()));
             }
             Confirm => {
+                let ticket = r.probe.ticket();
                 let change = r.confirm.take().ok_or(Error::Stale)?;
                 let edit = EvidenceEdit {
                     generation: owner.identity().generation,
@@ -665,7 +666,7 @@ impl Desktop {
                 cx.spawn_in(w, async move |weak, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { owner.edit_evidence(edit) })
+                        .spawn(async move { owner.confirm_evidence(edit, ticket) })
                         .await;
                     let _ = weak.update_in(cx, |h, _, cx| {
                         h.prune_repository();

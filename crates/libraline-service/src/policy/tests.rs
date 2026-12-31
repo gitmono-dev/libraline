@@ -3028,6 +3028,9 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         "late_wire",
         "late_identity",
         "late_tool",
+        "confirm_identity",
+        "confirm_close",
+        "export_identity",
     ] {
         let dir = tempdir()?;
         let s = NoteService::create_for(dir.path(), true)?;
@@ -3071,6 +3074,34 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
                 }),
             },
         };
+        let replace_root = || {
+            std::fs::rename(root.join(".git"), root.join("original")).unwrap();
+            git(&root, &["init", "-q"]);
+        };
+        let restore_root = || {
+            std::fs::remove_dir_all(root.join(".git")).unwrap();
+            std::fs::rename(root.join("original"), root.join(".git")).unwrap();
+        };
+        if point == "confirm_identity" || point == "confirm_close" {
+            let before = s.history(None)?.seq;
+            if point == "confirm_identity" {
+                s.interrupt_source(|| s.edit_evidence(attach.clone()), replace_root);
+                restore_root();
+                assert!(s.registered_source(source.binding().id).is_none());
+                assert!(s.edit_evidence(attach.clone()).is_err());
+            } else {
+                let panel = libraline_adapter::tool::Probe::default();
+                let ticket = panel.ticket();
+                s.interrupt_source(
+                    || s.confirm_evidence(attach.clone(), ticket),
+                    || drop(panel),
+                );
+                assert!(s.registered_source(source.binding().id).is_some());
+                s.recheck_repository(&source)?;
+            }
+            assert_eq!(s.history(None)?.seq, before);
+            continue;
+        }
         s.edit_evidence(attach.clone())?;
         let h = s.history(None)?;
         assert!(
@@ -3138,7 +3169,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         }
         if matches!(
             point,
-            "outbound" | "late_wire" | "late_identity" | "late_tool"
+            "outbound" | "late_wire" | "late_identity" | "late_tool" | "export_identity"
         ) {
             let p = s.register_peer()?;
             let mut draft = s.handoff(f.target, f.b)?;
@@ -3148,7 +3179,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             assert_eq!(std::fs::read_to_string(&path)?, draft.markdown());
             s.approve(draft.bind(s.preview(&p, f.target, f.b)?)?)?;
             assert!(s.visible(&p, x, None).is_some());
-            if matches!(point, "late_identity" | "late_tool") {
+            if matches!(point, "late_identity" | "late_tool" | "export_identity") {
                 let other = tempdir()?;
                 let other_root = other.path().canonicalize()?;
                 git(&other_root, &["init", "-q"]);
@@ -3177,11 +3208,18 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
                     assert!(s.choose_git(&root, anchor, 4, old).is_err());
                     assert!(next.check().is_ok());
                 } else {
-                    std::fs::rename(root.join(".git"), root.join("original"))?;
-                    git(&root, &["init", "-q"]);
-                    assert!(s.recheck_repository(&source).is_err());
-                    std::fs::remove_dir_all(root.join(".git"))?;
-                    std::fs::rename(root.join("original"), root.join(".git"))?;
+                    if point == "export_identity" {
+                        let late = tempdir()?;
+                        // A new handoff uses the post-approval sequence.
+                        let mut newer = s.handoff(f.target, f.b)?;
+                        newer.toggle(newer.options().iter().position(|o| o.block == x).unwrap())?;
+                        s.interrupt_source(|| s.export_handoff(&newer, late.path()), replace_root);
+                        assert_eq!(late.path().read_dir()?.count(), 0);
+                    } else {
+                        replace_root();
+                        assert!(s.recheck_repository(&source).is_err());
+                    }
+                    restore_root();
                 }
                 assert!(s.registered_source(source.binding().id).is_none());
                 assert!(s.visible(&p, x, None).is_none());

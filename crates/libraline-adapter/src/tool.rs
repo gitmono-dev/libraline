@@ -137,7 +137,8 @@ impl Drop for Probe {
     }
 }
 impl Ticket {
-    pub(crate) fn check(&self) -> Result<()> {
+    /// In-memory cancellation check for the final owner confirmation permit.
+    pub fn check(&self) -> Result<()> {
         if *self.0.lock().unwrap() {
             Err(Failure::Denied)
         } else {

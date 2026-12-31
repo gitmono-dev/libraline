@@ -351,11 +351,95 @@ impl crate::NoteService {
         registered.inspect_err(|_| self.check_selected_git())
     }
     pub fn edit_evidence(&self, edit: libraline_core::access::EvidenceEdit) -> anyhow::Result<u64> {
-        anyhow::ensure!(self.evidence_enabled, "证据功能未启用");
+        let owner = libraline_adapter::tool::Probe::default();
+        self.confirm_evidence(edit, owner.ticket())
+    }
+    /// Re-read the displayed object before recording an association. All
+    /// repository I/O precedes the store call. The writer only checks liveness.
+    pub fn confirm_evidence(
+        &self,
+        edit: libraline_core::access::EvidenceEdit,
+        ticket: libraline_adapter::tool::Ticket,
+    ) -> anyhow::Result<u64> {
+        use libraline_core::{access::EvidenceChange, evidence::Target};
+        anyhow::ensure!(
+            self.evidence_enabled
+                && edit.generation == self.identity().generation
+                && !self.stopped(),
+            "证据功能未启用或工作区已切换"
+        );
+        ticket.check()?;
         let doc = edit.anchor.document;
-        let seq = self.store.record(doc, Event::Evidence(Box::new(edit)))?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut grant = None;
+        if let EvidenceChange::Attach { reference, .. } = &edit.change
+            && let Some(binding) = reference.binding()
+        {
+            let source = self.registered_source(binding.id).ok_or(Failure::Denied)?;
+            anyhow::ensure!(
+                source.selection().scope().task == edit.anchor && reference.anchor() == edit.anchor,
+                "任务已变化"
+            );
+            let review = source.for_review(ticket.clone());
+            let target = reference.resolve_in(source.binding())?;
+            let result = match target {
+                Target::Session(_) | Target::Checkpoint { .. } => {
+                    review.capture_resolve(reference).map(|_| ())
+                }
+                _ => review.observe(reference).map(|_| ()),
+            };
+            if let Err(error) = result {
+                self.check_selected_git();
+                if error != Failure::Cancelled {
+                    self.invalidate_repository(binding.id)
+                }
+                return Err(error.into());
+            }
+            #[cfg(test)]
+            self.verification_barrier()?;
+            self.recheck_repository(&source)?;
+            grant = Some(source.selection().cancellation());
+        }
+        let epoch = self.requests.epoch();
+        let permit = libraline_store::Permit {
+            deadline,
+            connected: Box::new(move || {
+                epoch.strong_count() > 0
+                    && ticket.check().is_ok()
+                    && grant.as_ref().is_none_or(Cancel::live)
+            }),
+        };
+        let seq = self
+            .store
+            .record_until(doc, Event::Evidence(Box::new(edit)), Some(permit))?;
         self.changed();
         Ok(seq)
+    }
+    #[cfg(test)]
+    pub(crate) fn verification_barrier(&self) -> anyhow::Result<()> {
+        let pause = self.requests.1.lock().unwrap().pause.take();
+        if let Some(p) = pause {
+            p.0.send(())?;
+            p.1.recv_timeout(Duration::from_secs(12))?;
+        }
+        Ok(())
+    }
+    pub(crate) fn recheck_basis(
+        &self,
+        h: &libraline_store::journal::History,
+        basis: &[libraline_store::journal::evidence::Basis],
+    ) -> anyhow::Result<()> {
+        let mut checked = std::collections::BTreeSet::new();
+        for b in basis {
+            for (_, r) in h.evidence.active(b.document, b.task) {
+                let id = r.binding().ok_or(Failure::Unverified)?.id;
+                if checked.insert(id) {
+                    let source = self.registered_source(id).ok_or(Failure::Denied)?;
+                    self.recheck_repository(&source)?;
+                }
+            }
+        }
+        Ok(())
     }
     pub(crate) fn verified_record(
         &self,
@@ -393,13 +477,8 @@ impl crate::NoteService {
         let epoch = Arc::downgrade(&self.requests.1.lock().unwrap().epoch);
         let proofs = self.resolve_sources(&h, &basis, end)?;
         #[cfg(test)]
-        {
-            let pause = self.requests.1.lock().unwrap().pause.take();
-            if let Some(p) = pause {
-                p.0.send(())?;
-                p.1.recv_timeout(Duration::from_secs(12))?;
-            }
-        }
+        self.verification_barrier()?;
+        self.recheck_basis(&h, &basis)?;
         let permit = libraline_store::Permit {
             deadline: end,
             connected: Box::new(move || {
@@ -472,6 +551,13 @@ fn ll37_cancel_and_replay_cannot_publish() -> anyhow::Result<()> {
 #[cfg(test)]
 impl crate::NoteService {
     pub(crate) fn interrupt_verification(&self, f: impl FnOnce() -> anyhow::Result<u64> + Send) {
+        self.interrupt_source(f, || self.lock_access())
+    }
+    pub(crate) fn interrupt_source<T: Send>(
+        &self,
+        f: impl FnOnce() -> anyhow::Result<T> + Send,
+        interrupt: impl FnOnce(),
+    ) {
         let (signal, waiting) = std::sync::mpsc::channel();
         let (resume, paused) = std::sync::mpsc::channel();
         self.requests.1.lock().unwrap().pause = Some((signal, paused));
@@ -480,7 +566,7 @@ impl crate::NoteService {
             waiting
                 .recv_timeout(Duration::from_secs(10))
                 .expect("verification barrier");
-            self.lock_access();
+            interrupt();
             resume.send(()).unwrap();
             assert!(job.join().unwrap().is_err());
         });

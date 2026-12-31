@@ -175,6 +175,11 @@ impl NoteService {
             &basis,
             Instant::now() + std::time::Duration::from_secs(15),
         )?;
+        #[cfg(test)]
+        if !basis.is_empty() {
+            self.verification_barrier()?;
+        }
+        self.recheck_basis(&initial, &basis)?;
         self.store.with_guarded_history(
             || self.live.lock().unwrap(),
             |live, h| -> Result<_> {

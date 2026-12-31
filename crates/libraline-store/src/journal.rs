@@ -426,7 +426,10 @@ pub(super) fn record(
     write_entry(&tx, &entry)?;
     if !entry.basis.is_empty()
         || guarded
-        || matches!(entry.action, Some((_, _, Event::Approve(_)))) && deadline.is_some()
+        || matches!(
+            entry.action,
+            Some((_, _, Event::Approve(_) | Event::Evidence(_)))
+        ) && deadline.is_some()
     {
         ensure!(deadline.as_ref().is_some_and(Permit::valid), "授权失效")
     }
