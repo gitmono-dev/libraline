@@ -301,7 +301,11 @@ pub(super) fn record(
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
     }
-    h.project(&tx)?;
+    if m.schema == 3 {
+        h.advance_event(&tx, m.identity.generation)?;
+    } else {
+        h.project(&tx)?;
+    }
     if matches!(
         &event,
         Event::Transition(_)
@@ -616,6 +620,13 @@ impl History {
         for d in state.snapshot.docs.values() {
             state.access.observe(d, &state.versions[&d.id]);
         }
+        // Nonempty baselines come from legacy snapshot imports, never
+        // from a new Note. Future extraction rules must also respect the cut.
+        state
+            .access
+            .candidates
+            .frozen
+            .extend(state.snapshot.owners.keys());
         let inherited: Vec<(u64, Id)> = decode(meta.get("inherited")?.context("缺世代")?.value())?;
         let mut seen = Set::from([m.identity.generation]);
         let mut end = 0;
@@ -677,6 +688,11 @@ impl History {
                     .ended
                     .extend(state.access.grants.keys().copied());
                 state.access.candidates.freeze();
+                state
+                    .access
+                    .candidates
+                    .frozen
+                    .extend(state.snapshot.owners.keys());
                 state.receipts.clear();
             }
         }

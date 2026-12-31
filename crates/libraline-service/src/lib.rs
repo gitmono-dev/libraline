@@ -51,6 +51,20 @@ impl NoteService {
         live.freeze(&mut h);
         Ok(h)
     }
+    /// Local owner search only. Intentionally absent from peer and MCP APIs.
+    pub fn owner_memory(&self, query: &str) -> Result<Vec<libraline_core::memory::MemoryRow>> {
+        let live = self.live.lock().unwrap();
+        self.store.owner_memory(
+            |history| {
+                // Legacy owner views mark every pre-restart source as old.
+                // This query uses the durable generation cut for candidates.
+                let inherited = history.access.candidates.frozen.clone();
+                live.freeze(history);
+                history.access.candidates.frozen = inherited;
+            },
+            query,
+        )
+    }
     pub fn suppress(
         &self,
         doc: libraline_core::Id,

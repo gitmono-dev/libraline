@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-25 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:05:02 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-26 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:15:17 UTC |
 
 ## 目标与事实基线
 
@@ -130,12 +130,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-26 · 重建本人可搜索的记忆
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-25，二期候选抑制记录与不同标题文档内同名决定。
 - 改动范围　core/candidate.rs、memory.rs，store/journal/recall.rs、journal.rs，service 的本人查询接口。禁止扩大 MCP 结果。
 - 验收条件
-  - [ ] 日常保存自动产生本人候选，当前决定、历史、建议和原始记录可分辨。去重保留不同来源和冲突，不按同文合并授权。
-  - [ ] 清除全部派生表后重建，有效项、排序与来源一致，抑制跨规则升级保持。重建中断或水位不符时不输出错误指导。
+  - [x] 日常保存自动产生本人候选，当前决定、历史、建议和原始记录可分辨。去重保留不同来源和冲突，不按同文合并授权。
+  - [x] 清除全部派生表后重建，有效项、排序与来源一致，抑制跨规则升级保持。重建中断或水位不符时不输出错误指导。
 - 验证方法　T3、T4，对比全量和逐步投影，比较重建前后日志尾及原始正文。
 - 回滚　关闭本人聚合检索，仍可查原文和历史，保留抑制事件。
 
@@ -259,6 +259,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 01:49:20 UTC | LL-23 · 基线 294c169141a0 | macOS arm64 · 清单 5eff56596b3c70238a4010215a4bcae1f123218c7bdd7879edb83afd17a9507f | 核对二期 8f06d5d 与 LL-22，四项校验通过，SHA256SUMS 摘要 6c732d181b283d8f274bf7e320d8a4d2616ba399eeb6255d50bba66d112f57fa。三组六份摘要与真值相符，27 回合待测。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 01:55:20 UTC | LL-24 · 基线 cc25e91978c4 | macOS arm64 · 清单 e3f43165252b11efdcee0b37ffa4b073025a0a7097c27bcb81e3775f0a829d60 | 定向三测、fmt、Clippy、Debug 196 与 Release 194 通过。二期隔离读程序创建 v2，升级后原库摘要相同，旧程序拒开 v3 并重开原库。验证 Markdown、事件字节、JSON、占用与模拟磁盘满。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:05:02 UTC | LL-25 · 基线 d0268b95e844 | macOS arm64 · 清单 bf64273dd71529b90bd6f0382b14a60f2e95ce05bbf4c3d68e955e5708a961b8 | 定向六测、fmt、Clippy、Debug 199 与 Release 197 通过。R1 Codex PASS、agy FAIL。修正旧决定直接分享和交接、冻结分享重新确认、决定身份冲突并回归，R2 全卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 02:15:17 UTC | LL-26 · 基线 a1a59e296924 | macOS arm64 · 清单 60506d457c18062c75acb4411fc6468043d92d7c8b50cd78c498a5d0373fd1df | 定向七测、fmt、Clippy、Debug 203 与 Release 201 通过。R1 双 FAIL，修正匹配排序和单表损坏后保存错误解冻，补测后 R2 整版复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

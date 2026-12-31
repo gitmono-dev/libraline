@@ -256,3 +256,65 @@ impl Access {
         true
     }
 }
+
+/// Local index payload. No client protocol serializes these rows.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemoryKind {
+    Current,
+    Candidate,
+    Original,
+    History,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRow {
+    pub kind: MemoryKind,
+    pub document: Id,
+    pub source: Id,
+    pub revision: u64,
+    pub decision: Option<Id>,
+    pub version: u64,
+    pub candidate: Option<crate::candidate::Suppression>,
+    pub text: String,
+    pub scope: String,
+}
+
+impl MemoryRow {
+    pub fn order(&self) -> (MemoryKind, std::cmp::Reverse<u64>, Id, Id, Option<Id>) {
+        (
+            self.kind,
+            std::cmp::Reverse(if self.decision.is_some() {
+                self.version
+            } else {
+                0
+            }),
+            self.document,
+            self.source,
+            self.decision,
+        )
+    }
+
+    /// Boolean is true for a substring match (sorts after exact matches).
+    pub fn match_reason(&self, title: &str, query: &str) -> Option<(bool, &'static str)> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Some((false, "全部"));
+        }
+        let mut partial = None;
+        for (value, exact, part) in [
+            (self.text.as_str(), "内容相同", "内容包含"),
+            (self.scope.as_str(), "范围相同", "范围包含"),
+            (title, "标题相同", "标题包含"),
+        ] {
+            let value = value.to_lowercase();
+            if value == query {
+                return Some((false, exact));
+            }
+            if partial.is_none() && value.contains(&query) {
+                partial = Some((true, part));
+            }
+        }
+        partial
+    }
+}

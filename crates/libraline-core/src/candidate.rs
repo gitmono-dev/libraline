@@ -316,6 +316,13 @@ impl Candidates {
 impl Access {
     pub fn candidates(&self, doc: Id, v: &Versions) -> Vec<&Candidate> {
         let mut seen = Set::new();
+        self.candidate_sources(doc, v)
+            .into_iter()
+            .filter(|c| seen.insert(c.identity.key))
+            .collect()
+    }
+    /// The owner index preserves source identities even for identical text.
+    pub fn candidate_sources(&self, doc: Id, v: &Versions) -> Vec<&Candidate> {
         self.candidates
             .rows
             .values()
@@ -328,7 +335,6 @@ impl Access {
                         !child.stale(grant, v)
                             && self.restrictions(v, &grant.clips).is_disjoint(&self.frozen)
                     })
-                    && seen.insert(c.identity.key)
             })
             .collect()
     }

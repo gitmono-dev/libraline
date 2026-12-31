@@ -1503,3 +1503,53 @@ fn upgraded_acceptance_needs_new_owner_confirmation() -> Result<()> {
     assert!(s.deliver(&peer, |_, _| ()).is_none());
     Ok(())
 }
+
+#[test]
+fn owner_search_retains_sources_and_observes_generation_cut() -> Result<()> {
+    use libraline_core::memory::MemoryKind;
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, _, doc, a, _) = fixture(&s)?;
+    let other = w.create("另一个来源")?;
+    let view = w.open(other)?;
+    w.edit(
+        view,
+        0,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("检查交付 A")
+            },
+        )],
+    )?;
+    s.submit(s.prepare(w.session(view)?, Default::default())?)?
+        .recv_blocking()??;
+    let results = s.owner_memory("检查交付 a")?;
+    let candidates = results
+        .iter()
+        .filter(|r| r.kind == MemoryKind::Candidate)
+        .map(|r| r.document)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(candidates, [doc, other].into());
+    assert!(results.iter().all(|r| r.kind != MemoryKind::Current));
+    assert!(
+        s.owner_memory("另一个来源")?
+            .iter()
+            .all(|r| r.document == other)
+    );
+    let p = s.register_peer()?;
+    s.approve(s.preview(&p, doc, a)?)?;
+    assert!(s.project(&p, |ctx| ctx.memory.is_empty()).unwrap());
+    let out = tempdir()?;
+    let restored = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, restored.path())?;
+    drop(s);
+    assert_eq!(
+        NoteService::open(dir.path())?.owner_memory("检查交付 a")?,
+        results
+    );
+    let recovered = NoteService::open(restored.path())?.owner_memory("检查交付 a")?;
+    assert!(!recovered.is_empty() && recovered.iter().all(|r| r.kind == MemoryKind::Original));
+    Ok(())
+}
