@@ -4,6 +4,11 @@ use libraline_core::Style as BlockStyle;
 
 #[derive(Default)]
 pub(super) struct Palette {
+    owner: Option<(ViewId, Option<Selection>)>,
+    anchor: Option<Bounds<gpui_kit::Pixels>>,
+    window: std::cell::Cell<Option<gpui_kit::Size<gpui_kit::Pixels>>>,
+    pub scroll: gpui_kit::ScrollHandle,
+    pub last: std::cell::Cell<Option<usize>>,
     pub evidence: bool,
     pub escape_armed: bool,
     pub index: usize,
@@ -181,9 +186,14 @@ impl Desktop {
         if self.active().marked {
             return Err(Error::Composing);
         }
+        let p = self.active();
+        let owner = Some((p.id, self.workspace.session(p.id)?.view(p.id)?.selection));
+        let anchor = p.view.read(cx).query(gpui_rich::gpui::view::CaretBounds);
         self.show_field(None, None, String::new(), cx);
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
+            owner,
+            anchor,
             evidence: self.repo_evidence,
             escape_armed: typed_slash,
             ..Default::default()
@@ -244,7 +254,11 @@ impl Desktop {
             self.field = None;
             return Ok(());
         }
-        if f.revision != self.active().map.revision {
+        let p = self.active();
+        if f.revision != p.map.revision
+            || menu.owner != Some((p.id, self.workspace.session(p.id)?.view(p.id)?.selection))
+        {
+            self.field = None;
             return Err(Error::Stale);
         }
         if let Op::CommandPage(next) = op {
@@ -275,5 +289,77 @@ impl Desktop {
         self.field = None;
         self.prune |= matches!(action, Op::Copy | Op::CopyTree | Op::CopyRef);
         self.run(action, w, cx)
+    }
+}
+
+impl Palette {
+    pub fn chrome(n: usize) -> f32 {
+        if n > 7 { 135. } else { 96. }
+    }
+    pub fn placement(
+        &self,
+        v: &RichDocumentView,
+        w: &mut Window,
+        cx: &Context<Desktop>,
+        n: usize,
+        side: usize,
+        split: bool,
+    ) -> (f32, f32, f32, f32) {
+        use gpui_rich::gpui::view::{CaretBounds, ViewportBounds};
+        let size = w.viewport_size();
+        // Layout queries are for the last frame. Refresh once after a resize.
+        let first = self.window.replace(Some(size));
+        if first != Some(size) {
+            cx.on_next_frame(w, |_, _, cx| cx.notify());
+        }
+        let Some(port) = v.query(ViewportBounds) else {
+            let column = if split {
+                (f32::from(size.width) - 8.).max(0.) / 2.
+            } else {
+                f32::from(size.width)
+            };
+            return (
+                if split && side == 1 {
+                    column + 8.
+                } else {
+                    (column - 800.).max(0.) / 2.
+                },
+                45.,
+                column.min(336.),
+                (f32::from(size.height) - 45.).max(0.),
+            );
+        };
+        let width = f32::from(port.size.width.min(size.width)).min(336.);
+        let left = f32::from(port.origin.x);
+        let top = f32::from(port.origin.y);
+        let end = f32::from(port.bottom().min(size.height));
+        let caret = v
+            .query(CaretBounds)
+            .or(self.anchor.filter(|_| first.is_none()));
+        let Some(c) = caret.filter(|c| port.contains(&c.center())) else {
+            return (left, top, width, (end - top).clamp(0., 373.));
+        };
+        let x = f32::from(c.origin.x).clamp(left, (f32::from(port.right()) - width).max(left));
+        let line = v
+            .query(gpui_rich::model::query::SelectionState)
+            .active_block_id
+            .and_then(|id| v.query(gpui_rich::gpui::view::BlockBounds(id)))
+            .filter(|b| {
+                b.size.height <= px(21.1 * v.query(gpui_rich::gpui::view::ViewState).zoom)
+                    && b.contains(&c.center())
+            })
+            .unwrap_or(c);
+        let above = (f32::from(line.origin.y) - 4. - top).max(0.);
+        let below = (end - f32::from(line.bottom()) - 4.).max(0.);
+        let want = Self::chrome(n) + 34. * n.clamp(1, 7) as f32;
+        if above.max(below) < 130. {
+            return (left, top, width, (end - top).max(0.).min(want));
+        }
+        if below < want && above > below {
+            let height = above.min(want);
+            (x, top + above - height, width, height)
+        } else {
+            (x, f32::from(line.bottom()) + 4., width, below.min(want))
+        }
     }
 }

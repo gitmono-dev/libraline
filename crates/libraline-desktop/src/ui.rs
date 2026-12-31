@@ -187,6 +187,12 @@ impl Desktop {
                 (true, "g") if self.experimental && f.memory.is_some() => {
                     self.act(Op::CrossPick, w, cx)
                 }
+                (true, "j") if f.palette.is_some() => {
+                    self.act(Op::Cancel, w, cx);
+                    if self.field.is_none() {
+                        self.act(Op::Other, w, cx);
+                    }
+                }
                 (true, "j") if f.memory.is_some() => self.act(Op::Other, w, cx),
                 (false, "up" | "down") if f.memory.is_some() => {
                     self.act(Op::MemoryNext(key == "down"), w, cx)
@@ -1166,14 +1172,21 @@ impl Render for Desktop {
         {
             let entries = commands.entries();
             let n = entries.len();
-            let mut list = div()
-                .id("commands")
+            let (x, y, width, height) =
+                commands.placement(self.active().view.read(cx), w, cx, n, self.side, split);
+            if commands.last.replace(Some(commands.index)) != Some(commands.index) {
+                commands.scroll.scroll_to_item(commands.index % 7);
+            }
+            let list = div().id("commands");
+            #[cfg(test)]
+            let list = list.debug_selector(|| "palette".into());
+            let mut list = list
                 .absolute()
-                .top(px(52.))
-                .w(px(336.))
-                .max_w_full()
-                .when(self.side == 1, |s| s.right(px(24.)))
-                .when(self.side == 0, |s| s.left(px(24.)))
+                .top(px(y))
+                .left(px(x))
+                .w(px(width))
+                .h(px(height))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .bg(rgb(0xffffff))
@@ -1202,8 +1215,14 @@ impl Render for Desktop {
                         )
                         .child(button("Esc", Cancel, false, cx)),
                 );
+            let mut rows = div()
+                .id("command-items")
+                .overflow_y_scroll()
+                .track_scroll(&commands.scroll)
+                .min_h(px(34.))
+                .max_h(px((height - commands::Palette::chrome(n)).max(34.)));
             if commands.composing || n == 0 {
-                list = list.child(div().p_2().child(if commands.composing {
+                rows = rows.child(div().p_2().child(if commands.composing {
                     "正在输入"
                 } else {
                     "没有匹配的命令"
@@ -1216,23 +1235,30 @@ impl Render for Desktop {
                     .take(7)
                 {
                     let selected = i == commands.index;
-                    list = list.child(
+                    rows = rows.child(
                         div()
                             .id(("cmd", i))
                             .flex()
                             .items_center()
                             .rounded_md()
                             .px_3()
-                            .py_2()
+                            .h(px(34.))
                             .cursor_pointer()
                             .bg(rgb(if selected { 0xe5f3f0 } else { 0xffffff }))
                             .hover(|s| s.bg(rgb(0xf0f5f7)))
-                            .child(div().flex_1().child(label))
-                            .child(div().text_color(rgb(0x708294)).child(alias))
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(
+                                div()
+                                    .max_w(px(width * 0.43))
+                                    .truncate()
+                                    .text_color(rgb(0x526575))
+                                    .child(alias),
+                            )
                             .on_click(cx.listener(move |h, _, w, cx| h.act(Execute(i), w, cx))),
                     );
                 }
             }
+            list = list.child(rows);
             if n > 7 && !commands.composing {
                 list = list.child(
                     div()

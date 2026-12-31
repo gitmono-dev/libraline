@@ -5032,3 +5032,64 @@ fn wrapped_outline_keeps_all_lines(cx: &mut TestAppContext) {
         assert!(first.size.height >= px(42.) && next.origin.y >= first.bottom());
     });
 }
+
+#[gpui::test]
+fn slash_in_active_pane(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    for i in 0..19 {
+        if i > 0 {
+            f.keys(cx, "enter");
+        }
+        f.input(cx, "中文");
+    }
+    f.keys(cx, "cmd-d");
+    let doc = f.doc(cx);
+    for _ in 0..2 {
+        for i in [0, 18] {
+            let block = doc.blocks[i].id;
+            f.select(cx, Selection::caret(Point::new(block, 0)));
+            f.keys(cx, "/");
+            f.draw(cx);
+            let menu = vt.debug_bounds("palette").unwrap();
+            f.update(cx, |h, _, c| {
+                let p = h.active();
+                let v = p.view.read(c);
+                let port = v.query(SearchViewport).unwrap();
+                let line = v.query(RowBounds(p.map.target(block).unwrap())).unwrap();
+                assert!(
+                    menu.origin.x >= port.origin.x - px(1.)
+                        && menu.right() <= port.right() + px(1.)
+                );
+                assert!(
+                    menu.origin.y >= port.origin.y - px(1.)
+                        && menu.bottom() <= port.bottom() + px(1.)
+                );
+                let gap = if i == 0 {
+                    menu.origin.y - line.bottom()
+                } else {
+                    line.origin.y - menu.bottom()
+                };
+                assert!((gap - px(4.)).abs() < px(2.), "{line:?} {menu:?}");
+            });
+            f.keys(cx, "escape");
+        }
+        let side = f.state(cx).0;
+        f.keys(cx, "cmd-/ cmd-j");
+        assert_ne!(side, f.state(cx).0);
+        assert_eq!(f.doc(cx), doc);
+    }
+}
+
+#[gpui::test]
+fn slash_stale_target_cancels(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "原文");
+    f.keys(cx, "cmd-d cmd-/");
+    let before = f.doc(cx);
+    f.update(cx, |h, _, _| h.side = 0);
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    assert_eq!(before, f.doc(cx));
+}
