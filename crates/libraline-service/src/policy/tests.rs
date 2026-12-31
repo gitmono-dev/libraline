@@ -363,6 +363,13 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
     let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
     let decision = accepted.decision().unwrap().decision.unwrap();
     assert_eq!(h.snapshot.owners[&decision], doc);
+    assert_eq!(
+        h.access
+            .current_decision(decision, owner.identity().generation, &h.versions[&doc])
+            .unwrap()
+            .proposal,
+        Some(first.child.id)
+    );
     let mut expected = before.versions;
     expected
         .get_mut(&doc)
@@ -399,6 +406,8 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
             .stale
     );
     assert_eq!(h.access.reviews[&first.child.id].len(), 3);
+    assert_eq!(h.access.decisions[&decision].len(), 3);
+    assert!(h.access.decisions[&decision][2].withdrawn);
     assert_eq!(h.access.reviews[&old.child.id].len(), 1);
     let out = tempdir()?;
     let dir2 = tempdir()?;
@@ -407,6 +416,7 @@ fn concurrent_owner_review_decision_versions_and_stale_proposal() -> Result<()> 
     for path in [dir.path(), dir2.path()] {
         let after = NoteService::open(path)?.history(None)?;
         assert_eq!(after.access.reviews, h.access.reviews);
+        assert_eq!(after.access.decisions, h.access.decisions);
         assert_eq!(after.snapshot, h.snapshot);
     }
     Ok(())
@@ -848,11 +858,39 @@ fn recall_scope_watermark_rebuild_and_revocation() -> Result<()> {
             _ => {
                 let out = tempdir()?;
                 let copy = tempdir()?;
+                s.review(
+                    doc,
+                    &after.access.card(related, &after.versions[&doc]).unwrap(),
+                    3,
+                    Accept,
+                    "依赖分享的决定".into(),
+                )?;
+                let after = s.history(None)?;
+                let derived = after
+                    .access
+                    .decisions
+                    .values()
+                    .filter_map(|items| items.last())
+                    .find(|d| d.proposal == Some(related))
+                    .unwrap();
                 NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
                 drop(s);
                 for path in [dir.path(), copy.path()] {
                     let restored = NoteService::open(path)?;
                     assert!(restored.visible(&p, id, None).is_none());
+                    assert!(
+                        restored
+                            .decide(
+                                doc,
+                                libraline_core::memory::OwnerDecision {
+                                    id: derived.id,
+                                    generation: restored.identity().generation,
+                                    previous: Some(derived.version),
+                                    change: libraline_core::memory::DecisionChange::Reaffirm
+                                }
+                            )
+                            .is_err()
+                    );
                     let preview = restored.preview(&restored.register_peer()?, doc, b)?;
                     assert!(!preview.options().iter().any(|c| c.block == id));
                     let frozen = restored.history(None)?;
@@ -1260,5 +1298,208 @@ fn changed_basis_keeps_questions_open_until_owner_resolution() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn owner_decision_history_dependency_and_recovery() -> Result<()> {
+    use libraline_core::memory::{DecisionChange::*, OwnerDecision};
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let (mut w, v, doc, k, _) = fixture(&s)?;
+    w.edit(
+        v,
+        2,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("仅摘要")
+            },
+        )],
+    )?;
+    let block = w.session(v)?.doc().blocks[0].id;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    w.acknowledge(doc, Some(2), 3)?;
+    let base = s.history(None)?;
+    assert!(base.access.decisions.is_empty());
+    let generation = s.identity().generation;
+    let id = fresh()?;
+    let command = |summary: &str, previous, source, revision, dep| OwnerDecision {
+        id,
+        generation,
+        previous,
+        change: Confirm {
+            source,
+            revision,
+            dependencies: [(k, dep)].into(),
+            summary: summary.into(),
+            scope: "桌面版".into(),
+        },
+    };
+    let pin = base.versions[&doc].block(block).unwrap();
+    let dep = base.versions[&doc].block(k).unwrap();
+    let d1 = command("摘要", None, block, pin, dep);
+    for bad in [
+        command("", None, block, pin, dep),
+        command("摘要", None, k, dep, dep),
+        command("摘要", None, block, pin + 1, dep),
+        OwnerDecision {
+            generation: fresh()?,
+            ..d1.clone()
+        },
+    ] {
+        assert!(s.decide(doc, bad).is_err());
+    }
+    let first = s.decide(doc, d1.clone())?;
+    assert!(s.decide(doc, d1.clone()).is_err());
+    assert!(s.decide(doc, OwnerDecision { id: fresh()?, ..d1 }).is_err());
+    w.edit(v, 3, vec![Edit::Replace(k, 0..0, "新".into())])?;
+    s.submit(s.prepare(w.session(v)?, Default::default())?)?
+        .recv_blocking()??;
+    let h = s.history(None)?;
+    assert!(
+        h.access
+            .current_decision(id, generation, &h.versions[&doc])
+            .is_none()
+    );
+    assert!(
+        s.decide(doc, command("计数", Some(first), block, pin, dep))
+            .is_err()
+    );
+    let second = s.decide(
+        doc,
+        command(
+            "计数",
+            Some(first),
+            block,
+            pin,
+            h.versions[&doc].block(k).unwrap(),
+        ),
+    )?;
+    let h = s.history(Some(first))?;
+    assert_eq!(
+        h.access
+            .current_decision(id, generation, &h.versions[&doc])
+            .unwrap()
+            .summary,
+        "摘要"
+    );
+    let out = tempdir()?;
+    let dest = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, dest.path())?;
+    let recovered = NoteService::open(dest.path())?;
+    let current = recovered.identity().generation;
+    let h = recovered.history(None)?;
+    assert!(
+        h.access
+            .current_decision(id, current, &h.versions[&doc])
+            .is_none()
+    );
+    let third = recovered.decide(
+        doc,
+        OwnerDecision {
+            id,
+            generation: current,
+            previous: Some(second),
+            change: Reaffirm,
+        },
+    )?;
+    let h = recovered.history(None)?;
+    assert_eq!(
+        h.access
+            .current_decision(id, current, &h.versions[&doc])
+            .unwrap()
+            .summary,
+        "计数"
+    );
+    recovered.decide(
+        doc,
+        OwnerDecision {
+            id,
+            generation: current,
+            previous: Some(third),
+            change: Withdraw,
+        },
+    )?;
+    let end = recovered.history(None)?;
+    assert_eq!(end.access.decisions[&id].len(), 4);
+    assert_eq!(h.snapshot, end.snapshot);
+    assert!(
+        end.access
+            .current_decision(id, current, &end.versions[&doc])
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn upgraded_acceptance_needs_new_owner_confirmation() -> Result<()> {
+    use libraline_core::{
+        memory::{DecisionChange, OwnerDecision},
+        review::Action,
+    };
+    let old = tempdir()?;
+    let s = NoteService {
+        store: Store::create_v2(old.path())?,
+        notifications: Default::default(),
+        live: Default::default(),
+    };
+    let (_, _, doc, task, target) = fixture(&s)?;
+    let peer = s.register_peer()?;
+    let cards = proposal(&s, &peer, doc, task)?;
+    s.review(doc, &cards["first"], 2, Action::Accept, "二期规则".into())?;
+    s.review(doc, &cards["second"], 2, Action::Reject, "否决".into())?;
+    let h = s.history(None)?;
+    assert_eq!(h.access.decisions.len(), 1);
+    let d = h.access.decisions.values().next().unwrap().last().unwrap();
+    drop(s);
+    let dest = tempdir()?;
+    NoteService::upgrade(old.path(), dest.path())?;
+    let s = NoteService::open(dest.path())?;
+    let generation = s.identity().generation;
+    let h = s.history(None)?;
+    assert!(
+        h.access
+            .current_decision(d.id, generation, &h.versions[&doc])
+            .is_none()
+    );
+    assert!(s.deliver(&peer, |_, _| ()).is_none());
+    let card = h
+        .access
+        .card(cards["first"].child.id, &h.versions[&doc])
+        .unwrap();
+    assert!(s.share(doc, &card, target, 1, "旧规则".into()).is_err());
+    assert!(
+        !s.handoff(doc, task)?
+            .options()
+            .iter()
+            .any(|c| c.block == d.id)
+    );
+    let cmd = OwnerDecision {
+        id: d.id,
+        generation,
+        previous: Some(d.version),
+        change: DecisionChange::Reaffirm,
+    };
+    s.decide(doc, cmd.clone())?;
+    assert!(s.decide(doc, cmd).is_err());
+    s.share(doc, &card, target, 1, "复核通过".into())?;
+    assert!(
+        s.handoff(doc, task)?
+            .options()
+            .iter()
+            .any(|c| c.block == d.id)
+    );
+    let h = s.history(None)?;
+    assert_eq!(
+        h.access
+            .current_decision(d.id, generation, &h.versions[&doc])
+            .unwrap()
+            .summary,
+        "二期规则"
+    );
+    assert!(s.deliver(&peer, |_, _| ()).is_none());
     Ok(())
 }

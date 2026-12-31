@@ -110,6 +110,22 @@ pub(super) fn append(
     let id = q.doc.id;
     let prefix = q.prefix.as_ref().context("缺少结构前缀")?;
     let old = get::<Head>(tx, HEADS, id.as_str())?;
+    // Even IDs allocated then deleted before a save must not alias an event.
+    let issued = db.begin_read()?;
+    let owners = issued.open_table(IDS)?;
+    let blocks = issued.open_table(BLOCKS)?;
+    for key in &q.issued {
+        if owners.get(key.as_str())?.is_some() && blocks.get(key.as_str())?.is_none() {
+            let h = History::replay(&issued, None)?;
+            ensure!(
+                q.issued
+                    .iter()
+                    .all(|id| !h.access.decisions.contains_key(id)),
+                "决定身份冲突"
+            );
+            break;
+        }
+    }
     ensure!(
         old.as_ref().map(|v| v.doc.revision) == q.base,
         "版本头不一致"
@@ -207,6 +223,7 @@ fn fingerprint(identity: Identity, c: &Child) -> Result<String> {
 }
 fn created(event: &Event) -> Result<Option<Id>> {
     match event {
+        Event::Decide(c) if c.previous.is_none() => Ok(Some(c.id)),
         Event::Share(s) => Ok(Some(s.id)),
         Event::Review(r) if r.action == Action::Accept => {
             Ok(Some(r.decision.context("缺少决定身份")?))
@@ -280,7 +297,7 @@ pub(super) fn record(
     if let Some(id) = created(&event)? {
         put(&tx, IDS, id.as_str(), &doc)?;
     }
-    h.action(identity, doc, event.clone(), false)?;
+    h.action(identity, doc, event.clone(), false, m.schema)?;
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
     }
@@ -333,7 +350,38 @@ pub(super) fn record(
 }
 
 impl History {
-    fn action(&mut self, identity: Identity, doc: Id, event: Event, replay: bool) -> Result<()> {
+    fn action(
+        &mut self,
+        identity: Identity,
+        doc: Id,
+        event: Event,
+        replay: bool,
+        schema: u32,
+    ) -> Result<()> {
+        let seq = self.seq.checked_add(1).context("事务溢出")?;
+        if schema == 3 {
+            let check = |id| {
+                self.versions
+                    .get(&doc)
+                    .and_then(|v| self.access.current_decision(id, identity.generation, v))
+                    .is_some()
+            };
+            match &event {
+                Event::Share(s) => ensure!(check(s.decision), "请重新确认来源决定"),
+                Event::Approve(g) => ensure!(
+                    g.clips
+                        .iter()
+                        .all(|c| !self.access.decisions.contains_key(&c.block) || check(c.block)),
+                    "请重新确认交接决定"
+                ),
+                _ => {}
+            }
+        }
+        let review = if let Event::Review(r) = &event {
+            Some(r.clone())
+        } else {
+            None
+        };
         let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
         if let Some(id) = created(&event)? {
             ensure!(
@@ -388,6 +436,11 @@ impl History {
         }
         ensure!(
             match event {
+                Event::Decide(c) =>
+                    schema == 3
+                        && self
+                            .access
+                            .decide(*c, d, &self.versions[&doc], identity.generation, seq),
                 Event::Transition(t) if replay =>
                     self.access.replay_transition(t, d, &self.versions[&doc]),
                 event => self
@@ -396,6 +449,9 @@ impl History {
             },
             "权限事件与当前版本冲突"
         );
+        if let Some(r) = review {
+            self.access.index_review(&r, doc, identity.generation, seq);
+        }
         let versions = self.versions.get_mut(&doc).context("缺少版本")?;
         if let Some((id, rev, grant)) = context {
             let basis = &self.access.grants[&grant];
@@ -467,6 +523,7 @@ impl History {
                 .all(|id| !self.access.children.contains_key(id)
                     && !self.access.replies.contains_key(id)
                     && !self.access.shares.contains_key(id)
+                    && !self.access.decisions.contains_key(id)
                     && !self
                         .access
                         .reviews
@@ -608,7 +665,7 @@ impl History {
             match (entry.save, entry.action) {
                 (Some(save), None) => state.apply(save, identity, tx)?,
                 (None, Some((binding, doc, event))) if binding == identity => {
-                    state.action(identity, doc, event, true)?
+                    state.action(identity, doc, event, true, entry.schema)?
                 }
                 _ => bail!("事务类型或世代无效"),
             }
@@ -699,3 +756,54 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn decision_id_cannot_be_issued_as_a_deleted_block() -> Result<()> {
+    use libraline_core::{
+        Content, Edit, Kind, Workspace,
+        memory::{DecisionChange, OwnerDecision},
+    };
+    let dir = tempfile::tempdir()?;
+    let store = Store::create_v3(dir.path())?;
+    let mut w = Workspace::default();
+    let doc = w.create("记录")?;
+    let view = w.open(doc)?;
+    w.edit(
+        view,
+        0,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("正文")
+            },
+        )],
+    )?;
+    let source = w.session(view)?.doc().blocks[0].id;
+    store
+        .submit(Request::from_session(store.identity(), w.session(view)?)?)?
+        .recv_blocking()??;
+    w.acknowledge(doc, None, 1)?;
+    let id = fresh()?;
+    store.record(
+        doc,
+        Event::Decide(Box::new(OwnerDecision {
+            id,
+            previous: None,
+            generation: store.identity().generation,
+            change: DecisionChange::Confirm {
+                source,
+                revision: 1,
+                dependencies: Map::new(),
+                summary: "摘要".into(),
+                scope: "全部".into(),
+            },
+        })),
+    )?;
+    w.edit(view, 1, vec![Edit::Rename("新记录".into())])?;
+    let mut q = Request::from_session(store.identity(), w.session(view)?)?;
+    q.issued.insert(id);
+    assert!(store.submit(q)?.recv_blocking()?.is_err());
+    assert_eq!(store.history(None)?.seq, 2);
+    Ok(())
+}

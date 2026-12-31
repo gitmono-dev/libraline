@@ -121,3 +121,32 @@ impl Access {
         true
     }
 }
+
+impl Access {
+    /// Rebuilt only after validating the original review. Keep the full
+    /// historical grant vector on the grant, and pin its latest revisions.
+    pub fn index_review(&mut self, r: &Review, document: Id, generation: Id, seq: u64) {
+        let Some(id) = r.decision else { return };
+        let grant = &self.grants[&self.children[&r.proposal].grant];
+        let mut dependencies = std::collections::BTreeMap::<Id, u64>::new();
+        for clip in &grant.clips {
+            let rev = dependencies.entry(clip.block).or_default();
+            *rev = (*rev).max(clip.revision);
+        }
+        let chain = self.decisions.entry(id).or_default();
+        chain.push(crate::memory::Decision {
+            id,
+            version: seq,
+            previous: chain.last().map(|p| p.version),
+            generation,
+            document,
+            source: r.task,
+            revision: dependencies[&r.task],
+            proposal: Some(r.proposal),
+            dependencies,
+            summary: r.text.clone(),
+            scope: "本次提案所依赖的任务版本".into(),
+            withdrawn: r.action == Action::Withdraw,
+        });
+    }
+}

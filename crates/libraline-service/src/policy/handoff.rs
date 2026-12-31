@@ -126,6 +126,13 @@ impl NoteService {
         preview
             .options
             .extend(h.access.handoff_items(task, v).into_iter().filter(|c| {
+                if h.access.decisions.contains_key(&c.block)
+                    && h.access
+                        .current_decision(c.block, self.identity().generation, v)
+                        .is_none()
+                {
+                    return false;
+                }
                 h.access
                     .restrictions(v, std::slice::from_ref(c))
                     .iter()

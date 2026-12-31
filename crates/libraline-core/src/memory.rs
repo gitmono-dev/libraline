@@ -87,3 +87,172 @@ impl Access {
         self.ended.extend(invalid);
     }
 }
+
+/// Owner commands bind the exact saved source. Source text stays in Note history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDecision {
+    pub id: Id,
+    pub generation: Id,
+    pub previous: Option<u64>,
+    pub change: DecisionChange,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum DecisionChange {
+    Confirm {
+        source: Id,
+        revision: u64,
+        dependencies: std::collections::BTreeMap<Id, u64>,
+        summary: String,
+        scope: String,
+    },
+    Reaffirm,
+    Withdraw,
+}
+
+/// Version = journal sequence. The sole author is the local owner, enforced by
+/// journal actor validation. Proposal review numbers remain a separate axis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub id: Id,
+    pub version: u64,
+    pub previous: Option<u64>,
+    pub generation: Id,
+    pub document: Id,
+    pub source: Id,
+    pub revision: u64,
+    pub proposal: Option<Id>,
+    pub dependencies: std::collections::BTreeMap<Id, u64>,
+    pub summary: String,
+    pub scope: String,
+    pub withdrawn: bool,
+}
+impl Decision {
+    fn matches_source(&self, v: &Versions) -> bool {
+        v.block(self.source) == Some(self.revision)
+            && self
+                .dependencies
+                .iter()
+                .all(|(id, rev)| v.block(*id) == Some(*rev))
+    }
+}
+impl Access {
+    pub fn current_decision(&self, id: Id, generation: Id, v: &Versions) -> Option<&Decision> {
+        let d = self.decisions.get(&id)?.last()?;
+        (d.generation == generation
+            && !d.withdrawn
+            && d.matches_source(v)
+            && d.proposal.is_none_or(|p| {
+                self.card(p, v)
+                    .is_some_and(|c| !c.stale && c.decision().and_then(|r| r.decision) == Some(id))
+            }))
+        .then_some(d)
+    }
+
+    pub fn decide(
+        &mut self,
+        cmd: OwnerDecision,
+        doc: &Document,
+        v: &Versions,
+        generation: Id,
+        seq: u64,
+    ) -> bool {
+        let prior = self.decisions.get(&cmd.id).and_then(|chain| chain.last());
+        if cmd.generation != generation
+            || cmd.previous != prior.map(|d| d.version)
+            || prior.is_some_and(|d| d.document != doc.id || d.withdrawn || d.version >= seq)
+        {
+            return false;
+        }
+        let next = match cmd.change {
+            DecisionChange::Confirm {
+                source,
+                revision,
+                dependencies,
+                summary,
+                scope,
+            } => {
+                let Ok(block) = doc.block(source) else {
+                    return false;
+                };
+                let clean = |s: &str| {
+                    safe_text(s).as_deref() == Some(s)
+                        && !s.chars().any(|c| c.is_control() && c != '\n')
+                };
+                if block.content.kind != Kind::Decision
+                    || crate::access::excerpt(block).is_none()
+                    || !block.content.body.0.iter().all(|s| {
+                        matches!(s, crate::Span::Break)
+                            || matches!(s,crate::Span::Text(_,m) if m.href.is_none() && !m.code)
+                    })
+                    || v.block(source) != Some(revision)
+                    || !clean(&summary)
+                    || !clean(&scope)
+                    || dependencies.iter().any(|(id, r)| {
+                        *id == source || doc.block(*id).is_err() || v.block(*id) != Some(*r)
+                    })
+                    || prior.is_some_and(|d| {
+                        d.proposal.is_some()
+                            || d.source != source
+                            || (d.generation == generation
+                                && d.revision == revision
+                                && d.dependencies == dependencies
+                                && d.summary == summary
+                                && d.scope == scope)
+                    })
+                    || self.decisions.iter().any(|(id, chain)| {
+                        *id != cmd.id
+                            && chain
+                                .last()
+                                .is_some_and(|d| d.source == source && !d.withdrawn)
+                    })
+                {
+                    return false;
+                }
+                Decision {
+                    id: cmd.id,
+                    version: seq,
+                    previous: cmd.previous,
+                    generation,
+                    document: doc.id,
+                    source,
+                    revision,
+                    proposal: None,
+                    dependencies,
+                    summary,
+                    scope,
+                    withdrawn: false,
+                }
+            }
+            DecisionChange::Reaffirm | DecisionChange::Withdraw => {
+                let Some(old) = prior else { return false };
+                let withdrawn = cmd.change == DecisionChange::Withdraw;
+                if withdrawn {
+                    if old.proposal.is_some() {
+                        return false;
+                    }
+                } else if old.generation == generation
+                    || !old.matches_source(v)
+                    || old.proposal.is_some_and(|p| {
+                        self.card(p, v).is_none_or(|c| {
+                            c.stale || c.decision().and_then(|r| r.decision) != Some(cmd.id)
+                        })
+                    })
+                {
+                    return false;
+                }
+                Decision {
+                    generation,
+                    version: seq,
+                    previous: cmd.previous,
+                    withdrawn,
+                    ..old.clone()
+                }
+            }
+        };
+        self.decisions.entry(cmd.id).or_default().push(next);
+        true
+    }
+}

@@ -585,5 +585,36 @@ impl NoteService {
     }
 }
 
+impl NoteService {
+    /// Owner UI only. No peer operation accepts an owner event.
+    pub fn decide(&self, doc: Id, command: libraline_core::memory::OwnerDecision) -> Result<u64> {
+        let live = self.live.lock().unwrap();
+        if matches!(
+            command.change,
+            libraline_core::memory::DecisionChange::Reaffirm
+        ) {
+            let mut h = self.store.history(None)?;
+            live.freeze(&mut h);
+            let old = h
+                .access
+                .decisions
+                .get(&command.id)
+                .and_then(|c| c.last())
+                .context("决定不存在")?;
+            if let Some(proposal) = old.proposal {
+                ensure!(
+                    h.access
+                        .card(proposal, h.versions.get(&doc).context("文档不存在")?)
+                        .is_some_and(|c| !c.stale),
+                    "请先复核来源分享"
+                );
+            }
+        }
+        let seq = self.store.record(doc, Event::Decide(Box::new(command)))?;
+        self.changed();
+        Ok(seq)
+    }
+}
+
 #[cfg(test)]
 mod tests;

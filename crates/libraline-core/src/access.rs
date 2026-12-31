@@ -78,6 +78,7 @@ pub struct Schedule {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    Decide(Box<crate::memory::OwnerDecision>),
     Schedule(Schedule),
     Approve(Grant),
     Share(crate::memory::Share),
@@ -90,6 +91,7 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Access {
+    pub decisions: Map<Id, Vec<crate::memory::Decision>>,
     pub dates: Map<(Id, Id), chrono::NaiveDate>,
     pub candidates: crate::candidate::Candidates,
     /// A read-only overlay for owner views. Never replayed as a withdrawal.
@@ -179,6 +181,7 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
+            Event::Decide(_) => false, // Requires the authoritative journal sequence.
             Event::Schedule(s) => {
                 let key = (d.id, s.task);
                 if v.block(s.task) != Some(s.revision)

@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-24 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 01:55:20 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-25 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:05:02 UTC |
 
 ## 目标与事实基线
 
@@ -119,12 +119,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-25 · 给本人的决定建立可追溯版本
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-24，D1、候选、被驳回和已接受的提案。
 - 改动范围　core 的 access.rs、review.rs、memory.rs，store 的 journal.rs 与 archive，service/policy.rs。新增本人确认事件，禁止 Memory 直接写入。
 - 验收条件
-  - [ ] 提案接受和本人确认两条路径都能按 ID 追到当时版本。已有有效二期接受记录在升级后可由本人核对，升级和恢复均须由本人在新世代重新确认决定、重新批准目标并单独授权接收连接。只批准目标必须拒绝。
-  - [ ] 双击、旧修订、空摘要或假冒批准不能产生两条决定。替代保留 D1，撤回不删除原文，单改依赖可识别待复核。
+  - [x] 提案接受和本人确认两条路径都能按 ID 追到当时版本。已有有效二期接受记录在升级后可由本人核对，升级和恢复均须由本人在新世代重新确认决定、重新批准目标并单独授权接收连接。只批准目标必须拒绝。
+  - [x] 双击、旧修订、空摘要或假冒批准不能产生两条决定。替代保留 D1，撤回不删除原文，单改依赖可识别待复核。
 - 验证方法　T1、T3，逐事件重放，比较决定版本链和正文。普通编辑撤销不改变批准状态。
 - 回滚　停用新确认命令，保留 v3 历史供只读核对。
 
@@ -258,6 +258,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 01:27:28 UTC | 计划 R2 · 8f06d5d | 120 项清单 a160f878d14e23ba63c8d3d55ce90ef61d08a78ff4c19098ea8916370c1e45b8 | 受审计划 SHA-256 787fa071c92c41fc0f552e9c72687572a68375092a1befc9a6f092714f2b8d8b，首轮五项已复核 | 本机 agy Gemini Neon High 与隔离 Codex 独立双 PASS。仅登记状态与审查记录，未开工。 |
 | 2026-12-31 01:49:20 UTC | LL-23 · 基线 294c169141a0 | macOS arm64 · 清单 5eff56596b3c70238a4010215a4bcae1f123218c7bdd7879edb83afd17a9507f | 核对二期 8f06d5d 与 LL-22，四项校验通过，SHA256SUMS 摘要 6c732d181b283d8f274bf7e320d8a4d2616ba399eeb6255d50bba66d112f57fa。三组六份摘要与真值相符，27 回合待测。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 01:55:20 UTC | LL-24 · 基线 cc25e91978c4 | macOS arm64 · 清单 e3f43165252b11efdcee0b37ffa4b073025a0a7097c27bcb81e3775f0a829d60 | 定向三测、fmt、Clippy、Debug 196 与 Release 194 通过。二期隔离读程序创建 v2，升级后原库摘要相同，旧程序拒开 v3 并重开原库。验证 Markdown、事件字节、JSON、占用与模拟磁盘满。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 02:05:02 UTC | LL-25 · 基线 d0268b95e844 | macOS arm64 · 清单 bf64273dd71529b90bd6f0382b14a60f2e95ce05bbf4c3d68e955e5708a961b8 | 定向六测、fmt、Clippy、Debug 199 与 Release 197 通过。R1 Codex PASS、agy FAIL。修正旧决定直接分享和交接、冻结分享重新确认、决定身份冲突并回归，R2 全卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
