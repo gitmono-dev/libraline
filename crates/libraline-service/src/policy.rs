@@ -29,12 +29,25 @@ impl Peer {
         *self.0
     }
 }
+fn socket_live(link: Option<&std::os::unix::net::UnixStream>) -> bool {
+    let Some(socket) = link else { return true };
+    // A closed Unix stream is readable on macOS even if poll
+    // reports no HUP. A write requires a quiet, live stream.
+    use rustix::net::{RecvFlags, recv};
+    matches!(
+        recv(socket, &mut [0u8; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        Err(rustix::io::Errno::AGAIN)
+    )
+}
 struct Binding {
     peer: Peer,
     since: Instant,
     issued: u64,
     until: u64,
     grant: Option<Id>,
+    lifetime: Arc<()>,
+    approving: Option<Id>,
+    leases: Vec<Lease>,
     link: Option<Arc<std::os::unix::net::UnixStream>>,
 }
 #[derive(Default)]
@@ -44,6 +57,7 @@ pub(crate) struct Live {
     checked: Option<u64>,
     shares: std::collections::BTreeSet<Id>,
     cross: BTreeMap<Id, (Id, Lease)>,
+    starting: BTreeMap<Id, Lease>,
     pub(crate) pending: BTreeMap<Id, Id>,
     lease_clock: LeaseClock,
     #[cfg(test)]
@@ -88,8 +102,11 @@ impl Live {
             self.peers.clear()
         }
         self.last = t;
-        self.peers
-            .retain(|_, b| t < b.until && b.since.elapsed().as_secs() < b.until - b.issued);
+        self.peers.retain(|_, b| {
+            b.leases.iter().all(Lease::valid)
+                && t < b.until
+                && b.since.elapsed().as_secs() < b.until - b.issued
+        });
         t
     }
     fn find(&self, p: &Peer) -> Option<&Binding> {
@@ -101,6 +118,8 @@ impl Live {
 
 #[derive(Clone)]
 pub struct Preview {
+    limits: BTreeMap<Id, u64>,
+    requested: u64,
     seal: Option<(Arc<()>, String)>,
     peer: Peer,
     grant: Grant,
@@ -122,19 +141,30 @@ impl Preview {
             ensure!(self.grant.clips.len() < 64, "最多 64 项");
             self.grant.clips.push(c.clone());
         }
+        self.clamp();
         Ok(())
+    }
+    fn clamp(&mut self) {
+        self.grant.expires = self
+            .grant
+            .clips
+            .iter()
+            .filter_map(|c| self.limits.get(&c.block))
+            .fold(self.requested, |n, x| n.min(*x));
     }
     pub fn toggle_write(&mut self) {
         self.grant.write = !self.grant.write;
     }
     pub fn lifetime(&mut self, seconds: u64) -> Result<()> {
         ensure!((1..=28800).contains(&seconds), "有效期超限");
-        self.grant.expires = self.grant.issued.checked_add(seconds).context("时间越界")?;
+        self.requested = self.grant.issued.checked_add(seconds).context("时间越界")?;
+        self.clamp();
         Ok(())
     }
 }
 impl NoteService {
     pub(crate) fn connected(&self, p: &Peer) -> bool {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         live.tick();
         if self.stopped() || live.find(p).is_none() {
@@ -156,7 +186,8 @@ impl NoteService {
                     !h.access.ended.contains(&id)
                         && h.access
                             .restrictions(&h.versions[&g.document], &g.clips)
-                            .is_subset(shares)
+                            .iter()
+                            .all(|id| shares.contains(id) || h.access.cross.contains_key(id))
                 })
             });
             live.checked = Some(h.seq);
@@ -166,6 +197,9 @@ impl NoteService {
     pub fn lock_access(&self) {
         let mut live = self.live.lock().unwrap();
         live.peers.clear();
+        for l in live.starting.values() {
+            l.stop();
+        }
         live.scope = Arc::new(());
         for id in live.cross.keys().copied().collect::<Vec<_>>() {
             live.stop_cross(id)
@@ -186,6 +220,9 @@ impl NoteService {
                 since: Instant::now(),
                 until: issued.checked_add(28800).context("时间越界")?,
                 grant: None,
+                lifetime: Arc::new(()),
+                approving: None,
+                leases: vec![],
                 link: None,
             },
         );
@@ -238,8 +275,24 @@ impl NoteService {
                         && h.recall.as_ref().is_some_and(|r| r.contains_key(id))
                 })
         });
+        let mut limits = BTreeMap::new();
+        if h.cross_ready {
+            for (&id, (_, lease)) in &live.cross {
+                if let Some(x) = h.cross_current(id, self.identity().generation)
+                    && x.target == doc
+                    && x.task == task
+                    && lease.valid()
+                {
+                    limits.insert(id, x.expires);
+                    options.push(x.clip());
+                }
+            }
+        }
         let binding = live.find(p).context("连接失效")?;
-        ensure!(binding.grant.is_none(), "连接已绑定");
+        ensure!(
+            binding.grant.is_none() && binding.approving.is_none(),
+            "连接已绑定"
+        );
         let grant = Grant {
             id: fresh()?,
             generation: self.identity().generation,
@@ -253,13 +306,27 @@ impl NoteService {
             clips: vec![target],
         };
         Ok(Preview {
+            limits,
+            requested: grant.expires,
             seal: None,
             peer: p.clone(),
             grant,
             options,
         })
     }
+    #[cfg(feature = "test-support")]
+    pub fn approval_pending(&self, id: Id) -> bool {
+        self.live
+            .lock()
+            .unwrap()
+            .peers
+            .values()
+            .any(|b| b.approving == Some(id))
+    }
     pub fn approve(&self, preview: Preview) -> Result<Id> {
+        self.bind_approval(preview, || {})
+    }
+    fn bind_approval(&self, preview: Preview, after_commit: impl FnOnce()) -> Result<Id> {
         let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         let t = live.tick();
@@ -268,23 +335,19 @@ impl NoteService {
         ensure!(
             g.actor == preview.peer.actor()
                 && binding.grant.is_none()
+                && binding.approving.is_none()
                 && t < g.expires
                 && g.expires <= binding.until,
             "预览已失效"
         );
         let h = self.store.history(None)?;
-        ensure!(
-            h.access
-                .restrictions(&h.versions[&g.document], &g.clips)
-                .iter()
-                .all(|id| live.shares.contains(id)
-                    && h.recall.as_ref().is_some_and(|r| r.contains_key(id))),
-            "分享失效或索引未就绪"
-        );
+        live.authorize(&h, &g)?;
+        let leases = live.permits(&h, &g.clips)?;
         if g.handoff {
             let (scope, text) = preview.seal.as_ref().context("缺失交接预览")?;
             live.check_handoff(&h, &g, scope, text)?;
             let projected = crate::query::View {
+                allowed: &|| true,
                 handoff: true,
                 memory: vec![],
                 unavailable: false,
@@ -301,8 +364,44 @@ impl NoteService {
             );
             ensure!(response["isError"] == false, "交接过长，请缩小范围");
         }
-        self.store.record(g.document, Event::Approve(g.clone()))?;
+        {
+            // Reserve the peer, but do not expose the grant until commit.
+            // Only the binding owns a strong reference to this permission.
+            let link = binding.link.clone();
+            let connected = Arc::downgrade(&binding.lifetime);
+            let checks = leases.clone();
+            let permit = libraline_store::Permit {
+                deadline: binding.since
+                    + std::time::Duration::from_secs(g.expires - binding.issued),
+                connected: Box::new(move || {
+                    connected.strong_count() > 0
+                        && socket_live(link.as_deref())
+                        && checks.iter().all(Lease::valid)
+                        && (checks.is_empty() || now() < g.expires)
+                }),
+            };
+            live.peers.get_mut(&g.actor).unwrap().approving = Some(g.id);
+            drop(live);
+            let result =
+                self.store
+                    .record_until(g.document, Event::Approve(g.clone()), Some(permit));
+            if result.is_ok() {
+                after_commit();
+            }
+            live = self.live.lock().unwrap();
+            live.tick();
+            let usable = live.peers.get_mut(&g.actor).is_some_and(|b| {
+                b.approving.take() == Some(g.id) && socket_live(b.link.as_deref())
+            });
+            result?;
+            if !usable || !leases.iter().all(Lease::valid) || live.time() >= g.expires {
+                drop(live);
+                self.end_binding(g.id, false)?;
+                anyhow::bail!("连接或批准已失效");
+            }
+        }
         let b = live.peers.get_mut(&g.actor).unwrap();
+        b.leases = leases;
         b.grant = Some(g.id);
         b.until = g.expires;
         live.tick();
@@ -310,15 +409,34 @@ impl NoteService {
         Ok(g.id)
     }
     pub fn revoke(&self, id: Id) -> Result<()> {
-        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         live.scope = Arc::new(());
+        let pending = live.peers.values().any(|b| b.approving == Some(id));
+        live.peers
+            .retain(|_, b| b.grant != Some(id) && b.approving != Some(id));
+        drop(live);
+        let _ = self.flush_expired();
+        self.end_binding(id, pending)
+    }
 
-        live.peers.retain(|_, b| b.grant != Some(id));
-        let h = self.store.history(None)?;
-        let g = h.access.grants.get(&id).context("找不到委派")?;
-        if !h.access.ended.contains(&id) {
-            self.store.record(g.document, Event::End(id))?;
+    fn end_binding(&self, id: Id, pending: bool) -> Result<()> {
+        // Wait out a writer which may already have crossed its final permit check.
+        let Some((doc, ended)) = self.store.with_committed(|h| {
+            h.access
+                .grants
+                .get(&id)
+                .map(|g| (g.document, h.access.ended.contains(&id)))
+        })?
+        else {
+            ensure!(pending, "找不到委派");
+            return Ok(());
+        };
+        if !ended {
+            if let Err(error) = self.store.record(doc, Event::End(id))
+                && !self.store.history(None)?.access.ended.contains(&id)
+            {
+                return Err(error);
+            }
             self.changed();
         }
         Ok(())
@@ -336,54 +454,77 @@ impl NoteService {
         p: &Peer,
         send: impl FnOnce(crate::query::View<'_>) -> T,
     ) -> Option<T> {
-        let mut live = self.live.lock().ok()?;
+        let _ = self.flush_expired();
         self.store
-            .with_committed(|h| {
-                live.tick();
-                let id = live.find(p)?.grant?;
-                let g = h.access.grants.get(&id)?;
-                if self.stopped()
-                    || h.access.ended.contains(&id)
-                    || g.actor != p.actor()
-                    || g.generation != self.identity().generation
-                {
-                    return None;
-                }
-                let pins = h.access.restrictions(&h.versions[&g.document], &g.clips);
-                if !pins.is_subset(&live.shares) {
-                    return None;
-                }
-                let unavailable = !pins.is_empty() && h.recall.is_none();
-                let memory = g
-                    .clips
-                    .iter()
-                    .filter_map(|c| h.recall.as_ref()?.get(&c.block))
-                    .collect();
-                let mut stamp: Vec<_> = g
-                    .clips
-                    .iter()
-                    .map(|c| h.versions[&g.document].block(c.block))
-                    .collect();
-                if unavailable {
-                    stamp.push(None)
-                }
-                Some(send(crate::query::View {
-                    handoff: g.handoff,
-                    memory,
-                    unavailable,
-                    namespace: g.id,
-                    own: h
-                        .access
-                        .order
+            .with_guarded_history(
+                || self.live.lock().unwrap(),
+                |live, h| {
+                    live.tick();
+                    let id = live.find(p)?.grant?;
+                    let g = h.access.grants.get(&id)?;
+                    if self.stopped()
+                        || h.access.ended.contains(&id)
+                        || g.actor != p.actor()
+                        || g.generation != self.identity().generation
+                    {
+                        return None;
+                    }
+                    let pins = h.access.restrictions(&h.versions[&g.document], &g.clips);
+                    let b = live.find(p)?;
+                    if !pins
                         .iter()
-                        .map(|id| &h.access.children[id])
-                        .filter(|c| c.grant == g.id)
-                        .collect(),
-                    clips: &g.clips,
-                    write: g.write && !unavailable,
-                    stamp,
-                }))
-            })
+                        .all(|id| live.shares.contains(id) || h.access.cross.contains_key(id))
+                        || (!b.leases.is_empty() && live.authorize(h, g).is_err())
+                    {
+                        return None;
+                    }
+                    let unavailable = !pins.is_empty() && h.recall.is_none();
+                    let memory = g
+                        .clips
+                        .iter()
+                        .filter_map(|c| {
+                            if h.access.cross.contains_key(&c.block) {
+                                Some(c)
+                            } else {
+                                h.recall.as_ref()?.get(&c.block)
+                            }
+                        })
+                        .collect();
+                    let mut stamp: Vec<_> = g
+                        .clips
+                        .iter()
+                        .map(|c| h.versions[&g.document].block(c.block))
+                        .collect();
+                    if unavailable {
+                        stamp.push(None)
+                    }
+                    let allowed = || {
+                        b.leases.iter().all(Lease::valid)
+                            && (g.issued..g.expires).contains(&live.time())
+                            && b.since.elapsed().as_secs() < b.until - b.issued
+                    };
+                    if !allowed() {
+                        return None;
+                    }
+                    Some(send(crate::query::View {
+                        allowed: &allowed,
+                        handoff: g.handoff,
+                        memory,
+                        unavailable,
+                        namespace: g.id,
+                        own: h
+                            .access
+                            .order
+                            .iter()
+                            .map(|id| &h.access.children[id])
+                            .filter(|c| c.grant == g.id)
+                            .collect(),
+                        clips: &g.clips,
+                        write: g.write && !unavailable,
+                        stamp,
+                    }))
+                },
+            )
             .ok()
             .flatten()
     }
@@ -415,17 +556,15 @@ impl NoteService {
         ensure!(submission.valid_namespace(grant), "NOT_FOUND_OR_FORBIDDEN");
         let deadline = b.since + std::time::Duration::from_secs(b.until - b.issued);
         let link = b.link.clone();
+        let connected = Arc::downgrade(&b.lifetime);
+        let checks = b.leases.clone();
         let deadline = libraline_store::Permit {
             deadline,
             connected: Box::new(move || {
-                let Some(socket) = &link else { return true };
-                // A closed Unix stream is readable on macOS even if poll
-                // reports no HUP. A write requires a quiet, live stream.
-                use rustix::net::{RecvFlags, recv};
-                matches!(
-                    recv(socket, &mut [0u8; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT),
-                    Err(rustix::io::Errno::AGAIN)
-                )
+                if connected.strong_count() == 0 || !checks.iter().all(Lease::valid) {
+                    return false;
+                }
+                socket_live(link.as_deref())
             }),
         };
         let h = self.store.history(None)?;
@@ -441,6 +580,9 @@ impl NoteService {
                 && !h.access.ended.contains(&g.id),
             "NOT_FOUND_OR_FORBIDDEN"
         );
+        if !b.leases.is_empty() {
+            live.authorize(&h, g)?;
+        }
         let op = submission.op().to_owned();
         let child = Child {
             id: fresh()?,
@@ -453,12 +595,14 @@ impl NoteService {
             hash: String::new(),
             stale_at_commit: false,
         };
+        drop(live);
         self.store
             .record_until(g.document, Event::Submit(Box::new(child)), Some(deadline))?;
         self.changed();
         let receipt = self
             .lookup_receipt(g.generation, g.actor, &op)?
             .context("STORE_UNAVAILABLE")?;
+        let mut live = self.live.lock().unwrap();
         live.tick();
         ensure!(live.find(p).is_some(), "NOT_FOUND_OR_FORBIDDEN");
         Ok(receipt.id)
@@ -498,7 +642,7 @@ impl NoteService {
         summary: String,
     ) -> Result<Id> {
         let _ = self.flush_expired();
-        let mut live = self.live.lock().unwrap();
+        let live = self.live.lock().unwrap();
         let id = fresh()?;
         let s = libraline_core::memory::Share {
             id,
@@ -518,8 +662,9 @@ impl NoteService {
             .card(card.child.id, h.versions.get(&doc).context("文档失效")?)
             .context("记录缺失")?;
         ensure!(!current.stale && &current == card, "请先复核来源分享");
+        drop(live);
         self.store.record(doc, Event::Share(s))?;
-        live.shares.insert(id);
+        self.live.lock().unwrap().shares.insert(id);
         self.changed();
         Ok(id)
     }
@@ -537,6 +682,7 @@ impl NoteService {
         let mut live = self.live.lock().unwrap();
         live.shares.remove(&id);
         live.checked = None;
+        drop(live);
         self.store.record(doc, Event::Unshare(id))?;
         self.changed();
         Ok(())
@@ -556,7 +702,6 @@ impl NoteService {
         reason: String,
     ) -> Result<libraline_store::journal::History> {
         let _ = self.flush_expired();
-        let mut live = self.live.lock().unwrap();
         let seq = self.store.record(
             doc,
             Event::Transition(libraline_core::workflow::Transition {
@@ -568,6 +713,7 @@ impl NoteService {
             }),
         )?;
         self.changed();
+        let mut live = self.live.lock().unwrap();
         let mut h = self.store.history(None)?;
         if h.seq != seq {
             h = self.store.history(Some(seq))?;
@@ -635,6 +781,7 @@ impl NoteService {
         } else {
             None
         };
+        drop(live);
         let seq = self.store.record_until(doc, Event::Review(r), permit)?;
         self.changed();
         Ok(seq)
@@ -667,6 +814,7 @@ impl NoteService {
                 );
             }
         }
+        drop(live);
         let seq = self.store.record(doc, Event::Decide(Box::new(command)))?;
         self.changed();
         Ok(seq)
@@ -676,10 +824,15 @@ impl NoteService {
 #[cfg(test)]
 mod tests;
 
-// No production caller until the delivery/lifetime gates are connected.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+impl CrossPreview {
+    pub fn record(&self) -> &libraline_core::memory::Cross {
+        &self.record
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone)]
-struct CrossPreview {
+pub struct CrossPreview {
     sealed: Vec<u8>,
     record: libraline_core::memory::Cross,
     scope: Arc<()>,
@@ -687,9 +840,9 @@ struct CrossPreview {
     lease: Lease,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl NoteService {
-    fn preview_cross(
+    pub fn preview_cross(
         &self,
         decision: Id,
         target: Id,
@@ -740,7 +893,7 @@ impl NoteService {
             start: Instant::now(),
         })
     }
-    fn approve_cross(&self, p: &CrossPreview) -> Result<u64> {
+    pub fn approve_cross(&self, p: &CrossPreview) -> Result<u64> {
         let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         ensure!(
@@ -753,7 +906,12 @@ impl NoteService {
             .previous
             .map(|id| live.cross.get(&id).map(|(_, l)| l.clone()));
         let lease = p.lease.clone();
-        let seq = self.store.record_until(
+        if !existing {
+            ensure!(!live.starting.contains_key(&x.id), "批准处理中");
+            live.starting.insert(x.id, lease.clone());
+        }
+        drop(live);
+        let result = self.store.record_until(
             x.source,
             Event::Cross(Box::new(x.clone())),
             Some(libraline_store::Permit {
@@ -765,9 +923,18 @@ impl NoteService {
                             .is_none_or(|previous| previous.as_ref().is_some_and(Lease::valid))
                 }),
             }),
-        )?;
+        );
         if existing {
-            return Ok(seq);
+            return result;
+        }
+        let mut live = self.live.lock().unwrap();
+        live.starting.remove(&x.id);
+        let seq = result?;
+        if !p.lease.valid() || !Arc::ptr_eq(&live.scope, &p.scope) {
+            live.pending.insert(x.id, x.source);
+            drop(live);
+            self.flush_expired()?;
+            anyhow::bail!("批准已失效");
         }
         if let Some(old) = x.previous
             && let Some((_, lease)) = live.cross.remove(&old)
@@ -779,6 +946,7 @@ impl NoteService {
         Ok(seq)
     }
 
+    #[cfg(test)]
     fn selectable_cross(&self, target: Id, task: Id) -> Result<Vec<Clip>> {
         let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
@@ -902,6 +1070,9 @@ impl Lease {
 }
 impl Live {
     fn stop_cross(&mut self, id: Id) {
+        if let Some(lease) = self.starting.get(&id) {
+            lease.stop();
+        }
         if let Some((source, lease)) = self.cross.remove(&id) {
             lease.stop();
             self.pending.insert(id, source);
@@ -918,6 +1089,30 @@ impl Live {
         for id in ids {
             self.stop_cross(id)
         }
+    }
+    fn authorize(&self, h: &History, g: &Grant) -> Result<()> {
+        let v = h.versions.get(&g.document).context("任务不存在")?;
+        for id in h.access.restrictions(v, &g.clips) {
+            if h.access.cross.contains_key(&id) {
+                let x = h.cross_current(id, g.generation).context("批准已失效")?;
+                ensure!(
+                    h.cross_ready
+                        && x.target == g.document
+                        && x.task == g.task
+                        && g.clips.contains(&x.clip())
+                        && g.expires <= x.expires
+                        && self.cross.get(&id).is_some_and(|(_, l)| l.valid()),
+                    "跨文档批准失效"
+                );
+            } else {
+                ensure!(
+                    self.shares.contains(&id)
+                        && h.recall.as_ref().is_some_and(|r| r.contains_key(&id)),
+                    "分享失效或索引未就绪"
+                );
+            }
+        }
+        Ok(())
     }
     fn permits(&self, h: &History, clips: &[Clip]) -> Result<Vec<Lease>> {
         clips

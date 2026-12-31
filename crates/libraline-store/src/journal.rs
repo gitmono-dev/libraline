@@ -372,7 +372,7 @@ pub(super) fn record(
         );
     }
     write_entry(&tx, &entry)?;
-    if guarded {
+    if guarded || matches!(entry.action, Some((_, _, Event::Approve(_)))) && deadline.is_some() {
         ensure!(deadline.as_ref().is_some_and(Permit::valid), "授权失效")
     }
     if let Some((_, _, Event::Cross(x))) = &entry.action {

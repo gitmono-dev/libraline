@@ -279,11 +279,16 @@ impl Store {
         freeze: impl FnOnce(&mut History),
         query: &str,
     ) -> Result<Vec<MemoryRow>> {
+        self.guarded_memory(|| (), |_, h| freeze(h), query)
+    }
+    pub fn guarded_memory<G>(
+        &self,
+        acquire: impl Fn() -> G,
+        freeze: impl FnOnce(&G, &mut History),
+        query: &str,
+    ) -> Result<Vec<MemoryRow>> {
         ensure!(self.schema() == 3 && query.len() <= 8192, "检索条件无效");
-        let _guard = self
-            .delivery
-            .lock()
-            .map_err(|_| anyhow::anyhow!("交付中断"))?;
+        let (outer, _guard) = self.lock_delivery_with(acquire)?;
         let db = self.database()?;
         let tx = db.begin_read()?;
         let mut h = History::replay(&tx, None)?;
@@ -295,7 +300,7 @@ impl Store {
             w.commit()?;
         }
         h.cross_ready = true;
-        freeze(&mut h);
+        freeze(&outer, &mut h);
         let mut ranked = MemoryBuilder::build(&h, generation)
             .rows
             .into_iter()

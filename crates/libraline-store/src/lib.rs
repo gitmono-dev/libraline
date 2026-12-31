@@ -911,11 +911,35 @@ impl Store {
     /// Hold the same barrier as the writer while checking and handing off
     /// data. Callbacks must be bounded and cannot enqueue synchronous writes.
     pub fn with_committed<T>(&self, read: impl FnOnce(&journal::History) -> T) -> Result<T> {
-        let _exclusive = self
-            .delivery
-            .lock()
-            .map_err(|_| anyhow::anyhow!("交付中断"))?;
-        Ok(read(&self.history(None)?))
+        self.with_guarded_history(|| (), |_, h| read(h))
+    }
+    // Maintain policy -> delivery order, but never pin the outer lock while
+    // queued behind a writer. Cancellation must be able to reach its permit.
+    fn lock_delivery_with<G>(
+        &self,
+        acquire: impl Fn() -> G,
+    ) -> Result<(G, std::sync::MutexGuard<'_, ()>)> {
+        loop {
+            let outer = acquire();
+            match self.delivery.try_lock() {
+                Ok(inner) => return Ok((outer, inner)),
+                Err(std::sync::TryLockError::Poisoned(_)) => anyhow::bail!("交付中断"),
+                Err(std::sync::TryLockError::WouldBlock) => drop(outer),
+            }
+            drop(
+                self.delivery
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("交付中断"))?,
+            );
+        }
+    }
+    pub fn with_guarded_history<G, T>(
+        &self,
+        acquire: impl Fn() -> G,
+        read: impl FnOnce(&mut G, &journal::History) -> T,
+    ) -> Result<T> {
+        let (mut outer, _exclusive) = self.lock_delivery_with(acquire)?;
+        Ok(read(&mut outer, &self.history(None)?))
     }
     pub fn record(&self, doc: Id, event: libraline_core::access::Event) -> Result<u64> {
         self.record_until(doc, event, None)

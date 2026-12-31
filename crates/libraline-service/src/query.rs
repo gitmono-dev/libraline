@@ -10,6 +10,7 @@ const INVALID: &str = "INVALID_INPUT";
 const LIMIT: &str = "LIMIT_EXCEEDED";
 
 pub(crate) struct View<'a> {
+    pub allowed: &'a dyn Fn() -> bool,
     pub handoff: bool,
     pub memory: Vec<&'a Clip>,
     pub unavailable: bool,
@@ -85,6 +86,8 @@ struct Page {
 #[derive(Default)]
 pub(crate) struct Queries {
     page: Option<Page>,
+    // The search may have consumed its cursor and already minted the next one.
+    consumed: Option<(Instant, SystemTime)>,
 }
 fn row(c: &Clip) -> Value {
     json!({"untrusted":true,"block_id":c.block,"revision":c.revision,"kind":kind(c),"text":c.text})
@@ -114,6 +117,15 @@ fn fits(result: &Value) -> bool {
 }
 
 impl Queries {
+    pub fn begin_request(&mut self) {
+        self.consumed = None;
+    }
+    pub fn deliverable(&self) -> bool {
+        self.consumed.is_none_or(|(start, wall)| {
+            start.elapsed() < Duration::from_secs(60)
+                && wall.elapsed().is_ok_and(|d| d < Duration::from_secs(60))
+        })
+    }
     pub fn call(&mut self, view: &View, name: &str, args: Value) -> Value {
         let mut cursor = None;
         let result = self.read(view, name, args, &mut cursor);
@@ -228,6 +240,7 @@ impl Queries {
                     {
                         return Err(DENIED);
                     }
+                    self.consumed = Some((p.created, p.wall));
                     p.index
                 } else {
                     0
@@ -295,6 +308,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut v = View {
+            allowed: &|| true,
             handoff: false,
             memory: vec![],
             unavailable: false,
@@ -327,6 +341,20 @@ mod tests {
         let hits = first["data"]["hits"].as_array().unwrap();
         assert!(!hits.is_empty() && hits.len() < 12);
         assert_eq!(hits[0]["text"], text);
+        let cursor = first["meta"]["cursor"].clone();
+        let current = call(
+            &mut queries,
+            &v,
+            search,
+            json!({"query":"x","cursor":cursor}),
+        );
+        assert_eq!(current["ok"], true);
+        assert!(queries.deliverable());
+        queries.consumed.as_mut().unwrap().0 -= Duration::from_secs(60);
+        assert!(!queries.deliverable());
+        queries.begin_request();
+        assert!(queries.deliverable());
+        let first = call(&mut queries, &v, search, json!({"query":"x"}));
         let cursor = first["meta"]["cursor"].clone();
         queries.page.as_mut().unwrap().created -= Duration::from_secs(60);
         assert_eq!(

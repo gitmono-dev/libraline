@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-29 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:56:41 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-30 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:20:57 UTC |
 
 ## 目标与事实基线
 
@@ -174,12 +174,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-30 · 限定 Agent 的召回、交接和提案
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-29，二期桥协议、两个独立客户端、第三个无关任务。
 - 改动范围　service 的 query.rs、policy.rs、policy/handoff.rs、ipc.rs，mcp/tests/bridge.rs 与桥说明。桥仅转发。
 - 验收条件
-  - [ ] 勾选 X 后 b 可用 ll_memory_recall 命中批准文字，交接预览与导出、实际接收字节相同。允许追加时提案依赖向量含 X，只能写 b 下。
-  - [ ] 不勾选、猜 ID、链接、超限、错误、过期游标、在途撤权和重放均不泄露。只读连接无写入口，不能借提案取得源权限。
+  - [x] 勾选 X 后 b 可用 ll_memory_recall 命中批准文字，交接预览与导出、实际接收字节相同。允许追加时提案依赖向量含 X，只能写 b 下。
+  - [x] 不勾选、猜 ID、链接、超限、错误、过期游标、在途撤权和重放均不泄露。只读连接无写入口，不能借提案取得源权限。
 - 验证方法　T6–T8，审计原始协议响应和拒绝后的正文、记录数，保留脱敏摘要，删除临时配置。
 - 回滚　关闭实验工具路径，断开对应连接并核对回执，二期同文档协议继续回归。
 
@@ -263,6 +263,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 02:27:13 UTC | LL-27 · 基线 4b16373dc53d | macOS arm64 · 清单 dbebacb8ede48dbbfb9a6427732203a692e42c344f8609ec1d52d89af7117d1a | 定向六测、fmt、Clippy、Debug 205 与 Release 203 通过。R1 Codex PASS、agy FAIL。修正概览遗漏与撤回原文，R2 全卡复审。禁网临时 HOME 千块双栏 Release，确认后概览显示 v4，微信拼音 nihao 选你好，取消、切栏、定位返回，两栏原文保持 r4。跨文档撤权留 LL31、33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:36:15 UTC | LL-28 · 基线 a9bb5bdb61ea | macOS arm64 · 清单 96db5fb960d5aabd1eed766423d7b13bde3d1950e2e6b19a6981ecc67910c560 | 定向四测、fmt、Clippy、Debug 208 与 Release 206 通过。R1 Codex FAIL、agy PASS。补正反序保存、直接读取两端 HEADS 与恢复重放对比，统一事件水位。R2 整版复审。仅内部测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:56:41 UTC | LL-29 · 基线 c06376640637 | macOS arm64 · 清单 238a460861065751084f07458d81c7fdfb919add1d7fd5b3471a103ff4b26116 | 定向 12 项、fmt、Clippy、Debug 216 与 Release 214 通过。前三轮修正时钟回拨与首次预览、撤回失败隔离、索引丢失和冻结视图，第四轮整卡复审。真实桥及游标归 LL-30。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 03:20:57 UTC | LL-30 · 基线 e2882b0f0cc7 | macOS arm64 · 清单 b7557a50eb478d75aa7587818d3f7803f5fbc622f433a7dd3ed0db0cfe87f84c | fmt、Clippy、Debug 220、Release 218 及两模式各 2 项显式桥测试通过。真实桥预览、文件和接收字节一致，未勾选与旁支零命中，20 条完整返回、21 条拒绝。前三轮修正游标投递到期、真实桥断线、提交窗口清理与排队撤回，增加 store 锁协调，第四轮整卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

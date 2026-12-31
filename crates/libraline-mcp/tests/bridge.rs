@@ -864,3 +864,282 @@ fn handoff_is_the_same_literal_markdown_for_new_peer_and_no_clobber_file() {
 }
 
 mod scenarios;
+
+#[test]
+fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
+    use libraline_core::memory::{DecisionChange, OwnerDecision};
+    let s = setup();
+    let owner = &s.service;
+    let [b, b2] = s.tasks;
+    let mut w = Workspace::default();
+    let source = w.create("CANARY-source").unwrap();
+    let view = w.open(source).unwrap();
+    w.edit(
+        view,
+        0,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("CANARY-original")
+            },
+        )],
+    )
+    .unwrap();
+    let session = w.session(view).unwrap();
+    let a = session.doc().blocks[0].id;
+    owner
+        .submit(owner.prepare(session, Default::default()).unwrap())
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    let id = "Decision0001".parse().unwrap();
+    owner
+        .decide(
+            source,
+            OwnerDecision {
+                id,
+                previous: None,
+                generation: owner.identity().generation,
+                change: DecisionChange::Confirm {
+                    source: a,
+                    revision: 1,
+                    dependencies: Default::default(),
+                    summary: "CANARY-summary".into(),
+                    scope: "CANARY-scope".into(),
+                },
+            },
+        )
+        .unwrap();
+    let text = "检查客户端时采用绿色";
+    let x = owner
+        .preview_cross(id, s.doc, b, text.into(), None)
+        .unwrap();
+    let key = x.record().id;
+    owner.approve_cross(&x).unwrap();
+    // Stop the actual bridge after the owner has reserved its write grant.
+    let mut dying = Client::local(&s);
+    dying.send(hello());
+    let (mut endpoint, proof) = dying.check();
+    endpoint.write_all(&proof).unwrap();
+    wait(|| matches!(dying.pair.stage(), Stage::Matched));
+    let mut queued = dying.pair.preview(s.doc, b).unwrap();
+    queued
+        .toggle(
+            queued
+                .options()
+                .iter()
+                .position(|c| c.block == key)
+                .unwrap(),
+        )
+        .unwrap();
+    queued.toggle_write();
+    let grant = queued.grant().id;
+    let hold = owner.pause();
+    thread::scope(|scope| {
+        let pair = &dying.pair;
+        let worker = scope.spawn(move || pair.approve(queued));
+        wait(|| owner.approval_pending(grant));
+        dying.child.kill().unwrap();
+        dying.child.wait().unwrap();
+        wait(|| matches!(pair.stage(), Stage::Closed));
+        drop(hold);
+        assert!(worker.join().unwrap().is_err());
+    });
+    assert!(
+        !owner
+            .history(None)
+            .unwrap()
+            .access
+            .grants
+            .contains_key(&grant)
+    );
+    let recall = "ll_memory_recall";
+    let search = "ll_block_search";
+    let args = |task: Id| json!({"task_block_id":task,"query":"绿色"});
+    let mut omitted = Client::local(&s);
+    omitted.send(hello());
+    omitted.approve(&s, 0);
+    omitted.recv();
+    omitted.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    assert_eq!(
+        omitted.read_tool(recall, args(b))["data"]["hits"],
+        json!([])
+    );
+    let mut other = Client::local(&s);
+    other.send(hello());
+    other.approve(&s, 1);
+    other.recv();
+    other.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let before = other.read_tool(recall, args(b2));
+    assert_eq!(before["data"]["hits"], json!([]));
+    let mut draft = owner.handoff(s.doc, b).unwrap();
+    draft
+        .toggle(draft.options().iter().position(|c| c.block == key).unwrap())
+        .unwrap();
+    let expected = draft.markdown();
+    let out = tempfile::tempdir().unwrap();
+    let path = owner.export_handoff(&draft, out.path()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+    let mut c = Client::local(&s);
+    c.send(hello());
+    let (mut host, proof) = c.check();
+    host.write_all(&proof).unwrap();
+    wait(|| matches!(c.pair.stage(), Stage::Matched));
+    let mut preview = draft.bind(c.pair.preview(s.doc, b).unwrap()).unwrap();
+    preview.lifetime(28800).unwrap();
+    assert_eq!(preview.grant().expires, x.record().expires);
+    preview.toggle_write();
+    c.pair.approve(preview).unwrap();
+    c.recv();
+    c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let data = c.read_tool("ll_task_context", json!({"task_block_id":b}));
+    assert_eq!(data["data"]["handoff_markdown"], expected);
+    let hits = c.read_tool(recall, args(b));
+    assert_eq!(
+        hits["data"]["hits"],
+        json!([{"block_id":key,"revision":1,"text":text,"untrusted":true,"kind":"text"}])
+    );
+    let denied = c.read_tool("ll_block_get", json!({"block_id":"NoSuchId0000"}));
+    assert_eq!(denied["error"]["code"], "NOT_FOUND_OR_FORBIDDEN");
+    for hidden in [a, id, source, s.doc, b2] {
+        assert!(!data.to_string().contains(hidden.as_str()));
+        assert_eq!(
+            c.read_tool("ll_block_get", json!({"block_id":hidden})),
+            denied
+        );
+    }
+    assert_eq!(
+        omitted.read_tool("ll_block_get", json!({"block_id":key})),
+        denied
+    );
+    assert_eq!(
+        other.read_tool("ll_block_get", json!({"block_id":key})),
+        denied
+    );
+    assert_eq!(
+        c.read_tool(recall, json!({"task_block_id":b,"query":"x".repeat(8193)}))["error"]["code"],
+        "LIMIT_EXCEEDED"
+    );
+    let vector = &data["data"]["dependency_vector"];
+    assert_eq!(*vector, json!([[b, 1], [key, 1]]));
+    let base = json!({"parent_block_id":b,"expected_rev":1,"dependency_vector":vector,"op_id":data["data"]["op_prefix"]});
+    let mut wrong = proposal(&base, "wrong");
+    wrong["block_id"] = json!(a);
+    let prior = owner.history(None).unwrap().seq;
+    assert_eq!(c.read_tool(PROPOSE, wrong)["ok"], false);
+    assert_eq!(owner.history(None).unwrap().seq, prior);
+    let submit = proposal(&base, "proposal");
+    assert_eq!(c.read_tool(PROPOSE, submit.clone())["ok"], true);
+    let page = c.read_tool(search, json!({"query":"检查","limit":1}));
+    let cursor = &page["meta"]["cursor"];
+    assert!(cursor.is_string());
+    owner.stop_cross(key).unwrap();
+    wait(|| matches!(c.pair.stage(), Stage::Closed));
+    wait(|| c.child.try_wait().unwrap().is_some());
+    assert!(c.reader.fill_buf().unwrap().is_empty());
+    let after = owner.history(None).unwrap();
+    assert_eq!(after.access.children.len(), 1);
+    assert_eq!(after.snapshot.docs[&s.doc].blocks.len(), 2);
+    assert_eq!(other.read_tool(recall, args(b2)), before);
+    assert_eq!(
+        omitted.read_tool(search, json!({"query":"检查","limit":1,"cursor":cursor})),
+        denied
+    );
+    let (mut fresh, _) = Client::writer(&s, 0, None);
+    assert_eq!(fresh.read_tool(PROPOSE, submit), denied);
+    assert_eq!(fresh.read_tool(recall, args(b))["data"]["hits"], json!([]));
+    let late = tempfile::tempdir().unwrap();
+    assert!(owner.export_handoff(&draft, late.path()).is_err());
+    assert_eq!(std::fs::read_dir(late.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read(path).unwrap(), expected.as_bytes());
+}
+
+#[test]
+#[ignore = "explicit physical bridge boundary matrix"]
+fn cross_recall_limit_is_applied_after_selection() {
+    use libraline_core::memory::{DecisionChange, OwnerDecision};
+    let s = setup();
+    let owner = &s.service;
+    let b = s.tasks[0];
+    let mut w = Workspace::default();
+    let doc = w.create("CANARY-source").unwrap();
+    let view = w.open(doc).unwrap();
+    w.edit(
+        view,
+        0,
+        (0..21)
+            .map(|_| {
+                Edit::Insert(
+                    Default::default(),
+                    Content {
+                        kind: Kind::Decision,
+                        ..Content::from("CANARY-record")
+                    },
+                )
+            })
+            .collect(),
+    )
+    .unwrap();
+    let session = w.session(view).unwrap();
+    owner
+        .submit(owner.prepare(session, Default::default()).unwrap())
+        .unwrap()
+        .recv_blocking()
+        .unwrap()
+        .unwrap();
+    let mut ids = Vec::new();
+    for (i, block) in session.doc().blocks.iter().enumerate() {
+        let id = format!("Decide{i:06}").parse().unwrap();
+        owner
+            .decide(
+                doc,
+                OwnerDecision {
+                    id,
+                    previous: None,
+                    generation: owner.identity().generation,
+                    change: DecisionChange::Confirm {
+                        source: block.id,
+                        revision: 1,
+                        dependencies: Default::default(),
+                        summary: "CANARY-rule".into(),
+                        scope: "客户端".into(),
+                    },
+                },
+            )
+            .unwrap();
+        let x = owner
+            .preview_cross(id, s.doc, b, format!("范围 {i}"), None)
+            .unwrap();
+        owner.approve_cross(&x).unwrap();
+        ids.push(x.record().id);
+    }
+    for n in [20, 21] {
+        let mut c = Client::local(&s);
+        c.send(hello());
+        let (mut host, code) = c.check();
+        host.write_all(&code).unwrap();
+        wait(|| matches!(c.pair.stage(), Stage::Matched));
+        let mut p = c.pair.preview(s.doc, b).unwrap();
+        for id in &ids[..n] {
+            p.toggle(p.options().iter().position(|x| x.block == *id).unwrap())
+                .unwrap();
+        }
+        c.pair.approve(p).unwrap();
+        c.recv();
+        c.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        let result = c.read_tool(
+            "ll_memory_recall",
+            json!({"task_block_id":b,"query":"范围"}),
+        );
+        if n == 20 {
+            assert_eq!(result["data"]["hits"].as_array().unwrap().len(), 20);
+            assert!(!result.to_string().contains(ids[20].as_str()));
+        } else {
+            assert_eq!(result["error"]["code"], "LIMIT_EXCEEDED");
+            assert!(result["data"].is_null());
+        }
+        c.stop();
+    }
+}

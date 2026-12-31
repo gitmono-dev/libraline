@@ -69,6 +69,7 @@ impl Handoff {
         );
         g.clips = self.clips().to_vec();
         g.handoff = true;
+        paired.clamp();
         paired.options.clear();
         paired.seal = Some((self.scope.clone(), self.markdown()));
         Ok(paired)
@@ -91,11 +92,8 @@ impl Live {
                 && g.clips
                     .iter()
                     .all(|c| d.block(c.block).is_err() || v.block(c.block) == Some(c.revision))
-                && h.access
-                    .restrictions(v, &g.clips)
-                    .iter()
-                    .all(|id| self.shares.contains(id)
-                        && h.recall.as_ref().is_some_and(|rows| rows.contains_key(id)))
+                && self.authorize(h, g).is_ok()
+                && (g.issued..g.expires).contains(&self.time())
                 && markdown(&g.clips) == text,
             "预览失效，请重新选择交接内容"
         );
@@ -147,22 +145,26 @@ impl NoteService {
         })
     }
     pub fn export_handoff(&self, draft: &Handoff, dir: &Path) -> Result<PathBuf> {
+        let _ = self.flush_expired();
         let g = &draft.preview.grant;
         let bytes = draft.markdown();
         let path = dir.join(format!("handoff-{}.md", g.task));
-        let live = self.live.lock().unwrap();
-        self.store.with_committed(|h| -> Result<_> {
-            ensure!(
-                g.generation == self.identity().generation && !self.stopped(),
-                "工作区已切换"
-            );
-            live.check_handoff(h, g, &draft.scope, &bytes)?;
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(bytes.as_bytes())?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(&path)
-                .context("无法创建交接文件，不覆盖已有文件")?;
-            Ok(path)
-        })?
+        self.store.with_guarded_history(
+            || self.live.lock().unwrap(),
+            |live, h| -> Result<_> {
+                ensure!(
+                    g.generation == self.identity().generation && !self.stopped(),
+                    "工作区已切换"
+                );
+                live.check_handoff(h, g, &draft.scope, &bytes)?;
+                let mut file = tempfile::NamedTempFile::new_in(dir)?;
+                file.write_all(bytes.as_bytes())?;
+                file.as_file().sync_all()?;
+                live.check_handoff(h, g, &draft.scope, &bytes)?;
+                file.persist_noclobber(&path)
+                    .context("无法创建交接文件，不覆盖已有文件")?;
+                Ok(path)
+            },
+        )?
     }
 }

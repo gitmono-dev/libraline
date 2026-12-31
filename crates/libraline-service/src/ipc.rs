@@ -129,7 +129,7 @@ impl Pairing {
         )
     }
     pub fn approve(&self, preview: Preview) -> Result<Id> {
-        let mut s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap();
         ensure!(
             s.valid()
                 && matches!(s.stage, Stage::Matched)
@@ -139,7 +139,9 @@ impl Pairing {
             "核对失效"
         );
         let owner = self.service.upgrade().context("工作区已关闭")?;
+        drop(s);
         let id = owner.approve(preview)?;
+        let mut s = self.state.lock().unwrap();
         if !s.valid() {
             s.close();
             owner.revoke(id)?;
@@ -188,10 +190,11 @@ fn frame(r: &mut BufReader<UnixStream>, valid: impl Fn() -> bool) -> Result<Rpc>
         }
     }
 }
-fn reply(mut s: &UnixStream, v: Value) -> Result<()> {
+fn reply(mut s: &UnixStream, v: Value, allowed: &dyn Fn() -> bool) -> Result<()> {
     let mut bytes = serde_json::to_vec(&v)?;
     bytes.push(b'\n');
     ensure!(bytes.len() <= MAX, "frame limit");
+    ensure!(allowed(), "revoked");
     s.write_all(&bytes)?;
     Ok(())
 }
@@ -220,7 +223,7 @@ fn session(
     let first = frame(&mut input, valid)?;
     let mut requests = std::collections::VecDeque::from([Instant::now()]);
     let hello = if let Some(response) = first.discovery() {
-        reply(&socket, response)?;
+        reply(&socket, response, &|| true)?;
         let init = frame(&mut input, valid)?;
         requests.push_back(Instant::now());
         init.hello()?
@@ -294,7 +297,7 @@ fn session(
     service
         .upgrade()
         .context("closed")?
-        .deliver(&peer, |_, _| reply(&socket, hello))
+        .project(&peer, |view| reply(&socket, hello, view.allowed))
         .context("denied")??;
     let mut ready = false;
     let mut queries = crate::query::Queries::default();
@@ -357,9 +360,12 @@ fn dispatch(
         };
         before_delivery();
         return owner
-            .project(p, |view| reply(socket, rpc.receipt(result, &view)))
+            .project(p, |view| {
+                reply(socket, rpc.receipt(result, &view), view.allowed)
+            })
             .context("revoked")?;
     }
+    queries.begin_request();
     let (response, stamp) = owner
         .project(p, |view| (rpc.dispatch(ready, queries, &view), view.stamp))
         .context("revoked")?;
@@ -368,7 +374,9 @@ fn dispatch(
         owner
             .project(p, |view| {
                 ensure!(stamp == view.stamp, "projection changed");
-                reply(socket, response)
+                reply(socket, response, &|| {
+                    (view.allowed)() && queries.deliverable()
+                })
             })
             .context("revoked")??;
     }
@@ -457,6 +465,42 @@ fn revoke_after_search_before_delivery_writes_nothing() -> Result<()> {
         .is_err()
     );
     assert!(dispatch(&owner, &p, &request, &mut ready, &mut query, &socket, || {}).is_err());
+    drop(socket);
+    assert_eq!(reader.read(&mut [0; 1])?, 0);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn assert_blocked_delivery(
+    owner: &NoteService,
+    p: &Peer,
+    name: &str,
+    args: Value,
+    interrupt: impl FnOnce(),
+) -> Result<()> {
+    use std::io::Read;
+    let frame = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let request = Rpc::parse(&serde_json::to_vec(&frame)?)?;
+    let (socket, mut reader) = UnixStream::pair()?;
+    let mut queries = Default::default();
+    let mut ran = false;
+    let mut ready = true;
+    assert!(
+        dispatch(
+            owner,
+            p,
+            &request,
+            &mut ready,
+            &mut queries,
+            &socket,
+            || {
+                ran = true;
+                interrupt()
+            }
+        )
+        .is_err()
+    );
+    assert!(ran);
     drop(socket);
     assert_eq!(reader.read(&mut [0; 1])?, 0);
     Ok(())

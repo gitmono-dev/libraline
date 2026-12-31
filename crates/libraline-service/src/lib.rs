@@ -62,9 +62,9 @@ impl NoteService {
     /// Local owner search only. Intentionally absent from peer and MCP APIs.
     pub fn owner_memory(&self, query: &str) -> Result<Vec<libraline_core::memory::MemoryRow>> {
         let _ = self.flush_expired();
-        let live = self.live.lock().unwrap();
-        self.store.owner_memory(
-            |history| {
+        self.store.guarded_memory(
+            || self.live.lock().unwrap(),
+            |live, history| {
                 // Legacy owner views mark every pre-restart source as old.
                 // This query uses the durable generation cut for candidates.
                 let inherited = history.access.candidates.frozen.clone();

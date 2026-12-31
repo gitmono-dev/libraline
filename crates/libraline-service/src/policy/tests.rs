@@ -255,7 +255,8 @@ fn disconnect_and_revoke_before_and_after_commit() -> Result<()> {
             let s = service.clone();
             let worker = std::thread::spawn(move || s.contribute(&p, req));
             let start = Instant::now();
-            while service.live.try_lock().is_ok() {
+            while Arc::weak_count(&service.live.lock().unwrap().find(&peer).unwrap().lifetime) == 0
+            {
                 assert!(start.elapsed().as_secs() < 5);
                 std::thread::yield_now();
             }
@@ -2364,5 +2365,246 @@ fn cross_index_loss_freezes_even_after_an_unrelated_save() -> Result<()> {
     s.stop_cross(x.record.id)?;
     s.rebuild_recall()?;
     assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cross_in_flight_delivery_revalidates_before_sending() -> Result<()> {
+    use serde_json::json;
+    for mode in ["stop", "edit", "clock", "index", "write", "replace"] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let mut f = cross_fixture(&s)?;
+        let x = f.preview(&s)?;
+        s.approve_cross(&x)?;
+        let key = x.record.id;
+        let p = s.register_peer()?;
+        let mut preview = s.preview(&p, f.target, f.b)?;
+        preview.toggle(
+            preview
+                .options()
+                .iter()
+                .position(|c| c.block == key)
+                .unwrap(),
+        )?;
+        preview.toggle_write();
+        let g = preview.grant().clone();
+        s.approve(preview)?;
+        let u = s.register_peer()?;
+        s.approve(s.preview(&u, f.third, f.c)?)?;
+        let third_task = f.c;
+        let unrelated = || {
+            s.project(&u, |v| {
+                crate::query::Queries::default().call(
+                    &v,
+                    "ll_task_context",
+                    json!({"task_block_id":third_task}),
+                )
+            })
+        };
+        let before = unrelated().unwrap();
+        assert!(s.visible(&p, key, None).is_some());
+        let op = format!("{}.test", g.id);
+        let (name, args) = if mode == "write" {
+            (
+                "ll_block_append_child",
+                json!({"parent_block_id":f.b,"expected_rev":1,"kind":"progress","text":"已看","op_id":op,"dependency_vector":g.vector()}),
+            )
+        } else {
+            (
+                "ll_memory_recall",
+                json!({"task_block_id":f.b,"query":x.record.summary}),
+            )
+        };
+        crate::ipc::assert_blocked_delivery(&s, &p, name, args, || match mode {
+            "edit" => f
+                .change(&s, f.from, Edit::Replace(f.k, 0..0, "改".into()))
+                .unwrap(),
+            "clock" => {
+                x.lease.clock.0.lock().unwrap().sample =
+                    Some(Some((x.record.expires * 1_000_000_000, x.lease.start + 1)))
+            }
+            "index" => s.store.remove_projection_row().unwrap(),
+            "replace" => {
+                let next = s
+                    .preview_cross(f.decision, f.target, f.b, "变更".into(), Some(key))
+                    .unwrap();
+                s.approve_cross(&next).unwrap();
+            }
+            _ => {
+                s.live.lock().unwrap().fail_end = true;
+                assert!(s.stop_cross(key).is_err());
+            }
+        })?;
+        assert!(s.visible(&p, key, None).is_none());
+        assert_eq!(
+            s.audit(g.generation, g.actor, &op)?.is_some(),
+            mode == "write"
+        );
+        assert_eq!(unrelated().unwrap(), before);
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_cancel_queued_approval_and_write_before_commit() -> Result<()> {
+    use libraline_core::collaboration::{Propose, Submission};
+    use std::time::Duration;
+    for approval in [true, false] {
+        for mode in ["stop", "revoke", "lock", "disconnect"] {
+            let dir = tempdir()?;
+            let s = Arc::new(NoteService::create(dir.path())?);
+            let f = cross_fixture(&s)?;
+            let x = f.preview(&s)?;
+            s.approve_cross(&x)?;
+            let key = x.record.id;
+            let p = s.register_peer()?;
+            let mut preview = s.preview(&p, f.target, f.b)?;
+            preview.toggle(
+                preview
+                    .options()
+                    .iter()
+                    .position(|c| c.block == key)
+                    .unwrap(),
+            )?;
+            preview.toggle_write();
+            let g = preview.grant().clone();
+            if !approval {
+                s.approve(preview.clone())?;
+            }
+            let grant = g.id;
+            let hold = s.store.pause();
+            let worker = {
+                let s = s.clone();
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    if approval {
+                        return s.approve(preview);
+                    }
+                    s.contribute(
+                        &p,
+                        Submission::Propose(Propose {
+                            block_id: g.task,
+                            expected_rev: 1,
+                            suggestion: "排队".into(),
+                            next_step: "核对".into(),
+                            op_id: format!("{grant}.queued"),
+                            read_set: g.vector(),
+                            dependency_vector: g.vector(),
+                        }),
+                    )
+                })
+            };
+            let start = Instant::now();
+            loop {
+                if let Ok(live) = s.live.try_lock()
+                    && Arc::weak_count(&live.find(&p).unwrap().lifetime) > 0
+                {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "writer held Live");
+                std::thread::yield_now();
+            }
+            // Queue an unrelated ordinary approval and a competing read behind
+            // the same stalled writer before invoking cancellation.
+            let other = s.register_peer()?;
+            let plain = s.preview(&other, f.target, f.b2)?;
+            let background = {
+                let s = s.clone();
+                std::thread::spawn(move || s.approve(plain))
+            };
+            loop {
+                if let Ok(live) = s.live.try_lock()
+                    && live.find(&other).unwrap().approving.is_some()
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "ordinary approval held Live"
+                );
+                std::thread::yield_now();
+            }
+            let reader = {
+                let s = s.clone();
+                let p = p.clone();
+                std::thread::spawn(move || s.visible(&p, key, None))
+            };
+            let stop = {
+                let s = s.clone();
+                let p = p.clone();
+                std::thread::spawn(move || match mode {
+                    "stop" => s.stop_cross(key),
+                    "revoke" => s.revoke(grant),
+                    "lock" => {
+                        s.lock_access();
+                        Ok(())
+                    }
+                    _ => {
+                        s.disconnect(&p);
+                        Ok(())
+                    }
+                })
+            };
+            loop {
+                if let Ok(live) = s.live.try_lock()
+                    && (!live.cross.contains_key(&key) || live.find(&p).is_none())
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "revocation stalled"
+                );
+                std::thread::yield_now();
+            }
+            drop(hold);
+            assert!(worker.join().unwrap().is_err());
+            assert!(reader.join().unwrap().is_none());
+            assert_eq!(background.join().unwrap().is_ok(), mode != "lock");
+            stop.join().unwrap()?;
+            let h = s.history(None)?;
+            assert!(h.access.children.is_empty());
+            assert_eq!(h.access.grants.contains_key(&grant), !approval);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_interrupted_after_commit_releases_the_writer_slot() -> Result<()> {
+    for mode in ["disconnect", "revoke", "lock", "stop"] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let f = cross_fixture(&s)?;
+        let x = f.preview(&s)?;
+        s.approve_cross(&x)?;
+        let p = s.register_peer()?;
+        let mut preview = s.preview(&p, f.target, f.b)?;
+        preview.toggle(
+            preview
+                .options()
+                .iter()
+                .position(|c| c.block == x.record.id)
+                .unwrap(),
+        )?;
+        preview.toggle_write();
+        let grant = preview.grant().id;
+        assert!(
+            s.bind_approval(preview, || match mode {
+                "disconnect" => s.disconnect(&p),
+                "revoke" => s.revoke(grant).unwrap(),
+                "lock" => s.lock_access(),
+                _ => s.stop_cross(x.record.id).unwrap(),
+            })
+            .is_err()
+        );
+        let h = s.history(None)?;
+        assert!(h.access.grants.contains_key(&grant));
+        assert!(h.access.ended.contains(&grant));
+        let mut next = s.preview(&s.register_peer()?, f.target, f.b)?;
+        next.toggle_write();
+        s.approve(next)?;
+    }
     Ok(())
 }
