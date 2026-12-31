@@ -5304,3 +5304,41 @@ fn today_and_navigation_retain_emergency_lock(cx: &mut TestAppContext) {
     f.draw(cx);
     assert!(f.update(cx, |h, _, _| h.nav.is_none() && !h.has_active_excerpts()));
 }
+
+#[gpui::test]
+fn ordinary_grant_lock_during_preedit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let owner = f.update(cx, |h, _, _| {
+        assert!(!h.experimental && !h.repo_evidence);
+        h.disk.store.clone().unwrap()
+    });
+    let peer = owner.register_peer().unwrap();
+    owner
+        .approve(owner.preview(&peer, d.id, d.blocks[0].id).unwrap())
+        .unwrap();
+    assert!(owner.deliver(&peer, |_, _| ()).is_some());
+    f.update(cx, |h, w, cx| {
+        h.refresh_agenda().unwrap();
+        assert!(h.has_active_excerpts());
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        });
+    });
+    f.draw(cx);
+    f.keys(cx, "ctrl-cmd-l");
+    assert!(owner.deliver(&peer, |_, _| ()).is_none());
+    assert_eq!(f.doc(cx), d);
+    f.update(cx, |h, w, cx| {
+        assert!(h.active().marked);
+        h.active().view.update(cx, |v, cx| {
+            assert!(v.focus_handle(cx).is_focused(w));
+            assert!(v.marked_text_range(w, cx).is_some());
+        })
+    });
+}

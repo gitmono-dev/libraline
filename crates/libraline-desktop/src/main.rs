@@ -254,11 +254,11 @@ impl Desktop {
             })
             .unwrap_or(true)
         });
-        if this.experimental || this.repo_evidence {
-            #[cfg(target_os = "macos")]
-            {
-                this.native_lock = native_lock::Monitor::install(w, cx);
-            }
+        // Ordinary task grants also require the pre-IME emergency chord.
+        // The local monitor passes it through when no access is at stake.
+        #[cfg(target_os = "macos")]
+        {
+            this.native_lock = native_lock::Monitor::install(w, cx);
         }
         if this.experimental {
             this.watch_cross(w, cx);
