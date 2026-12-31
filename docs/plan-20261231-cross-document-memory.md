@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-33 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 04:38:09 UTC |
+| Codex 起草与执行，用户决定产品取舍 | 第三阶段整体双审通过 · 本地实验 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 04:42:35 UTC |
 
 ## 目标与事实基线
 
@@ -276,9 +276,10 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 03:38:47 UTC | LL-32 · 基线 aed0250836d6 | macOS arm64 · 清单 528d6909e4fc4b09ee7a38ca0ede3bc4c3278e59bc70fddaaaac60fd62782124 | 四恢复副本、六写进程、千块重建排入保存、截断与旧版定向测试通过。fmt、Clippy、Debug 230、Release 228 及两模式各 2 项显式桥测试通过。首轮整卡复审。详见 ll-32-recovery.md。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 04:28:24 UTC | LL-31-IME · 基线 54cbc61ab366 | macOS arm64 · 清单 bc7d0895f2616448179aef140ca5eb0e7bc7c31b4488eb52c0d8cc1b5c247783 | 微信组字鼠标提前上屏，GPUI 快捷键被输入法拦截。修订为应用内原生 ⌃⌘L，实测 r1 保留组字、选你好 r2、切栏撤销重做 r3 和 r4，今日一项。fmt、Clippy、Debug 231、Release 229、两模式各 2 项显式桥测试通过。仅修复范围，LL-33 结论另审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 04:38:09 UTC | LL-33 · 基线 0b4f38ee721d | macOS arm64 · 清单 95467fb40fbfe0c2aadf798b5c9e3ebff1dae079b8e1e92de8d00030f6c111f7 | T1–T11 技术通过。按用户要求全自动，27 次独立真实接手，三期 9/9，三路径共 26/27，保留 P3A 漏项，未测人工收益。修订包两组 p95 11.629 与 11.758 ms，零漏键。fmt、Clippy、Debug 231、Release 229 及两模式各 2 项显式桥测试通过。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 04:42:35 UTC | 第三阶段整体 · 基线 586dbf68c11a | macOS arm64 · 清单 9f98a7fdd26177edd8150377886b76d97679903c4aa0ee7ac37c1b7032bc52d6 | LL-23 至 LL-33 及微信组字修复整体终审。132 项清单及四份封存材料复核通过，复算 27 行评分和 200 键原始数据。fmt、Clippy、Debug 231、Release 229 及两模式各 2 项显式桥测试通过。技术通过，人工收益无法判断，保持本地实验。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
-- 三期开发中，尚未完成阶段验收或发布，不将二期实测当作三期通过依据。
-- LL-33 分别记录三路径对照、缺测、人工投入、接手错误、来源隔离与恢复结果。Codex 负责技术核验，用户决定是否扩大实验。
+- 第三阶段 LL-23 至 LL-33 与微信输入修复已完成。技术验收及全阶段双审通过，保持本地实验，未发布。
+- [LL-33 验收记录](ll-33-acceptance.md)保留三路径 27 次真实合成接手、缺测、误判、隔离与恢复证据。三期九轮答对，真人计时按用户要求取消，收益无法判断。
 - 撤权、恢复或完整性不达标立即停止交付。技术和收益均达标后再评估后续范围，第四阶段另行立项。
