@@ -10,7 +10,7 @@ LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-too
 
 **当前为 macOS 本地测试版。** [桌面编辑器](crates/libraline-desktop/README.md)支持层级块、富文本、双向引用、工作区搜索和左右分栏。两栏实时共享一份草稿和撤销历史。请先使用测试数据，并手动保存。
 
-**写作界面预览。** 按 ⇧⌘B 打开文档列表，块首输入 / 或在编辑器按 ⌘/ 打开命令。「今天」汇总本地任务。详见[界面对照和待验项](docs/ll-65-ui-acceptance.md)。
+**写作界面预览。** 按 F6 进入按钮导航，Tab 或 Shift+Tab 切换，回车执行，Esc 返回。按 ⇧⌘B 打开文档列表，块首输入 / 或在编辑器按 ⌘/ 打开命令。「今天」汇总本地任务。详见[界面对照和待验项](docs/ll-65-ui-acceptance.md)。
 
 **每日日记（macOS 预览，默认关闭）。** 用 `cargo run --locked -p libraline-desktop -- --daily-notes` 打开测试工作区。系统自动显示当天写作页，向下滚动即可编辑历史记录。按 ⌘/ 选择「跳转日期」。空日只在首次编辑、保存或明确建页时成为文档，草稿逐份按 ⌘S 保存。此模式保留 `Daily · YYYY-MM-DD` 标题。[使用和验收范围](docs/ll-74-daily-acceptance.md)。
 
