@@ -3,6 +3,7 @@ pub mod access;
 pub mod candidate;
 pub mod collaboration;
 mod edit;
+pub mod evidence;
 mod format;
 pub mod graph;
 pub mod handoff;

@@ -373,6 +373,20 @@ impl Versions {
     }
 }
 
+impl Versions {
+    /// Evidence binds only to a committed block, not a proposed edit.
+    pub fn check_anchor(&self, doc: &Document, anchor: crate::evidence::Anchor) -> Result<()> {
+        if doc.id != self.document
+            || Some(doc.revision) != self.body
+            || !doc.blocks.iter().any(|b| b.id == anchor.block)
+            || anchor.document != self.document
+            || self.block(anchor.block) != Some(anchor.revision.get())
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +414,23 @@ mod tests {
                 .collect(),
         }
     }
+    #[test]
+    fn anchors_require_a_live_saved_block() {
+        let mut d = sample();
+        let v = Versions::baseline(&d).unwrap();
+        let mut a = crate::evidence::Anchor {
+            document: d.id,
+            block: id(5),
+            revision: std::num::NonZeroU64::MIN,
+        };
+        assert_eq!(v.check_anchor(&d, a), Ok(()));
+        a.document = id(9);
+        assert_eq!(v.check_anchor(&d, a), Err(Error::Stale));
+        a.document = d.id;
+        d.blocks.pop();
+        assert_eq!(v.check_anchor(&d, a), Err(Error::Stale));
+    }
+
     fn slot(index: usize) -> Slot {
         Slot {
             parent: None,
