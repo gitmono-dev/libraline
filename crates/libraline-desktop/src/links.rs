@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Menu {
-    pub items: Vec<(Target, String, bool)>,
+    pub items: Vec<(Target, libraline_core::graph::Hit, bool)>,
     pub index: usize,
     pub heading: &'static str,
     owner: ViewId,
@@ -110,7 +110,7 @@ impl Desktop {
             .filter(|hit| hit.target.block != Some(b.id))
             .map(|h| {
                 let ok = h.target.document == d.id || saved.contains(&h.target);
-                (h.target, h.description(), ok)
+                (h.target, h, ok)
             })
             .collect::<Vec<_>>();
         self.menu = Some(Menu {
@@ -173,7 +173,7 @@ impl Desktop {
                     .hits(false, true, "")
                     .into_iter()
                     .filter(|h| incoming.contains(&h.target))
-                    .map(|h| (h.target, h.description(), true))
+                    .map(|h| (h.target, h, true))
                     .collect();
                 self.menu = Some(Menu {
                     owner,
@@ -240,6 +240,9 @@ impl Desktop {
             .find_map(|(i, t)| Some((i, t.iter().position(|p| p.id == id)?)))
     }
     pub fn jump(&mut self, t: Target, cx: &mut Context<Self>) -> Result<()> {
+        if !Graph::new(self.workspace.documents()).exists(t) {
+            return Err(Error::Missing);
+        }
         let from = self.active().id;
         let tab = self
             .tabs

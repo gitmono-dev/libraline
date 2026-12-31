@@ -1869,7 +1869,7 @@ fn block_link_flow(cx: &mut TestAppContext) {
     f.input(cx, "((同名");
     let labels = f.update(cx, |h, _, _| h.menu.as_ref().unwrap().items.clone());
     assert_eq!(labels.len(), 2);
-    assert!(labels[0].1.contains("左") && labels[1].1.contains("右"));
+    assert!(labels[0].1.description().contains("左") && labels[1].1.description().contains("右"));
     f.choose(cx, Target::row(a.id, q));
     assert_eq!(f.chip(cx), "同名");
     f.keys(cx, "cmd-s");
@@ -5092,4 +5092,32 @@ fn slash_stale_target_cancels(cx: &mut TestAppContext) {
     f.keys(cx, "enter");
     assert!(f.update(cx, |h, _, _| h.field.is_none()));
     assert_eq!(before, f.doc(cx));
+}
+
+#[gpui::test]
+fn stale_search_does_not_follow_same_text(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "同名正文");
+    f.search(cx, "同名");
+    let old = f.update(cx, |h, _, _| {
+        h.field.as_ref().unwrap().search.as_ref().unwrap().hits[0].clone()
+    });
+    f.keys(cx, "escape cmd-shift-backspace");
+    f.input(cx, "同名正文");
+    let now = f.search(cx, "同名");
+    assert_ne!(now[0], old.target);
+    let before = f.focus_point(cx);
+    f.update(cx, |h, _, _| {
+        h.field.as_mut().unwrap().search.as_mut().unwrap().hits[0] = old
+    });
+    f.keys(cx, "enter");
+    assert_eq!(before, f.focus_point(cx));
+    f.update(cx, |h, _, _| {
+        assert!(h.status.contains("失效"));
+        assert_eq!(
+            h.field.as_ref().unwrap().search.as_ref().unwrap().hits[0].target,
+            now[0]
+        );
+    });
+    f.keys(cx, "escape");
 }

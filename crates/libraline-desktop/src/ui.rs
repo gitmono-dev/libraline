@@ -616,21 +616,15 @@ impl Render for Desktop {
                     .skip(m.index.saturating_sub(2))
                     .take(4)
                 {
-                    list = list.child(bar().id(("option", i)).overflow_x_scroll().child(button(
-                        format!(
-                            "{}  {}{}",
-                            i + 1,
-                            if *allowed {
-                                ""
-                            } else {
-                                "请先保存来源 · "
-                            },
-                            label
-                        ),
+                    list = list.child(location_row(
+                        i,
+                        label,
+                        &label.preview,
+                        *allowed,
                         Choose(i),
                         i == m.index,
                         cx,
-                    )));
+                    ));
                 }
                 root = root.child(list);
             }
@@ -663,14 +657,24 @@ impl Render for Desktop {
                     search.index + 1
                 )
             };
-            let mut header = bar().px_3().text_sm().child(summary);
+            let mut header = bar()
+                .id("search-header")
+                .overflow_x_scroll()
+                .px_3()
+                .text_sm()
+                .child(summary);
             if total > 8 {
                 header = header
                     .child(button("上一页", SearchPage(false), false, cx))
                     .child(button("下一页", SearchPage(true), false, cx))
             }
+            if search.last.replace(Some(search.index)) != Some(search.index) {
+                search.scroll.scroll_to_item(search.index % 8);
+            }
             let mut results = div()
                 .id("search-results")
+                .track_scroll(&search.scroll)
+                .max_h(px(f32::from(w.viewport_size().height) * 0.44))
                 .flex()
                 .flex_col()
                 .min_h_0()
@@ -683,22 +687,15 @@ impl Render for Desktop {
                 .skip(search.index / 8 * 8)
                 .take(8)
             {
-                let kind = if hit.target.block.is_some() {
-                    "块"
-                } else {
-                    "页面"
-                };
-                let label = format!(
-                    "{}  {kind}   {}",
-                    i + 1,
-                    search.describe(hit).replace(['\r', '\n'], " ")
-                );
-                results = results.child(bar().id(("result", i)).overflow_x_scroll().child(button(
-                    label,
+                results = results.child(location_row(
+                    i,
+                    hit,
+                    &search.snippet(hit),
+                    true,
                     Found(hit.target),
                     i == search.index,
                     cx,
-                )));
+                ));
             }
             root = root.child(header).child(results);
         }
@@ -1964,4 +1961,83 @@ fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+fn location_row(
+    index: usize,
+    hit: &libraline_core::graph::Hit,
+    preview: &str,
+    allowed: bool,
+    op: Op,
+    selected: bool,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
+    let line = |s: &str| s.replace(['\n', '\r'], " ");
+    let number = index + 1;
+    let kind = if hit.target.block.is_some() {
+        "块"
+    } else {
+        "页面"
+    };
+    let title = if hit.target.block.is_some() {
+        line(preview)
+    } else {
+        line(&hit.title)
+    };
+    let id = hit.target.block.unwrap_or(hit.target.document);
+    let path = std::iter::once(&hit.title)
+        .chain(hit.path.iter())
+        .map(|s| line(s))
+        .collect::<Vec<_>>()
+        .join(" › ");
+    let row = div().id(("location", index));
+    #[cfg(test)]
+    let row = row.debug_selector(move || {
+        if matches!(op, Op::Found(_)) {
+            format!("search-hit-{number}")
+        } else {
+            format!("reference-hit-{number}")
+        }
+    });
+    row.flex_none()
+        .cursor_pointer()
+        .py_1()
+        .px_3()
+        .text_sm()
+        .rounded_md()
+        .when(selected, |s| {
+            s.bg(rgb(0xe4f0fa)).border_l_2().border_color(rgb(0x246995))
+        })
+        .hover(|s| s.bg(rgb(0xeaf2f8)))
+        .on_click(cx.listener(move |h, _, w, cx| h.act(op, w, cx)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(0x245b85))
+                        .child(format!("{number}  {kind}")),
+                )
+                .when(!allowed, |s| {
+                    s.child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(0x90451d))
+                            .child("请先保存来源"),
+                    )
+                })
+                .child(div().truncate().child(title)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(0x526575))
+                .child(div().truncate().flex_1().child(path))
+                .child(div().flex_none().child(id.to_string())),
+        )
 }

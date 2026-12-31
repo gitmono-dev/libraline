@@ -7,6 +7,8 @@ pub struct Search {
     pub hits: Vec<Hit>,
     pub index: usize,
     pub composing: bool,
+    pub scroll: gpui_kit::ScrollHandle,
+    pub last: std::cell::Cell<Option<usize>>,
 }
 impl Search {
     pub fn cycle(&mut self, down: bool) {
@@ -84,6 +86,12 @@ impl Desktop {
             }
             _ => return Err(Error::Range),
         };
+        if !Graph::new(self.workspace.documents()).exists(target) {
+            search.hits = Graph::new(self.workspace.documents()).search(&search.query);
+            search.index = 0;
+            self.status = "原目标已失效，已刷新查找结果".into();
+            return Ok(());
+        }
         self.jump(target, cx)?;
         self.field = None;
         Ok(())
@@ -91,10 +99,10 @@ impl Desktop {
 }
 
 impl Search {
-    pub fn describe(&self, hit: &Hit) -> String {
+    pub fn snippet(&self, hit: &Hit) -> String {
         use unicode_segmentation::UnicodeSegmentation;
         if hit.target.block.is_none() {
-            return hit.description();
+            return hit.title.clone();
         }
         let mut result = hit.clone();
         if let Some(offset) = hit
@@ -120,6 +128,6 @@ impl Search {
                 if end < rest.len() { "…" } else { "" }
             );
         }
-        result.description()
+        result.preview
     }
 }
