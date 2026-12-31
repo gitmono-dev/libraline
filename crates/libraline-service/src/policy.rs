@@ -118,9 +118,10 @@ impl Live {
 
 #[derive(Clone)]
 pub struct Preview {
+    evidence_seq: u64,
     limits: BTreeMap<Id, Lease>,
     requested: u64,
-    seal: Option<(Arc<()>, String)>,
+    seal: Option<Box<(Arc<()>, String)>>,
     peer: Peer,
     grant: Grant,
     options: Vec<Clip>,
@@ -201,10 +202,38 @@ impl NoteService {
         }
         live.find(p).is_some_and(|b| b.grant.is_some())
     }
+    pub(crate) fn freeze_revoked_sources(&self) {
+        let mut live = self.live.lock().unwrap();
+        let Ok(mut h) = self.store.history(None) else {
+            drop(live);
+            self.lock_access();
+            return;
+        };
+        self.requests.freeze(&mut h);
+        live.peers.retain(|_, p| {
+            p.grant
+                .into_iter()
+                .chain(p.approving)
+                .all(|g| !h.access.ended.contains(&g))
+        });
+        for &id in h.access.cross_ended.keys() {
+            live.stop_cross(id);
+        }
+        live.shares.retain(|id| !h.access.withdrawn.contains(id));
+        drop(live);
+        let _ = self.flush_expired();
+        self.changed();
+    }
     pub fn lock_access(&self) {
         self.requests.cancel();
         let mut live = self.live.lock().unwrap();
         live.peers.clear();
+        if let Ok(mut h) = self.store.history(None) {
+            self.requests.freeze(&mut h);
+            live.shares.retain(|id| !h.access.withdrawn.contains(id));
+        } else {
+            live.reset_shares();
+        }
         for l in live.starting.values() {
             l.stop();
         }
@@ -256,8 +285,8 @@ impl NoteService {
     }
     pub fn preview(&self, p: &Peer, doc: Id, task: Id) -> Result<Preview> {
         let _ = self.flush_expired();
-        let h = self.store.history(None)?;
-        ensure!(!h.evidence.has_history(), "证据审核尚未启用");
+        let mut h = self.store.history(None)?;
+        self.requests.freeze(&mut h);
         let d = h.snapshot.docs.get(&doc).context("请先保存")?;
         let v = &h.versions[&doc];
         let mut options = h.access.choices(d, task, v);
@@ -281,6 +310,7 @@ impl NoteService {
                 .iter()
                 .all(|id| {
                     live.shares.contains(id)
+                        && !h.access.withdrawn.contains(id)
                         && h.recall.as_ref().is_some_and(|r| r.contains_key(id))
                 })
         });
@@ -315,6 +345,7 @@ impl NoteService {
             clips: vec![target],
         };
         Ok(Preview {
+            evidence_seq: h.seq,
             limits,
             requested: grant.expires,
             seal: None,
@@ -353,7 +384,7 @@ impl NoteService {
         live.authorize(&h, &g)?;
         let leases = live.permits(&h, &g.clips)?;
         if g.handoff {
-            let (scope, text) = preview.seal.as_ref().context("缺失交接预览")?;
+            let (scope, text) = preview.seal.as_deref().context("缺失交接预览")?;
             live.check_handoff(&h, &g, scope, text)?;
             let projected = crate::query::View {
                 allowed: &|| true,
@@ -391,9 +422,12 @@ impl NoteService {
             };
             live.peers.get_mut(&g.actor).unwrap().approving = Some(g.id);
             drop(live);
-            let result =
-                self.store
-                    .record_until(g.document, Event::Approve(g.clone()), Some(permit));
+            let result = self.verified_at(
+                g.document,
+                Event::Approve(g.clone()),
+                Some(permit),
+                Some(preview.evidence_seq),
+            );
             if result.is_ok() {
                 after_commit();
             }
@@ -403,7 +437,12 @@ impl NoteService {
                 b.approving.take() == Some(g.id) && socket_live(b.link.as_deref())
             });
             result?;
-            if !usable || !leases.iter().all(Lease::valid) || live.time() >= g.expires {
+            let available = self.store.history(None).is_ok_and(|mut h| {
+                self.requests.freeze(&mut h);
+                !h.access.ended.contains(&g.id)
+            });
+            if !usable || !available || !leases.iter().all(Lease::valid) || live.time() >= g.expires
+            {
                 drop(live);
                 self.end_binding(g.id, false)?;
                 anyhow::bail!("连接或批准已失效");
@@ -472,7 +511,10 @@ impl NoteService {
                     let id = live.find(p)?.grant?;
                     let g = h.access.grants.get(&id)?;
                     if self.stopped()
-                        || h.evidence.has_history()
+                        || !h
+                            .required(g.document, &Event::Approve(g.clone()))
+                            .ok()?
+                            .is_empty()
                         || h.access.ended.contains(&id)
                         || g.actor != p.actor()
                         || g.generation != self.identity().generation
@@ -568,21 +610,31 @@ impl NoteService {
         let link = b.link.clone();
         let connected = Arc::downgrade(&b.lifetime);
         let checks = b.leases.clone();
+        let epoch = self.requests.epoch();
+        let mut h = self.store.history(None)?;
+        self.requests.freeze(&mut h);
+        let grant_record = h
+            .access
+            .grants
+            .get(&grant)
+            .context("NOT_FOUND_OR_FORBIDDEN")?;
+        let protected = h
+            .required(grant_record.document, &Event::Approve(grant_record.clone()))?
+            .iter()
+            .any(|b| !b.refs.is_empty());
         let deadline = libraline_store::Permit {
             deadline,
             connected: Box::new(move || {
-                if connected.strong_count() == 0 || !checks.iter().all(Lease::valid) {
+                if (protected && epoch.strong_count() == 0)
+                    || connected.strong_count() == 0
+                    || !checks.iter().all(Lease::valid)
+                {
                     return false;
                 }
                 socket_live(link.as_deref())
             }),
         };
-        let h = self.store.history(None)?;
-        let g = h
-            .access
-            .grants
-            .get(&grant)
-            .context("NOT_FOUND_OR_FORBIDDEN")?;
+        let g = grant_record;
         ensure!(
             g.actor == p.actor()
                 && g.write
@@ -651,6 +703,17 @@ impl NoteService {
         target_rev: u64,
         summary: String,
     ) -> Result<Id> {
+        self.share_at(doc, card, target, target_rev, summary, None)
+    }
+    pub fn share_at(
+        &self,
+        doc: Id,
+        card: &libraline_core::review::Card,
+        target: Id,
+        target_rev: u64,
+        summary: String,
+        expected: Option<u64>,
+    ) -> Result<Id> {
         let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         let id = fresh()?;
@@ -667,14 +730,27 @@ impl NoteService {
         };
         let mut h = self.store.history(None)?;
         live.freeze(&mut h);
+        self.requests.freeze(&mut h);
         let current = h
             .access
             .card(card.child.id, h.versions.get(&doc).context("文档失效")?)
             .context("记录缺失")?;
         ensure!(!current.stale && &current == card, "请先复核来源分享");
+        let epoch = self.requests.epoch();
+        let scope = live.scope.clone();
         drop(live);
-        self.store.record(doc, Event::Share(s))?;
-        self.live.lock().unwrap().shares.insert(id);
+        self.verified_at(doc, Event::Share(s), None, expected)?;
+        let mut live = self.live.lock().unwrap();
+        let mut h = self.store.history(None)?;
+        self.requests.freeze(&mut h);
+        ensure!(
+            Arc::ptr_eq(&live.scope, &scope)
+                && epoch.strong_count() > 0
+                && !h.access.withdrawn.contains(&id),
+            "分享已失效"
+        );
+        live.shares.insert(id);
+        drop(live);
         self.changed();
         Ok(id)
     }
@@ -712,7 +788,7 @@ impl NoteService {
         reason: String,
     ) -> Result<libraline_store::journal::History> {
         let _ = self.flush_expired();
-        let seq = self.store.record(
+        let seq = self.verified_record(
             doc,
             Event::Transition(libraline_core::workflow::Transition {
                 task,
@@ -721,6 +797,7 @@ impl NoteService {
                 reason,
                 at: now(),
             }),
+            None,
         )?;
         self.changed();
         let mut live = self.live.lock().unwrap();
@@ -729,6 +806,7 @@ impl NoteService {
             h = self.store.history(Some(seq))?;
         }
         live.freeze(&mut h);
+        self.requests.freeze(&mut h);
         live.peers
             .retain(|_, b| b.grant.is_none_or(|g| !h.access.ended.contains(&g)));
         Ok(h)
@@ -751,6 +829,7 @@ impl NoteService {
         ) {
             let mut h = self.store.history(None)?;
             live.freeze(&mut h);
+            self.requests.freeze(&mut h);
             let current = h
                 .access
                 .card(card.child.id, h.versions.get(&doc).context("文档失效")?)
@@ -792,7 +871,7 @@ impl NoteService {
             None
         };
         drop(live);
-        let seq = self.store.record_until(doc, Event::Review(r), permit)?;
+        let seq = self.verified_record(doc, Event::Review(r), permit)?;
         self.changed();
         Ok(seq)
     }
@@ -801,6 +880,14 @@ impl NoteService {
 impl NoteService {
     /// Owner UI only. No peer operation accepts an owner event.
     pub fn decide(&self, doc: Id, command: libraline_core::memory::OwnerDecision) -> Result<u64> {
+        self.decide_at(doc, command, None)
+    }
+    pub fn decide_at(
+        &self,
+        doc: Id,
+        command: libraline_core::memory::OwnerDecision,
+        expected: Option<u64>,
+    ) -> Result<u64> {
         let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         if matches!(
@@ -809,6 +896,7 @@ impl NoteService {
         ) {
             let mut h = self.store.history(None)?;
             live.freeze(&mut h);
+            self.requests.freeze(&mut h);
             let old = h
                 .access
                 .decisions
@@ -825,7 +913,7 @@ impl NoteService {
             }
         }
         drop(live);
-        let seq = self.store.record(doc, Event::Decide(Box::new(command)))?;
+        let seq = self.verified_at(doc, Event::Decide(Box::new(command)), None, expected)?;
         self.changed();
         Ok(seq)
     }
@@ -866,7 +954,8 @@ impl NoteService {
     ) -> Result<CrossPreview> {
         let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
-        let h = self.store.history(None)?;
+        let mut h = self.store.history(None)?;
+        self.requests.freeze(&mut h);
         let generation = self.identity().generation;
         let d = h
             .access
@@ -908,6 +997,9 @@ impl NoteService {
         })
     }
     pub fn approve_cross(&self, p: &CrossPreview) -> Result<u64> {
+        self.activate_cross(p, || {})
+    }
+    fn activate_cross(&self, p: &CrossPreview, after_commit: impl FnOnce()) -> Result<u64> {
         let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         ensure!(
@@ -925,7 +1017,7 @@ impl NoteService {
             live.starting.insert(x.id, lease.clone());
         }
         drop(live);
-        let result = self.store.record_until(
+        let result = self.verified_record(
             x.source,
             Event::Cross(Box::new(x.clone())),
             Some(libraline_store::Permit {
@@ -941,10 +1033,18 @@ impl NoteService {
         if existing {
             return result;
         }
+        after_commit();
         let mut live = self.live.lock().unwrap();
         live.starting.remove(&x.id);
         let seq = result?;
-        if !p.lease.valid() || !Arc::ptr_eq(&live.scope, &p.scope) {
+        // Cancellation may race the last permit check inside the transaction.
+        // Re-read only after taking Live so revocation cannot miss this lease.
+        let current = self.store.history(None).is_ok_and(|mut h| {
+            self.requests.freeze(&mut h);
+            h.cross_current(x.id, self.identity().generation).is_some()
+        });
+        if !current || !p.lease.valid() || !Arc::ptr_eq(&live.scope, &p.scope) {
+            p.lease.stop();
             live.pending.insert(x.id, x.source);
             drop(live);
             self.flush_expired()?;
@@ -1121,6 +1221,7 @@ impl Live {
             } else {
                 ensure!(
                     self.shares.contains(&id)
+                        && !h.access.withdrawn.contains(&id)
                         && h.recall.as_ref().is_some_and(|r| r.contains_key(&id)),
                     "分享失效或索引未就绪"
                 );

@@ -151,7 +151,8 @@ impl Decision {
 impl Access {
     pub fn current_decision(&self, id: Id, generation: Id, v: &Versions) -> Option<&Decision> {
         let d = self.decisions.get(&id)?.last()?;
-        (d.generation == generation
+        (!self.stale_evidence.contains(&id)
+            && d.generation == generation
             && !d.withdrawn
             && d.matches_source(v)
             && d.proposal.is_none_or(|p| {

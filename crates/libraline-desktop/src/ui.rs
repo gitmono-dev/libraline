@@ -675,7 +675,7 @@ impl Render for Desktop {
             root = root.child(header).child(results);
         }
         if let Some(collaboration::Confirmation {
-            intent: collaboration::Intent::Share(card, target, rev, preview),
+            intent: collaboration::Intent::Share(card, target, (rev, _), preview),
             ..
         }) = self.field.as_ref().and_then(|f| f.review.as_ref())
         {

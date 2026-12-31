@@ -68,7 +68,8 @@ impl Access {
                 continue;
             }
             // Changing a dependency invalidates guidance, not an unanswered question.
-            let stale = c.stale(&self.grants[&c.grant], v);
+            let stale =
+                self.stale_evidence.contains(&c.grant) || c.stale(&self.grants[&c.grant], v);
             if stale
                 && (legacy
                     || !matches!(&c.submission, Submission::Append(a) if a.kind == Report::Question))
@@ -176,6 +177,7 @@ impl Access {
         let r = self.replies.get(&id)?;
         let child = self.children.get(&r.proposal)?;
         if self.cross_derived(v, &self.grants[&child.grant].clips)
+            || self.stale_evidence.contains(&child.grant)
             || child.stale(&self.grants[&child.grant], v)
             || self.supersedes.values().any(|old| *old == r.proposal)
             || r.task != task

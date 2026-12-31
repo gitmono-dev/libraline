@@ -3242,6 +3242,7 @@ dependencies = [
  "async-channel",
  "base64",
  "image",
+ "libraline-adapter",
  "libraline-core",
  "redb",
  "rustix",

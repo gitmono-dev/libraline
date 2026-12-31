@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-40 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 06:14:28 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-42 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 06:50:03 UTC |
 
 ## 目标与事实基线
 
@@ -183,13 +183,13 @@
 ### Task LL-42 · 让审核识别过期的证据依赖
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / done
 - 输入基线：LL-38–41、三期 X 和两任务样本。
 - 改动范围：core/collaboration.rs、review.rs、workflow.rs、memory.rs、access.rs、revision.rs、candidate.rs、session.rs、store/lib.rs、journal.rs、journal/recall.rs、service/repository.rs、policy.rs。接入既有 NoteService::review、decide、transition、approve_cross 与 share，检查直达写入口。未接通的证据分享、委派和出站入口继续拒绝，LL-43 逐条启用。禁止自动批准。
 - 验收条件
-  - [ ] 服务端绑定 E 与读取依赖，核验通过才能接受提案、确认决定。分别只改任务、ADR、绑定或 E，逐项核对受影响集合。
-  - [ ] 保持提交不变收紧要求，旧提案不可批准，下游决定需复核，相关 X 停用。核验途中撤权、重放旧请求或换工作区均不可提交。
-  - [ ] 无关兄弟任务可继续。仅 HEAD 前进不作废固定对象。恢复旧文、撤销和重建不能复活批准。
+  - [x] 服务端绑定 E 与读取依赖，核验通过才能接受提案、确认决定。分别只改任务、ADR、绑定或 E，逐项核对受影响集合。
+  - [x] 保持提交不变收紧要求，旧提案不可批准，下游决定需复核，相关 X 停用。核验途中撤权、重放旧请求或换工作区均不可提交。
+  - [x] 无关兄弟任务可继续。仅 HEAD 前进不作废固定对象。恢复旧文、撤销和重建不能复活批准。
 - 验证方法：G、T9。从现有 review、decide、approve_cross 入口设屏障，在不持 Live 的外部核验期间撤权，再放行旧请求，断言撤权可完成、旧操作未提交、普通任务仍可审核。对比依赖图、回执与重放结果后 R。
 - 回滚：漏判时冻结依赖链及交付，重放核对原记录，修复后要求重新审核。
 
@@ -287,6 +287,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 06:06:22 UTC | LL-41 · 基线 a7f7c770775d | macOS arm64 · 清单 f0e24ec3d28fc7d92ea1e43b6368d40b71646599bc6b2bb0c684eeb1151d06b6 | T8 与 G 通过。macOS 本地卷、选段摘要、暂停写者异步回执、两栏撤销重做与旧版恢复复验。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 06:11:08 UTC | LL-39 · 基线 c467de62b419 | macOS arm64 · 清单 6e755481a52e52f1f6d27953fb7b287dfcdac90c814b498112c25e72dc4ed14b | T5/T6 与 G 通过。上游 RFO-01 仅限 redb 隔离样本，真实子进程复验通过。历史、Change 与 Operation 不支持，拒绝用例见基线。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 06:14:28 UTC | LL-40 · 基线 fb1fa02a6547 | macOS arm64 · 清单 14eefbc088ec412874d332b2e6021aaea21c5fe156494cc0e39e2f62a3c8884f | G 与三项真实子进程测试通过。T6/T7 限受支持的首屏、合成拒绝和重建。旧金样未取得，运行和产物未开放，未作旧版等价声明。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 06:50:03 UTC | LL-42 · 基线 b27953ebd197 | macOS arm64 · 清单 f3bab47696439bedff5022d9c6fd818a857c026b09bbf1347ee35e6a59a7df36 | T9 与 G 通过。固定 Git 证据复读、层级摘录、重放、升级和并发分享均复验。锁定清理同文档分享，跨文档批准提交后撤权须终止并落盘。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 每轮冻结同一隔离副本，保存文件清单与 SHA-256。agy Gemini Neon High 和独立无历史 Codex 只读复核，均明确给出 `VERDICT: PASS` 才通过。任一失败逐项修订后两方重审，超时或空结果不计。评审回执在交付消息记录，保留送审原文。实施时按卡记录提交、命令、实际观察、遗留项和两份结论，最后另做整期双审。评审通过不替代技术验收。
 

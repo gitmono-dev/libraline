@@ -114,6 +114,7 @@ pub enum EvidenceChange {
 
 #[derive(Default)]
 pub struct Access {
+    pub stale_evidence: Set<Id>,
     pub cross: Map<Id, (u64, crate::memory::Cross)>,
     pub cross_ended: Map<Id, u64>,
     pub decisions: Map<Id, Vec<crate::memory::Decision>>,

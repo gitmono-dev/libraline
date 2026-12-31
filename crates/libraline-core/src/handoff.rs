@@ -14,7 +14,8 @@ impl Access {
         let mut out = vec![];
         for id in &self.order {
             let child = &self.children[id];
-            if self.cross_derived(v, &self.grants[&child.grant].clips)
+            if self.stale_evidence.contains(&child.grant)
+                || self.cross_derived(v, &self.grants[&child.grant].clips)
                 || child.task != task
                 || !self.ended.contains(&child.grant)
             {

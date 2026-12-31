@@ -38,6 +38,8 @@ struct BodySave {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    basis: Vec<evidence::Basis>,
     schema: u32,
     seq: u64,
     previous: String,
@@ -52,6 +54,7 @@ struct Entry {
 #[derive(Default)]
 pub struct History {
     pub evidence: evidence::Ledger,
+    pins: Map<Id, (Id, Event, Vec<evidence::Basis>)>,
     pub cross_ready: bool,
     pub recall: Option<Map<Id, libraline_core::access::Clip>>,
     pub access: Access,
@@ -173,6 +176,7 @@ pub(super) fn append(
             .try_into()?,
         actor: "local-owner".into(),
         action: None,
+        basis: vec![],
         save: Some(BodySave {
             receipt: r.clone(),
             doc: q.doc.clone(),
@@ -268,6 +272,8 @@ pub(super) fn record(
     doc: Id,
     mut event: Event,
     deadline: Option<Permit>,
+    basis: Vec<evidence::Basis>,
+    expected: Option<u64>,
 ) -> Result<u64> {
     let tx = db.begin_write()?;
     let m = get::<Meta>(&tx, META, "workspace")?.context("缺少工作区")?;
@@ -278,6 +284,17 @@ pub(super) fn record(
     let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
     let snapshot = db.begin_read()?;
     let mut h = History::replay(&snapshot, None)?;
+    if !basis.is_empty()
+        && matches!(
+            &event,
+            Event::Share(_) | Event::Approve(_) | Event::Decide(_)
+        )
+    {
+        ensure!(expected == Some(h.seq), "预览已过期，请重新核对");
+    }
+    if matches!(&event, Event::Share(_) | Event::Decide(_)) {
+        ensure!(expected.is_none_or(|seq| seq == h.seq), "请求版本已过期");
+    }
     if let Event::Evidence(edit) = &event {
         ensure!(
             m.schema == 4 && edit.generation == identity.generation && edit.anchor.document == doc,
@@ -355,6 +372,19 @@ pub(super) fn record(
     if let Some(id) = created(&event)? {
         put(&tx, IDS, id.as_str(), &doc)?;
     }
+    // Submissions inherit the grant. The peer must never trigger external reads.
+    let basis = if let Event::Submit(c) = &event {
+        h.pins
+            .get(&c.grant)
+            .map(|(_, _, b)| b.clone())
+            .unwrap_or_default()
+    } else {
+        basis
+    };
+    ensure!(basis == h.required(doc, &event)?, "证据已变化或未核验");
+    if !basis.is_empty() {
+        ensure!(deadline.as_ref().is_some_and(Permit::valid), "核验已过期");
+    }
     h.action(identity, doc, event.clone(), false, m.schema)?;
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
@@ -374,6 +404,7 @@ pub(super) fn record(
         actor: author(&event),
         save: None,
         action: Some((identity, doc, event)),
+        basis,
     };
     if let Some((_, _, e)) = &entry.action {
         ensure!(
@@ -383,7 +414,10 @@ pub(super) fn record(
         );
     }
     write_entry(&tx, &entry)?;
-    if guarded || matches!(entry.action, Some((_, _, Event::Approve(_)))) && deadline.is_some() {
+    if !entry.basis.is_empty()
+        || guarded
+        || matches!(entry.action, Some((_, _, Event::Approve(_)))) && deadline.is_some()
+    {
         ensure!(deadline.as_ref().is_some_and(Permit::valid), "授权失效")
     }
     if let Some((_, _, Event::Cross(x))) = &entry.action {
@@ -447,7 +481,9 @@ impl History {
             tx,
             META,
             "tracking_cross",
-            &(self.access.cross.len() != self.access.cross_ended.len()),
+            &((!self.pins.is_empty()
+                && get::<Meta>(tx, META, "workspace")?.is_some_and(|m| m.schema == 4))
+                || self.access.cross.len() != self.access.cross_ended.len()),
         )?;
         for (&id, &seq) in &self.note_revisions {
             if seq == self.seq {
@@ -477,6 +513,8 @@ impl History {
         self.note_revisions.insert(target, self.seq);
     }
     fn reconcile(&mut self, generation: Id) {
+        self.update_excerpts();
+        self.expire_pins();
         let invalid = self
             .access
             .cross
@@ -557,9 +595,11 @@ impl History {
             self.evidence.apply(seq, *edit)?;
             self.seq = seq;
             self.note_revisions.insert(doc, seq);
+            self.reconcile(identity.generation);
             return Ok(());
         }
-        self.evidence.guard(&event)?;
+        // Include pre-upgrade grants when replaying a v4 workspace.
+        self.track(doc, &event)?;
         if schema >= 3 {
             let check = |id| {
                 self.versions
@@ -932,6 +972,7 @@ impl History {
                             )),
                         "资料选段格式错误"
                     );
+                    ensure!(entry.basis.is_empty(), "非法来源");
                     state.apply(save, identity, tx)?
                 }
                 (None, Some((binding, doc, event))) if binding == identity => {
@@ -946,6 +987,10 @@ impl History {
                             .cross_inputs(&event)
                             .all(|x| (x.issued..x.expires).contains(&(entry.millis / 1000))),
                         "授权时间不符"
+                    );
+                    ensure!(
+                        entry.basis == state.required(doc, &event)?,
+                        "审核记录不一致"
                     );
                     state.action(identity, doc, event, true, entry.schema)?
                 }
@@ -993,7 +1038,7 @@ pub(super) fn rebuild(db: &Database) -> Result<()> {
         &tx,
         META,
         "tracking_cross",
-        &(state.access.cross.len() != state.access.cross_ended.len()),
+        &(!state.pins.is_empty() || state.access.cross.len() != state.access.cross_ended.len()),
     )?;
     for (id, owner) in &state.snapshot.owners {
         put(&tx, IDS, id.as_str(), owner)?;

@@ -72,6 +72,7 @@ impl NoteService {
         let live = self.live.lock().unwrap();
         let mut h = self.store.history(as_of)?;
         live.freeze(&mut h);
+        self.requests.freeze(&mut h);
         Ok(h)
     }
     /// Local owner search only. Intentionally absent from peer and MCP APIs.
@@ -84,6 +85,7 @@ impl NoteService {
                 // This query uses the durable generation cut for candidates.
                 let inherited = history.access.candidates.frozen.clone();
                 live.freeze(history);
+                self.requests.freeze(history);
                 history.access.candidates.frozen = inherited;
             },
             query,

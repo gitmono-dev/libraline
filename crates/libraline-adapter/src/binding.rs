@@ -198,6 +198,45 @@ impl Bound {
     }
 }
 
+/// Single use. Only a complete object resolution can create a proof.
+/// Never serialize, clone, or hand an observation to a peer.
+pub struct Observation {
+    reference: libraline_core::evidence::EvidenceRef,
+    generation: Id,
+    valid: Arc<AtomicBool>,
+    start: std::time::Instant,
+}
+impl Observation {
+    pub fn matches(&self, r: &libraline_core::evidence::EvidenceRef, generation: Id) -> bool {
+        self.live() && self.generation == generation && &self.reference == r
+    }
+    pub fn live(&self) -> bool {
+        self.valid.load(Ordering::Acquire)
+            && self.start.elapsed() < std::time::Duration::from_secs(15)
+    }
+}
+impl Bound {
+    pub fn observe(&self, r: &libraline_core::evidence::EvidenceRef) -> Result<Observation> {
+        let start = std::time::Instant::now();
+        let scope = self.selection.scope();
+        if scope.task != r.anchor() {
+            return Err(Failure::Changed);
+        }
+        if self.selection.is_libra() {
+            // Partial, mutable session pages cannot authorize a decision.
+            self.libra_resolve(r)?;
+        } else {
+            self.git_resolve(r)?;
+        }
+        self.selection.check()?;
+        Ok(Observation {
+            reference: r.clone(),
+            generation: scope.workspace_generation,
+            valid: self.selection.valid.clone(),
+            start,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

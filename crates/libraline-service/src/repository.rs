@@ -7,12 +7,37 @@ use libraline_core::evidence::Anchor;
 use std::{path::Path, sync::Mutex};
 
 #[derive(Default)]
-pub(crate) struct Requests(Mutex<Option<(Scope, Cancel)>>);
+pub(crate) struct Requests(Mutex<Option<(Scope, Cancel)>>, Mutex<Registry>);
+use libraline_adapter::binding::Bound;
+use libraline_core::{Id, access::Event};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+#[derive(Default)]
+struct Registry {
+    sources: std::collections::BTreeMap<Id, (Arc<Bound>, Cancel)>,
+    epoch: Arc<()>,
+    #[cfg(test)]
+    pause: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+}
 impl Requests {
+    pub(crate) fn epoch(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.1.lock().unwrap().epoch)
+    }
+    pub(crate) fn freeze(&self, h: &mut libraline_store::journal::History) {
+        let r = self.1.lock().unwrap();
+        h.freeze_sources(|id| r.sources.contains_key(&id));
+    }
     pub fn cancel(&self) {
         if let Some((_, handle)) = self.0.lock().unwrap().take() {
             handle.revoke()
         }
+        let mut r = self.1.lock().unwrap();
+        for (_, (_, c)) in std::mem::take(&mut r.sources) {
+            c.revoke();
+        }
+        r.epoch = Arc::new(());
     }
     fn choose(
         &self,
@@ -112,8 +137,20 @@ impl crate::NoteService {
     ) -> Result<Selection> {
         self.requests.choose(self, path, libra, task, request)
     }
+    pub fn invalidate_repository(&self, id: Id) {
+        {
+            let mut registry = self.requests.1.lock().unwrap();
+            if let Some((_, c)) = registry.sources.remove(&id) {
+                c.revoke();
+            } else {
+                return;
+            }
+        }
+        self.freeze_revoked_sources()
+    }
     pub fn cancel_repository(&self) {
-        self.requests.cancel()
+        self.requests.cancel();
+        self.freeze_revoked_sources();
     }
     /// Only publish directly to the owner view. This closure runs under
     /// the delivery barrier and must not call back into the service.
@@ -123,6 +160,114 @@ impl crate::NoteService {
         action: impl FnOnce() -> T,
     ) -> Result<T> {
         self.requests.publish(self, selection, action)
+    }
+}
+
+impl crate::NoteService {
+    pub fn register_repository(&self, source: Bound) -> Result<Arc<Bound>> {
+        let source = Arc::new(source);
+        self.store
+            .with_guarded_history(
+                || self.requests.0.lock().unwrap(),
+                |current, h| {
+                    let (scope, c) = current.as_ref().ok_or(Failure::Denied)?;
+                    if *scope != source.selection().scope() || !c.owns(source.selection()) {
+                        return Err(Failure::Changed);
+                    }
+                    check(self, *scope, h)?;
+                    source.selection().check()?;
+                    let mut registry = self.requests.1.lock().unwrap();
+                    registry
+                        .sources
+                        .insert(source.binding().id, (source.clone(), c.clone()));
+                    current.take();
+                    Ok(source)
+                },
+            )
+            .map_err(|_| Failure::Unavailable)?
+    }
+    pub fn edit_evidence(&self, edit: libraline_core::access::EvidenceEdit) -> anyhow::Result<u64> {
+        let doc = edit.anchor.document;
+        let seq = self.store.record(doc, Event::Evidence(Box::new(edit)))?;
+        self.changed();
+        Ok(seq)
+    }
+    pub(crate) fn verified_record(
+        &self,
+        doc: Id,
+        event: Event,
+        previous: Option<libraline_store::Permit>,
+    ) -> anyhow::Result<u64> {
+        self.verified_at(doc, event, previous, None)
+    }
+    pub(crate) fn verified_at(
+        &self,
+        doc: Id,
+        event: Event,
+        previous: Option<libraline_store::Permit>,
+        expected: Option<u64>,
+    ) -> anyhow::Result<u64> {
+        use anyhow::Context;
+        let h = self.store.history(None)?;
+        let basis = h.required(doc, &event)?;
+        if matches!(event, Event::Approve(_) | Event::Share(_)) && !basis.is_empty() {
+            anyhow::ensure!(expected == Some(h.seq), "请重新核对委派依据");
+        }
+        if matches!(event, Event::Decide(_)) {
+            anyhow::ensure!(
+                expected.map_or(basis.is_empty(), |seq| seq == h.seq),
+                "决定依据已变化，请重新预览"
+            );
+        }
+        if basis.is_empty() {
+            return self
+                .store
+                .record_observed(doc, event, previous, basis, expected, vec![]);
+        }
+        let start = Instant::now();
+        let end = start + Duration::from_secs(15);
+        let epoch = Arc::downgrade(&self.requests.1.lock().unwrap().epoch);
+        let mut proofs = vec![];
+        for b in &basis {
+            for (_, reference) in h.evidence.active(b.document, b.task) {
+                anyhow::ensure!(Instant::now() < end, "核验已过期");
+                let binding = reference.binding().context("手填引用无法核验")?;
+                let source = self
+                    .requests
+                    .1
+                    .lock()
+                    .unwrap()
+                    .sources
+                    .get(&binding.id)
+                    .context("请重新关联来源")?
+                    .0
+                    .clone();
+                proofs.push(
+                    source
+                        .observe(reference)
+                        .inspect_err(|_| self.invalidate_repository(binding.id))?,
+                );
+            }
+        }
+        #[cfg(test)]
+        {
+            let pause = self.requests.1.lock().unwrap().pause.take();
+            if let Some(p) = pause {
+                p.0.send(())?;
+                p.1.recv_timeout(Duration::from_secs(12))?;
+            }
+        }
+        let permit = libraline_store::Permit {
+            deadline: end,
+            connected: Box::new(move || {
+                epoch.strong_count() > 0
+                    && previous
+                        .as_ref()
+                        .is_none_or(|p| Instant::now() < p.deadline && (p.connected)())
+            }),
+        };
+        self.store
+            .record_observed(doc, event, Some(permit), basis, expected, proofs)
     }
 }
 
@@ -170,4 +315,38 @@ fn ll37_cancel_and_replay_cannot_publish() -> anyhow::Result<()> {
     assert!(pending.check().is_err());
     assert!(requests.publish(&s, &pending, || panic!()).is_err());
     Ok(())
+}
+
+#[cfg(test)]
+impl crate::NoteService {
+    pub(crate) fn interrupt_verification(&self, f: impl FnOnce() -> anyhow::Result<u64> + Send) {
+        let (signal, waiting) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        self.requests.1.lock().unwrap().pause = Some((signal, paused));
+        std::thread::scope(|scope| {
+            let job = scope.spawn(f);
+            waiting
+                .recv_timeout(Duration::from_secs(10))
+                .expect("verification barrier");
+            self.lock_access();
+            resume.send(()).unwrap();
+            assert!(job.join().unwrap().is_err());
+        });
+    }
+}
+
+#[cfg(test)]
+impl crate::NoteService {
+    pub(crate) fn race_shares(&self, f: impl Fn() -> anyhow::Result<Id> + Sync) {
+        let (signal, waiting) = std::sync::mpsc::channel();
+        let (resume, paused) = std::sync::mpsc::channel();
+        self.requests.1.lock().unwrap().pause = Some((signal, paused));
+        std::thread::scope(|scope| {
+            let job = scope.spawn(&f);
+            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+            f().unwrap();
+            resume.send(()).unwrap();
+            assert!(job.join().unwrap().is_err());
+        });
+    }
 }

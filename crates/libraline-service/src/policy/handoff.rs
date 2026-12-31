@@ -77,12 +77,13 @@ impl Handoff {
             "交接对象不一致"
         );
         ensure!(g.issued < self.expires(), "交接预览已到期");
+        paired.evidence_seq = self.preview.evidence_seq;
         paired.requested = paired.requested.min(self.expires());
         g.clips = self.clips().to_vec();
         g.handoff = true;
         paired.clamp();
         paired.options.clear();
-        paired.seal = Some((self.scope.clone(), self.markdown()));
+        paired.seal = Some(Box::new((self.scope.clone(), self.markdown())));
         Ok(paired)
     }
 }
@@ -94,7 +95,11 @@ impl Live {
         scope: &Arc<()>,
         text: &str,
     ) -> Result<()> {
-        ensure!(!h.evidence.has_history(), "证据审核尚未启用");
+        ensure!(
+            h.required(g.document, &Event::Approve(g.clone()))?
+                .is_empty(),
+            "证据交接尚未启用"
+        );
         let d = h.snapshot.docs.get(&g.document).context("无原文")?;
         let v = &h.versions[&g.document];
         ensure!(
@@ -126,7 +131,8 @@ impl NoteService {
         self.disconnect(&peer);
         let mut preview = result?;
         let live = self.live.lock().unwrap();
-        let h = self.store.history(None)?;
+        let mut h = self.store.history(None)?;
+        self.requests.freeze(&mut h);
         let v = &h.versions[&doc];
         ensure!(!h.access.stopped(task), "请先重启任务");
         preview.grant.handoff = true;
@@ -148,6 +154,7 @@ impl NoteService {
                     .iter()
                     .all(|id| {
                         live.shares.contains(id)
+                            && !h.access.withdrawn.contains(id)
                             && h.recall.as_ref().is_some_and(|rows| rows.contains_key(id))
                     })
             }));

@@ -24,7 +24,7 @@ pub struct Confirmation {
 pub enum Intent {
     Review(Box<Card>, Action),
     Transition(u64, Change),
-    Share(Box<Card>, Id, u64, Option<String>),
+    Share(Box<Card>, Id, (u64, u64), Option<String>),
 }
 impl Confirmation {
     pub fn label(&self) -> &'static str {
@@ -229,12 +229,13 @@ impl Desktop {
             .into_iter()
             .find(|c| c.child.id == proposal && !c.stale && c.reviews.len() == version)
             .ok_or(Error::Stale)?;
+        let seq = self.board.current.as_ref().ok_or(Error::Stale)?.seq;
         let value = card.decision().ok_or(Error::Stale)?.text.clone();
         self.show_field(None, None, value, cx);
         self.field.as_mut().unwrap().review = Some(Confirmation {
             document,
             task,
-            intent: Intent::Share(Box::new(card), target, rev, None),
+            intent: Intent::Share(Box::new(card), target, (rev, seq), None),
         });
         Ok(())
     }
@@ -335,7 +336,7 @@ impl Desktop {
         }
         self.status = match &confirmation.intent {
             Intent::Share(card, target, rev, _) => {
-                match owner.share(doc, card, *target, *rev, value) {
+                match owner.share_at(doc, card, *target, rev.0, value, Some(rev.1)) {
                     Ok(_) => "已批准摘要。请在新委派中明确选入".into(),
                     Err(e) => format!("未分享，请重新核对 · {e:#}"),
                 }
@@ -819,7 +820,9 @@ impl Desktop {
                 previous: prior.map(|d| d.version),
                 change,
             };
-            owner.decide(doc, command).map_err(|_| Error::Stale)?;
+            owner
+                .decide_at(doc, command, Some(b.seq))
+                .map_err(|_| Error::Stale)?;
         }
         self.field = None;
         self.board.current = owner.history(None).ok();

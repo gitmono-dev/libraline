@@ -602,6 +602,8 @@ enum Work {
         identity: Identity,
         doc: Id,
         event: Box<libraline_core::access::Event>,
+        basis: Vec<journal::evidence::Basis>,
+        expected: Option<u64>,
         deadline: Option<Permit>,
         reply: mpsc::Sender<Result<u64>>,
     },
@@ -821,13 +823,17 @@ impl Store {
                             identity,
                             doc,
                             event,
+                            basis,
+                            expected,
                             deadline,
                             reply,
                         } => {
                             let result = if halted.load(Ordering::Acquire) {
                                 Err(anyhow::anyhow!("写入故障"))
                             } else {
-                                journal::record(&writer, identity, doc, *event, deadline)
+                                journal::record(
+                                    &writer, identity, doc, *event, deadline, basis, expected,
+                                )
                             };
                             if result.as_ref().is_err_and(fatal) {
                                 halted.store(true, Ordering::Release);
@@ -993,6 +999,43 @@ impl Store {
         event: libraline_core::access::Event,
         deadline: Option<Permit>,
     ) -> Result<u64> {
+        self.record_observed(doc, event, deadline, vec![], None, vec![])
+    }
+    pub fn record_observed(
+        &self,
+        doc: Id,
+        event: libraline_core::access::Event,
+        deadline: Option<Permit>,
+        basis: Vec<journal::evidence::Basis>,
+        expected: Option<u64>,
+        proofs: Vec<libraline_adapter::binding::Observation>,
+    ) -> Result<u64> {
+        let deadline = if basis.is_empty() {
+            ensure!(proofs.is_empty(), "意外观测");
+            deadline
+        } else {
+            let h = self.history(None)?;
+            ensure!(h.required(doc, &event)? == basis, "证据已改变");
+            let mut proof = proofs.iter();
+            for b in &basis {
+                for (_, r) in h.evidence.active(b.document, b.task) {
+                    ensure!(
+                        r.anchor().revision.get() == b.revision
+                            && proof
+                                .next()
+                                .is_some_and(|p| p.matches(r, self.identity.generation)),
+                        "来源未经核验"
+                    );
+                }
+            }
+            ensure!(proof.next().is_none(), "观测不匹配");
+            let permit = deadline.context("核验期限缺失")?;
+            Some(Permit {
+                deadline: permit.deadline,
+                connected: Box::new(move || permit.valid() && proofs.iter().all(|p| p.live())),
+            })
+        };
+
         let (reply, rx) = mpsc::channel();
         self.sender
             .as_ref()
@@ -1001,6 +1044,8 @@ impl Store {
                 identity: self.identity,
                 doc,
                 event: Box::new(event),
+                basis,
+                expected,
                 deadline,
                 reply,
             })

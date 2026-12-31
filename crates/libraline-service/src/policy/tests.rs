@@ -2961,3 +2961,638 @@ fn ll36_v4_cross_index_and_termination() -> Result<()> {
     assert!(!s.owner_memory("")?.is_empty());
     Ok(())
 }
+
+#[test]
+fn ll42_evidence_barriers_and_replay() -> Result<()> {
+    use libraline_core::{
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::{Algorithm, Anchor, EvidenceRef, Oid, Origin, Target},
+        memory::{DecisionChange, OwnerDecision},
+    };
+    use std::{num::NonZeroU64, path::Path, process::Command};
+    fn git(path: &Path, args: &[&str]) -> String {
+        let out = Command::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
+            .env_clear()
+            .env("HOME", path.parent().unwrap())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(path)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    let repo = tempdir()?;
+    let root = repo.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+    let oid = Oid::new(Algorithm::Sha1, git(&root, &["rev-parse", "HEAD"]))?;
+    for point in [
+        "decide",
+        "cross",
+        "detach",
+        "review",
+        "revoke",
+        "missing",
+        "approving",
+        "lock_share",
+        "late_cancel",
+    ] {
+        let dir = tempdir()?;
+        let s = NoteService::create_for(dir.path(), true)?;
+        let f = cross_fixture(&s)?;
+        let anchor = Anchor {
+            document: f.source,
+            block: f.k,
+            revision: NonZeroU64::MIN,
+        };
+        let generation = s.identity().generation;
+        let source =
+            s.register_repository(s.choose_repository(&root, false, anchor, 1)?.bind()?)?;
+        let id = fresh()?;
+        let attach = EvidenceEdit {
+            request: fresh()?,
+            generation,
+            anchor,
+            expected: 0,
+            change: EvidenceChange::Attach {
+                project: fresh()?,
+                reference: Box::new(EvidenceRef::V1 {
+                    id,
+                    anchor,
+                    observed_utc_ms: NonZeroU64::MIN,
+                    origin: Origin::Observed {
+                        binding: source.binding().clone(),
+                        target: Box::new(Target::Commit { oid: oid.clone() }),
+                    },
+                }),
+            },
+        };
+        s.edit_evidence(attach.clone())?;
+        let h = s.history(None)?;
+        assert!(
+            h.access
+                .current_decision(f.decision, generation, &h.versions[&f.source])
+                .is_none()
+        );
+        let cmd = OwnerDecision {
+            id: f.decision,
+            generation,
+            previous: Some(h.access.decisions[&f.decision].last().unwrap().version),
+            change: DecisionChange::Confirm {
+                source: f.block,
+                revision: 1,
+                dependencies: [(f.k, 1)].into(),
+                summary: "核验固定版本".into(),
+                scope: "客户端".into(),
+            },
+        };
+        assert!(
+            s.store
+                .record(f.source, Event::Decide(Box::new(cmd.clone())))
+                .is_err()
+        );
+        if point == "decide" {
+            s.interrupt_verification(|| s.decide_at(f.source, cmd.clone(), Some(h.seq)));
+            assert_eq!(h.seq, s.history(None)?.seq);
+            s.edit_evidence(EvidenceEdit {
+                request: fresh()?,
+                generation,
+                anchor,
+                expected: 1,
+                change: EvidenceChange::Detach(id),
+            })?;
+            assert!(s.decide_at(f.source, cmd.clone(), Some(h.seq)).is_err());
+            assert!(s.decide(f.source, cmd).is_err());
+            continue;
+        }
+        git(&root, &["commit", "--allow-empty", "-m", "advance"]);
+        s.decide_at(f.source, cmd, Some(h.seq))?;
+        let preview = f.preview(&s)?;
+        let x = preview.record.id;
+        if point == "cross" {
+            s.interrupt_verification(|| s.approve_cross(&preview));
+            assert!(!s.history(None)?.access.cross.contains_key(&x));
+            continue;
+        }
+        if point == "late_cancel" {
+            assert!(s.activate_cross(&preview, || s.requests.cancel()).is_err());
+            assert!(!s.live.lock().unwrap().cross.contains_key(&x));
+            assert!(s.store.history(None)?.access.cross_ended.contains_key(&x));
+            assert!(!preview.lease.valid());
+            continue;
+        }
+        s.approve_cross(&preview)?;
+        if point == "lock_share" {
+            let target = s.history(None)?.snapshot.docs[&f.source]
+                .blocks
+                .iter()
+                .find(|b| b.id != f.k && matches!(b.content.kind, Kind::Task { .. }))
+                .unwrap()
+                .id;
+            let first = proposal(&s, &s.register_peer()?, f.source, f.k)?["first"].clone();
+            s.review(
+                f.source,
+                &first,
+                3,
+                libraline_core::review::Action::Accept,
+                "确认".into(),
+            )?;
+            let h = s.history(None)?;
+            let card = h
+                .access
+                .card(first.child.id, &h.versions[&f.source])
+                .unwrap();
+            let share = s.share_at(f.source, &card, target, 1, "限定摘要".into(), Some(h.seq))?;
+            assert!(s.share_enabled(share));
+            assert!(
+                s.handoff(f.source, target)?
+                    .options()
+                    .iter()
+                    .any(|c| c.block == share)
+            );
+            s.lock_access();
+            assert!(!s.share_enabled(share));
+            assert!(
+                s.handoff(f.source, target)?
+                    .options()
+                    .iter()
+                    .all(|c| c.block != share)
+            );
+            assert!(
+                s.preview(&s.register_peer()?, f.source, target)?
+                    .options()
+                    .iter()
+                    .all(|c| c.block != share)
+            );
+            continue;
+        }
+        if point == "approving" {
+            let peer = s.register_peer()?;
+            let preview = s.preview(&peer, f.source, f.k)?;
+            assert!(s.bind_approval(preview, || s.cancel_repository()).is_err());
+            assert!(!s.connected(&peer));
+            continue;
+        }
+        if point == "revoke" || point == "missing" {
+            let peer = s.register_peer()?;
+            let cards = proposal(&s, &peer, f.source, f.k)?;
+            if point == "missing" {
+                let backup = root.join("disabled");
+                std::fs::rename(root.join(".git"), &backup)?;
+                let result = s.review(
+                    f.source,
+                    &cards["first"],
+                    3,
+                    libraline_core::review::Action::Accept,
+                    "核对".into(),
+                );
+                std::fs::rename(backup, root.join(".git"))?;
+                assert!(result.is_err());
+                assert!(
+                    s.review(
+                        f.source,
+                        &cards["first"],
+                        3,
+                        libraline_core::review::Action::Accept,
+                        "核对".into()
+                    )
+                    .is_err()
+                );
+            } else {
+                s.cancel_repository();
+            }
+            let free = s.register_peer()?;
+            proposal(&s, &free, f.target, f.b2)?;
+            let rev = s.history(None)?.note_revisions[&f.target];
+            let now = s.transition(
+                f.target,
+                f.b2,
+                rev,
+                libraline_core::workflow::Change::Pause,
+                "暂停".into(),
+            )?;
+            assert!(
+                now.access
+                    .card(cards["first"].child.id, &now.versions[&f.source])
+                    .unwrap()
+                    .stale
+            );
+            assert!(
+                s.handoff(f.source, f.k)?
+                    .options()
+                    .iter()
+                    .all(|c| c.block != cards["first"].child.id)
+            );
+            assert!(now.cross_current(x, generation).is_none());
+            assert!(
+                now.access
+                    .current_decision(f.decision, generation, &now.versions[&f.source])
+                    .is_none()
+            );
+            assert!(
+                s.contribute(&peer, cards["first"].child.submission.clone())
+                    .is_err()
+            );
+            continue;
+        }
+        if point == "review" {
+            let peer = s.register_peer()?;
+            let cards = proposal(&s, &peer, f.source, f.k)?;
+            let before = s.history(None)?.seq;
+            s.interrupt_verification(|| {
+                s.review(
+                    f.source,
+                    &cards["first"],
+                    3,
+                    libraline_core::review::Action::Accept,
+                    "核对".into(),
+                )
+            });
+            assert!(
+                !s.history(None)?
+                    .access
+                    .reviews
+                    .contains_key(&cards["first"].child.id)
+            );
+            assert!(s.history(None)?.seq >= before);
+            continue;
+        }
+        let peer = s.register_peer()?;
+        let others = proposal(&s, &peer, f.target, f.b2)?;
+        let writer = s.register_peer()?;
+        let cards = proposal(&s, &writer, f.source, f.k)?;
+        s.review(
+            f.source,
+            &cards["first"],
+            3,
+            libraline_core::review::Action::Changes,
+            "修订".into(),
+        )?;
+        let reply = s.history(None)?.access.reviews[&cards["first"].child.id][0]
+            .reply
+            .unwrap();
+        let reader = s.register_peer()?;
+        let mut old = s.preview(&reader, f.source, f.k)?;
+        old.toggle(old.options().iter().position(|c| c.block == reply).unwrap())?;
+        s.edit_evidence(EvidenceEdit {
+            request: fresh()?,
+            generation,
+            anchor,
+            expected: 1,
+            change: EvidenceChange::Detach(id),
+        })?;
+        let h = s.history(None)?;
+        assert!(s.approve(old).is_err());
+        assert!(
+            s.preview(&reader, f.source, f.k)?
+                .options()
+                .iter()
+                .all(|c| c.block != reply)
+        );
+        assert!(h.access.cross_ended.contains_key(&x));
+        assert!(
+            h.access
+                .current_decision(f.decision, generation, &h.versions[&f.source])
+                .is_none()
+        );
+        s.review(
+            f.target,
+            &others["first"],
+            1,
+            libraline_core::review::Action::Accept,
+            "无关".into(),
+        )?;
+        s.edit_evidence(attach)?;
+        drop(s);
+        let s = NoteService::open(dir.path())?;
+        let h = s.history(None)?;
+        assert!(h.access.cross_ended.contains_key(&x));
+        assert!(
+            h.access
+                .current_decision(f.decision, generation, &h.versions[&f.source])
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ll42_excerpt_replacement_undo_never_revives_approval() -> Result<()> {
+    let dir = tempdir()?;
+    let s = NoteService::create_for(dir.path(), true)?;
+    let (mut w, v, doc, a, b) = fixture(&s)?;
+    let file = dir.path().canonicalize()?.join("adr.md");
+    let mut target = a;
+    let mut first = None;
+    for (rev, text) in [(2, "仅计数"), (3, "禁用")] {
+        std::fs::write(&file, text)?;
+        let p = libraline_core::source::Preview::read(&file)?;
+        let lines = p.lines(1, 1)?;
+        let staged = w.stage_excerpt(v, rev, target, p.confirm(lines)?)?;
+        let receipt = s
+            .submit(s.prepare(staged.session(), Default::default())?)?
+            .recv_blocking()??;
+        w.publish_excerpt(staged, receipt.revision)?;
+        let h = s.history(None)?;
+        let basis = h.basis(doc, a)?.unwrap();
+        target = *basis.excerpts.keys().next().unwrap();
+        assert!(h.basis(doc, b)?.is_none());
+        if rev == 2 {
+            let peer = s.register_peer()?;
+            first = Some(proposal(&s, &peer, doc, a)?["first"].clone());
+        }
+    }
+    let old = first.unwrap();
+    assert!(
+        s.review(
+            doc,
+            &old,
+            4,
+            libraline_core::review::Action::Accept,
+            "旧提案".into()
+        )
+        .is_err()
+    );
+    w.history_step(v, 4, true)?;
+    save_view(&s, &mut w, v)?;
+    drop(s);
+    let s = NoteService::open(dir.path())?;
+    let h = s.history(None)?;
+    assert!(
+        h.access
+            .card(old.child.id, &h.versions[&doc])
+            .unwrap()
+            .stale
+    );
+    assert!(h.access.ended.contains(&old.child.grant));
+    Ok(())
+}
+
+#[test]
+fn ll42_indirect_share_depends_on_source_excerpt() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Propose, Submission},
+        review::Action,
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create_for(dir.path(), true)?;
+    let (mut w, v, doc, a, b) = fixture(&s)?;
+    let file = dir.path().canonicalize()?.join("adr.md");
+    std::fs::write(&file, "仅计数")?;
+    let p = libraline_core::source::Preview::read(&file)?;
+    let lines = p.lines(1, 1)?;
+    let staged = w.stage_excerpt(v, 2, a, p.confirm(lines)?)?;
+    let receipt = s
+        .submit(s.prepare(staged.session(), Default::default())?)?
+        .recv_blocking()??;
+    w.publish_excerpt(staged, receipt.revision)?;
+    w.edit(
+        v,
+        3,
+        vec![Edit::Insert(
+            libraline_core::Slot {
+                parent: Some(a),
+                index: 0,
+            },
+            Content {
+                kind: Kind::Task { done: false },
+                ..Content::from("第三个任务")
+            },
+        )],
+    )?;
+    let third = w
+        .session(v)?
+        .doc()
+        .blocks
+        .iter()
+        .find(|b| b.content.body.plain() == "第三个任务")
+        .unwrap()
+        .id;
+    save_view(&s, &mut w, v)?;
+    let writer = s.register_peer()?;
+    let first = proposal(&s, &writer, doc, a)?["first"].clone();
+    let h = s.history(None)?;
+    assert!(h.basis(doc, third)?.is_none());
+    assert_eq!(h.basis(doc, a)?.unwrap().excerpts.len(), 1);
+    assert!(s.deliver(&writer, |_, _| ()).is_none());
+    s.review(doc, &first, 4, Action::Accept, "计数".into())?;
+    let h = s.history(None)?;
+    let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
+    let share = s.share_at(doc, &accepted, b, 1, "仅计数".into(), Some(h.seq))?;
+    let peer = s.register_peer()?;
+    let mut preview = s.preview(&peer, doc, b)?;
+    preview.toggle(
+        preview
+            .options()
+            .iter()
+            .position(|c| c.block == share)
+            .unwrap(),
+    )?;
+    preview.toggle_write();
+    let g = preview.grant().clone();
+    s.approve(preview)?;
+    let proposal = s.contribute(
+        &peer,
+        Submission::Propose(Propose {
+            block_id: b,
+            expected_rev: 1,
+            suggestion: "计数".into(),
+            next_step: "检查".into(),
+            op_id: format!("{}.indirect", g.id),
+            read_set: g.vector(),
+            dependency_vector: g.vector(),
+        }),
+    )?;
+    let h = s.history(None)?;
+    let card = h.access.card(proposal, &h.versions[&doc]).unwrap();
+    s.review(doc, &card, 4, Action::Accept, "继续".into())?;
+    let h = s.history(None)?;
+    let approved = h.access.card(proposal, &h.versions[&doc]).unwrap();
+    let second = s.share_at(doc, &approved, third, 1, "下游摘要".into(), Some(h.seq))?;
+    let h = s.history(None)?;
+    let pins = h.required(doc, &Event::Share(h.access.shares[&second].clone()))?;
+    assert!(
+        pins.iter()
+            .any(|pin| pin.task == a && !pin.excerpts.is_empty())
+    );
+    let excerpt = *h.basis(doc, a)?.unwrap().excerpts.keys().next().unwrap();
+    std::fs::write(&file, "撤下")?;
+    let p = libraline_core::source::Preview::read(&file)?;
+    let lines = p.lines(1, 1)?;
+    w.edit(v, 4, vec![Edit::UpdateExcerpt(excerpt, p.confirm(lines)?)])?;
+    save_view(&s, &mut w, v)?;
+    let h = s.history(None)?;
+    assert!(h.access.withdrawn.contains(&second));
+    assert!(
+        h.access
+            .card(first.child.id, &h.versions[&doc])
+            .unwrap()
+            .stale
+    );
+    drop(s);
+    let s = NoteService::open(dir.path())?;
+    let h = s.history(None)?;
+    assert!(h.access.card(proposal, &h.versions[&doc]).unwrap().stale);
+    Ok(())
+}
+
+#[test]
+fn ll42_last_excerpt_undo_preserves_empty_version() -> Result<()> {
+    use libraline_core::memory::{DecisionChange, OwnerDecision};
+    let dir = tempdir()?;
+    let s = NoteService::create_for(dir.path(), true)?;
+    let mut f = cross_fixture(&s)?;
+    let file = dir.path().canonicalize()?.join("adr.md");
+    std::fs::write(&file, "计数")?;
+    let p = libraline_core::source::Preview::read(&file)?;
+    let lines = p.lines(1, 1)?;
+    let staged = f.w.stage_excerpt(f.from, 3, f.k, p.confirm(lines)?)?;
+    let receipt = s
+        .submit(s.prepare(staged.session(), Default::default())?)?
+        .recv_blocking()??;
+    f.w.publish_excerpt(staged, receipt.revision)?;
+    let h = s.history(None)?;
+    let cmd = OwnerDecision {
+        id: f.decision,
+        previous: Some(h.access.decisions[&f.decision][0].version),
+        generation: s.identity().generation,
+        change: DecisionChange::Confirm {
+            source: f.block,
+            revision: 1,
+            dependencies: [(f.k, 1)].into(),
+            summary: "新版".into(),
+            scope: "客户端".into(),
+        },
+    };
+    assert!(s.decide(f.source, cmd.clone()).is_err());
+    f.w.history_step(f.from, 4, true)?;
+    save_view(&s, &mut f.w, f.from)?;
+    drop(s);
+    let s = NoteService::open(dir.path())?;
+    let basis = s.history(None)?.basis(f.source, f.k)?.unwrap();
+    assert!(basis.excerpts.is_empty() && basis.excerpt_version > h.seq);
+    assert!(s.decide(f.source, cmd.clone()).is_err());
+    assert!(s.decide_at(f.source, cmd.clone(), Some(h.seq)).is_err());
+    s.decide_at(f.source, cmd, Some(s.history(None)?.seq))?;
+    Ok(())
+}
+
+#[test]
+fn ll42_upgrade_and_old_preview_do_not_rebind() -> Result<()> {
+    let old = tempdir()?;
+    let v4 = tempdir()?;
+    let s = NoteService::create(old.path())?;
+    let (mut w, v, doc, a, _) = fixture(&s)?;
+    let prior = proposal(&s, &s.register_peer()?, doc, a)?["first"].clone();
+    drop(s);
+    NoteService::upgrade_evidence(old.path(), v4.path())?;
+    let s = NoteService::open(v4.path())?;
+    let peer = s.register_peer()?;
+    let preview = s.preview(&peer, doc, a)?;
+    let file = old.path().canonicalize()?.join("adr.md");
+    std::fs::write(&file, "仅计数")?;
+    let p = libraline_core::source::Preview::read(&file)?;
+    let lines = p.lines(1, 1)?;
+    let staged = w.stage_excerpt(v, 2, a, p.confirm(lines)?)?;
+    let receipt = s
+        .submit(s.prepare(staged.session(), Default::default())?)?
+        .recv_blocking()??;
+    w.publish_excerpt(staged, receipt.revision)?;
+    let h = s.history(None)?;
+    assert!(
+        h.access
+            .card(prior.child.id, &h.versions[&doc])
+            .unwrap()
+            .stale
+    );
+    assert!(
+        s.review(
+            doc,
+            &prior,
+            3,
+            libraline_core::review::Action::Accept,
+            "旧".into()
+        )
+        .is_err()
+    );
+    w.history_step(v, 3, true)?;
+    save_view(&s, &mut w, v)?;
+    assert!(s.approve(preview).is_err());
+    Ok(())
+}
+
+#[test]
+fn ll42_share_must_pin_target_even_after_detach() -> Result<()> {
+    use libraline_core::{
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::{Anchor, EvidenceRef, Origin},
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create_for(dir.path(), true)?;
+    let (_, _, doc, a, b) = fixture(&s)?;
+    let first = proposal(&s, &s.register_peer()?, doc, a)?["first"].clone();
+    s.review(
+        doc,
+        &first,
+        2,
+        libraline_core::review::Action::Accept,
+        "确认".into(),
+    )?;
+    let h = s.history(None)?;
+    let card = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
+    let one = std::num::NonZeroU64::MIN;
+    let anchor = Anchor {
+        document: doc,
+        block: b,
+        revision: one,
+    };
+    let id = fresh()?;
+    for (expected, change) in [
+        (
+            0,
+            EvidenceChange::Attach {
+                project: doc,
+                reference: Box::new(EvidenceRef::V1 {
+                    id,
+                    anchor,
+                    observed_utc_ms: one,
+                    origin: Origin::Manual,
+                }),
+            },
+        ),
+        (1, EvidenceChange::Detach(id)),
+    ] {
+        s.edit_evidence(EvidenceEdit {
+            anchor,
+            request: fresh()?,
+            expected,
+            generation: s.identity().generation,
+            change,
+        })?;
+    }
+    assert!(s.share(doc, &card, b, 1, "已确认".into()).is_err());
+    assert!(
+        s.share_at(doc, &card, b, 1, "已确认".into(), Some(h.seq))
+            .is_err()
+    );
+    let seq = s.history(None)?.seq;
+    s.race_shares(|| s.share_at(doc, &card, b, 1, "已确认".into(), Some(seq)));
+    assert_eq!(s.history(None)?.seq, seq + 1);
+    Ok(())
+}

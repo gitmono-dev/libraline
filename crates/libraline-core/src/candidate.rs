@@ -333,6 +333,7 @@ impl Access {
                     && self.children.get(&id).is_none_or(|child| {
                         let grant = &self.grants[&child.grant];
                         !self.cross_derived(v, &grant.clips)
+                            && !self.stale_evidence.contains(&child.grant)
                             && !child.stale(grant, v)
                             && self.restrictions(v, &grant.clips).is_disjoint(&self.frozen)
                     })
