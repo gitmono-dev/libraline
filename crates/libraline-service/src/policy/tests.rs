@@ -1553,3 +1553,316 @@ fn owner_search_retains_sources_and_observes_generation_cut() -> Result<()> {
     assert!(!recovered.is_empty() && recovered.iter().all(|r| r.kind == MemoryKind::Original));
     Ok(())
 }
+
+struct CrossFixture {
+    w: Workspace,
+    from: ViewId,
+    to: ViewId,
+    source: Id,
+    target: Id,
+    decision: Id,
+    block: Id,
+    k: Id,
+    b: Id,
+    b2: Id,
+    third: Id,
+    c: Id,
+}
+fn save_view(s: &NoteService, w: &mut Workspace, view: ViewId) -> Result<()> {
+    let session = w.session(view)?;
+    let receipt = s
+        .submit(s.prepare(session, Default::default())?)?
+        .recv_blocking()??;
+    w.acknowledge(session.doc().id, session.saved_revision(), receipt.revision)?;
+    Ok(())
+}
+fn cross_fixture(s: &NoteService) -> Result<CrossFixture> {
+    use libraline_core::memory::{DecisionChange, OwnerDecision};
+    let (mut w, from, source, k, _) = fixture(s)?;
+    w.edit(
+        from,
+        2,
+        vec![Edit::Insert(
+            Default::default(),
+            Content {
+                kind: Kind::Decision,
+                ..Content::from("PRIVATE 源决定")
+            },
+        )],
+    )?;
+    let block = w.session(from)?.doc().blocks[0].id;
+    save_view(s, &mut w, from)?;
+    let decision = fresh()?;
+    s.decide(
+        source,
+        OwnerDecision {
+            id: decision,
+            generation: s.identity().generation,
+            previous: None,
+            change: DecisionChange::Confirm {
+                source: block,
+                revision: 1,
+                dependencies: [(k, 1)].into(),
+                summary: "私人决定".into(),
+                scope: "客户端".into(),
+            },
+        },
+    )?;
+    let mut target_doc = |title: &str| -> Result<_> {
+        let doc = w.create(title)?;
+        let view = w.open(doc)?;
+        let task = || {
+            Edit::Insert(
+                Default::default(),
+                Content {
+                    kind: Kind::Task { done: false },
+                    ..Content::from("同名任务")
+                },
+            )
+        };
+        w.edit(view, 0, vec![task(), task()])?;
+        save_view(s, &mut w, view)?;
+        let d = w.session(view)?.doc();
+        Ok((doc, view, d.blocks[0].id, d.blocks[1].id))
+    };
+    let (target, to, b, b2) = target_doc("客户端")?;
+    let (third, _, c, _) = target_doc("无关文档")?;
+    Ok(CrossFixture {
+        w,
+        from,
+        to,
+        source,
+        target,
+        decision,
+        block,
+        k,
+        b,
+        b2,
+        third,
+        c,
+    })
+}
+impl CrossFixture {
+    fn preview(&self, s: &NoteService) -> Result<CrossPreview> {
+        s.preview_cross(
+            self.decision,
+            self.target,
+            self.b,
+            "客户端仅计数".into(),
+            None,
+        )
+    }
+    fn change(&mut self, s: &NoteService, view: ViewId, edit: Edit) -> Result<()> {
+        self.w
+            .edit(view, self.w.session(view)?.doc().revision, vec![edit])?;
+        save_view(s, &mut self.w, view)
+    }
+}
+
+#[test]
+fn cross_approval_is_an_atomic_owner_only_request() -> Result<()> {
+    let dir = tempdir()?;
+    let s = Arc::new(NoteService::create(dir.path())?);
+    let f = cross_fixture(&s)?;
+    let expired = f.preview(&s)?;
+    let counter = std::sync::atomic::AtomicU32::new(0);
+    assert!(
+        s.store
+            .record_until(
+                f.source,
+                Event::Cross(Box::new(expired.record.clone())),
+                Some(libraline_store::Permit {
+                    deadline: Instant::now() + std::time::Duration::from_secs(60),
+                    connected: Box::new(move || counter
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        == 0)
+                })
+            )
+            .is_err()
+    );
+    assert!(s.history(None)?.access.cross.is_empty());
+    let a = f.preview(&s)?;
+    let b = f.preview(&s)?;
+    let before = s.history(None)?;
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let jobs = [a, b].map(|preview| {
+        let s = s.clone();
+        let barrier = barrier.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            (s.approve_cross(&preview), preview)
+        })
+    });
+    let mut ok = jobs
+        .into_iter()
+        .map(|j| j.join().unwrap())
+        .filter(|(result, _)| result.is_ok())
+        .collect::<Vec<_>>();
+    assert_eq!(ok.len(), 1);
+    let (seq, p) = ok.pop().unwrap();
+    let seq = seq?;
+    let x = &p.record;
+    assert_eq!(seq, before.seq + 1);
+    assert_eq!(s.approve_cross(&p)?, seq);
+    let mut altered = p.clone();
+    altered.record.summary.push('改');
+    assert!(s.approve_cross(&altered).is_err());
+    assert!(
+        s.store
+            .record(f.source, Event::Cross(Box::new(altered.record)))
+            .is_err()
+    );
+    assert_eq!(s.selectable_cross(f.target, f.b)?, [x.clip()]);
+    assert!(s.selectable_cross(f.target, f.b2)?.is_empty());
+    assert!(s.selectable_cross(f.third, f.c)?.is_empty());
+    let h = s.history(None)?;
+    assert_eq!(h.seq, seq);
+    s.store.assert_direct_heads(&h)?;
+    assert_eq!(before.snapshot.docs, h.snapshot.docs);
+    assert_eq!(h.note_revisions[&f.source], seq);
+    assert_eq!(h.note_revisions[&f.target], seq);
+    assert_eq!(h.note_revisions[&f.third], before.note_revisions[&f.third]);
+    assert_eq!(h.versions[&f.source], before.versions[&f.source]);
+    assert_eq!(h.versions[&f.target].block(x.id), Some(1));
+    assert_eq!(h.versions[&f.target].block(f.k), None);
+    assert_eq!(h.versions[&f.target].block(f.block), None);
+    assert_eq!(h.cross_current(x.id, x.generation), Some(x));
+    assert_eq!(s.history(Some(seq))?.access.cross, h.access.cross);
+    assert!(s.history(Some(seq - 1))?.access.cross.is_empty());
+    for (doc, task) in [(f.target, f.b), (f.target, f.b2), (f.third, f.c)] {
+        let peer = s.register_peer()?;
+        let plan = s.preview(&peer, doc, task)?;
+        assert!(!plan.grant().clips.contains(&x.clip()));
+        s.approve(plan)?;
+        assert!(s.visible(&peer, x.id, None).is_none());
+    }
+    let out = tempdir()?;
+    let dest = tempdir()?;
+    NoteService::restore_backup(&s.backup(out.path())?, dest.path())?;
+    let other = NoteService::open(dest.path())?;
+    assert!(other.approve_cross(&p).is_err());
+    let restored = other.history(None)?;
+    other.store.assert_direct_heads(&restored)?;
+    assert_eq!(h.access.cross, restored.access.cross);
+    assert!(
+        restored
+            .cross_current(x.id, other.identity().generation)
+            .is_none()
+    );
+    assert!(f.preview(&other).is_err());
+    Ok(())
+}
+
+#[test]
+fn cross_preview_rechecks_both_notes_and_only_pins_relevant_blocks() -> Result<()> {
+    for fault in [
+        "source",
+        "target",
+        "complete",
+        "dependency",
+        "index",
+        "date",
+        "replace",
+    ] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let mut f = cross_fixture(&s)?;
+        let p = f.preview(&s)?;
+        assert!(
+            s.preview_cross(f.decision, f.third, f.b, "错误目标".into(), None)
+                .is_err()
+        );
+        assert!(
+            s.preview_cross(f.decision, f.target, f.b, "file:private".into(), None)
+                .is_err()
+        );
+        match fault {
+            "source" => f.change(&s, f.from, Edit::Replace(f.block, 0..0, "改".into()))?,
+            "dependency" => f.change(&s, f.from, Edit::Replace(f.k, 0..0, "改".into()))?,
+            "target" => f.change(&s, f.to, Edit::Replace(f.b, 0..0, "改".into()))?,
+            "complete" => f.change(&s, f.to, Edit::SetKind(f.b, Kind::Task { done: true }))?,
+            "index" => s.store.clear_recall()?,
+            "date" => {
+                s.approve_cross(&p)?;
+                s.schedule(
+                    f.target,
+                    libraline_core::access::Schedule {
+                        task: f.b,
+                        revision: 1,
+                        previous: None,
+                        day: Some("2026-12-31".parse()?),
+                    },
+                )?;
+                assert!(
+                    s.history(None)?
+                        .cross_current(p.record.id, s.identity().generation)
+                        .is_some()
+                );
+                continue;
+            }
+            _ => {
+                s.approve_cross(&p)?;
+                let next = s.preview_cross(
+                    f.decision,
+                    f.target,
+                    f.b,
+                    "客户端摘要".into(),
+                    Some(p.record.id),
+                )?;
+                let seq = s.approve_cross(&next)?;
+                let h = s.history(None)?;
+                assert_eq!(h.access.cross_ended[&p.record.id], seq);
+                assert!(
+                    h.cross_current(next.record.id, s.identity().generation)
+                        .is_some()
+                );
+                continue;
+            }
+        }
+        let before = s.history(None)?;
+        assert!(s.approve_cross(&p).is_err());
+        let after = s.history(None)?;
+        assert_eq!(before.snapshot, after.snapshot);
+        assert_eq!(before.seq, after.seq);
+        assert_eq!(before.note_revisions, after.note_revisions);
+        assert!(after.access.cross.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_two_interleaved_saves_do_not_publish_stale_preview() -> Result<()> {
+    for reverse in [false, true] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let mut f = cross_fixture(&s)?;
+        let preview = f.preview(&s)?;
+        let base = s.history(None)?;
+        let mut order = [(f.from, f.source), (f.to, f.target)];
+        if reverse {
+            order.reverse()
+        }
+        for (index, (view, id)) in order.into_iter().enumerate() {
+            f.change(&s, view, Edit::Rename(format!("改名 {index}")))?;
+            let h = s.history(None)?;
+            assert_eq!(h.note_revisions[&id], base.seq + 1 + index as u64);
+            s.store.assert_direct_heads(&h)?;
+        }
+        let before = s.history(None)?;
+        assert!(s.approve_cross(&preview).is_err());
+        s.store.assert_direct_heads(&before)?;
+        assert_eq!(s.store.committed_sequence()?, base.seq + 2);
+        let preview = f.preview(&s)?;
+        let seq = s.approve_cross(&preview)?;
+        let replay = s.history(Some(seq))?;
+        s.store.assert_direct_heads(&replay)?;
+        assert_eq!(replay.note_revisions[&f.source], seq);
+        assert_eq!(replay.note_revisions[&f.target], seq);
+        let dest = tempdir()?;
+        let out = tempdir()?;
+        NoteService::restore_backup(&s.backup(out.path())?, dest.path())?;
+        let restored = NoteService::open(dest.path())?;
+        restored.store.assert_direct_heads(&replay)?;
+    }
+    Ok(())
+}

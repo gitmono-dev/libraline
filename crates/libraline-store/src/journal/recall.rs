@@ -103,6 +103,7 @@ struct MemoryBuilder {
     rule: u16,
     rows: Vec<MemoryRow>,
     reverse: Map<Id, Set<Id>>,
+    approved: Map<Id, Clip>,
 }
 impl MemoryBuilder {
     fn build(h: &History, generation: Id) -> Self {
@@ -175,6 +176,15 @@ impl MemoryBuilder {
                 });
             }
         }
+        let mut approved = Map::new();
+        for &id in h.access.cross.keys() {
+            if let Some(x) = h.cross_current(id, generation) {
+                approved.insert(id, x.clip());
+                for &key in x.dependencies.keys().chain([&x.task, &x.decision]) {
+                    reverse.entry(key).or_default().insert(id);
+                }
+            }
+        }
         rows.sort_by_key(MemoryRow::order);
         Self {
             generation,
@@ -182,6 +192,7 @@ impl MemoryBuilder {
             rule: RULE,
             rows,
             reverse,
+            approved,
         }
     }
 }
@@ -229,6 +240,28 @@ pub(super) fn pending(tx: &redb::WriteTransaction, seq: u64) -> Result<()> {
     Ok(())
 }
 impl History {
+    pub(super) fn check_index(&mut self, tx: &ReadTransaction, generation: Id) -> Result<bool> {
+        self.load_projection(tx);
+        ensure!(self.recall.is_some(), "INDEX_STALE");
+        let expected = cache(self, generation)?;
+        let table = tx.open_table(OWNER).context("INDEX_STALE")?;
+        let stored = table.get("index")?.context("INDEX_STALE")?;
+        ensure!(
+            redb::ReadableTableMetadata::len(&table)? == 1,
+            "INDEX_STALE"
+        );
+        let index = tx.open_table(INDEX)?;
+        let stamp = index.get(STAMP)?.context("INDEX_STALE")?;
+        ensure!(
+            stamp.value() == encode(&(generation, self.seq, RULE, digest(stored.value())))?,
+            "INDEX_STALE"
+        );
+        if stored.value() == encode(&Cache::Pending(generation, self.seq))? {
+            return Ok(true);
+        }
+        ensure!(stored.value() == encode(&expected)?, "INDEX_STALE");
+        Ok(false)
+    }
     pub(super) fn advance_event(&self, tx: &redb::WriteTransaction, generation: Id) -> Result<()> {
         if intact(tx, generation, self.seq - 1).unwrap_or(false) {
             write_owner(tx, &cache(self, generation)?)?;
@@ -252,28 +285,12 @@ impl Store {
         let db = self.database()?;
         let tx = db.begin_read()?;
         let mut h = History::replay(&tx, None)?;
-        h.load_projection(&tx);
-        ensure!(h.recall.is_some(), "INDEX_STALE");
         let generation = self.identity().generation;
-        let expected = cache(&h, generation)?;
-        let table = tx.open_table(OWNER).context("INDEX_STALE")?;
-        let stored = table.get("index")?.context("INDEX_STALE")?;
-        ensure!(
-            redb::ReadableTableMetadata::len(&table)? == 1,
-            "INDEX_STALE"
-        );
-        let index = tx.open_table(INDEX)?;
-        let stamp = index.get(STAMP)?.context("INDEX_STALE")?;
-        ensure!(
-            stamp.value() == encode(&(generation, h.seq, RULE, digest(stored.value())))?,
-            "INDEX_STALE"
-        );
-        if stored.value() == encode(&Cache::Pending(generation, h.seq))? {
+        if h.check_index(&tx, generation)? {
+            let expected = cache(&h, generation)?;
             let w = db.begin_write()?;
             write_owner(&w, &expected)?;
             w.commit()?;
-        } else {
-            ensure!(stored.value() == encode(&expected)?, "INDEX_STALE");
         }
         freeze(&mut h);
         let mut ranked = MemoryBuilder::build(&h, generation)

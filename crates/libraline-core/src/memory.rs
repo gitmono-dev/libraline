@@ -318,3 +318,76 @@ impl MemoryRow {
         partial
     }
 }
+
+/// The opaque approval ID is also the single-use request key. No field other
+/// than its local clip travels to the recipient.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Cross {
+    pub id: Id,
+    pub generation: Id,
+    pub source: Id,
+    pub source_seq: u64,
+    pub decision: Id,
+    pub version: u64,
+    pub dependencies: std::collections::BTreeMap<Id, u64>,
+    pub target: Id,
+    pub target_seq: u64,
+    pub task: Id,
+    pub revision: u64,
+    pub summary: String,
+    pub issued: u64,
+    pub expires: u64,
+    pub previous: Option<Id>,
+}
+
+impl Cross {
+    pub fn clip(&self) -> Clip {
+        Clip {
+            block: self.id,
+            revision: 1,
+            text: self.summary.clone(),
+            task: false,
+        }
+    }
+    pub fn matches(
+        &self,
+        access: &Access,
+        generation: Id,
+        from: &Versions,
+        to: &Document,
+        v: &Versions,
+    ) -> bool {
+        self.source != self.target
+            && self.generation == generation
+            && to.id == self.target
+            && !access.stopped(self.task)
+            && v.block(self.task) == Some(self.revision)
+            && to.block(self.task).is_ok_and(|b| {
+                matches!(b.content.kind, Kind::Task { done: false })
+                    && crate::access::excerpt(b).is_some()
+            })
+            && access
+                .current_decision(self.decision, generation, from)
+                .is_some_and(|d| {
+                    d.document == self.source
+                        && d.version == self.version
+                        && d.dependencies == self.dependencies
+                        && d.proposal.is_none_or(|p| {
+                            let clips = &access.grants[&access.children[&p].grant].clips;
+                            access.restrictions(from, clips).is_empty()
+                                && from
+                                    .ancestors(clips)
+                                    .iter()
+                                    .all(|x| !access.cross.contains_key(x))
+                        })
+                })
+    }
+    pub fn valid_text_and_term(&self) -> bool {
+        self.expires
+            .checked_sub(self.issued)
+            .is_some_and(|n| (1..=1800).contains(&n))
+            && safe_text(&self.summary).as_ref() == Some(&self.summary)
+            && !self.summary.chars().any(|c| c.is_control() && c != '\n')
+    }
+}

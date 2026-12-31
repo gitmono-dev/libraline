@@ -78,6 +78,7 @@ pub struct Schedule {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    Cross(Box<crate::memory::Cross>),
     Decide(Box<crate::memory::OwnerDecision>),
     Schedule(Schedule),
     Approve(Grant),
@@ -91,6 +92,8 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Access {
+    pub cross: Map<Id, (u64, crate::memory::Cross)>,
+    pub cross_ended: Map<Id, u64>,
     pub decisions: Map<Id, Vec<crate::memory::Decision>>,
     pub dates: Map<(Id, Id), chrono::NaiveDate>,
     pub candidates: crate::candidate::Candidates,
@@ -181,7 +184,7 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
-            Event::Decide(_) => false, // Requires the authoritative journal sequence.
+            Event::Cross(_) | Event::Decide(_) => false, // Requires the authoritative journal sequence.
             Event::Schedule(s) => {
                 let key = (d.id, s.task);
                 if v.block(s.task) != Some(s.revision)

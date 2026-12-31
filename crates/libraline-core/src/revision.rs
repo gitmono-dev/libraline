@@ -294,6 +294,11 @@ impl Versions {
 }
 
 impl Versions {
+    /// Local summary identity, never the other Note's version vector.
+    pub fn register_cross(&mut self, x: &crate::memory::Cross) {
+        self.blocks.insert(x.id, 1);
+        self.dependencies.push((x.id, vec![(x.task, x.revision)]));
+    }
     pub fn register_reply(&mut self, id: Id, grant: &crate::access::Grant) {
         let mut pins = BTreeMap::<Id, u64>::new();
         for c in &grant.clips {

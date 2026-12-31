@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-27 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:27:13 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-28 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:36:15 UTC |
 
 ## 目标与事实基线
 
@@ -152,12 +152,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-28 · 原子批准一条跨文档摘要
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-27，A 的 D1 与 B 的 b、b2，另有 C。
 - 改动范围　core 的 memory.rs、access.rs、revision.rs，store/journal.rs 与投影，service/policy.rs。先只开放内部测试。
 - 验收条件
-  - [ ] 预览固定双端版本，仅 b 具有可再选的 X，尚无任何 Agent 可读。目标名称重复不影响绑定。
-  - [ ] 预览后改单端、关闭任务、同时批准、重复请求或跨世代提交均遵守 ADR-13。拒绝时无新增授权、正文或水位变化。
+  - [x] 预览固定双端版本，仅 b 具有可再选的 X，尚无任何 Agent 可读。目标名称重复不影响绑定。
+  - [x] 预览后改单端、关闭任务、同时批准、重复请求或跨世代提交均遵守 ADR-13。拒绝时无新增授权、正文或水位变化。
 - 验证方法　T5，暂停在预览后和提交前，交错两次合法保存，核对直接读取、重放、恢复的两端状态。
 - 回滚　冻结 X，结束关联连接，保留原始审批记录。
 
@@ -261,6 +261,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 02:05:02 UTC | LL-25 · 基线 d0268b95e844 | macOS arm64 · 清单 bf64273dd71529b90bd6f0382b14a60f2e95ce05bbf4c3d68e955e5708a961b8 | 定向六测、fmt、Clippy、Debug 199 与 Release 197 通过。R1 Codex PASS、agy FAIL。修正旧决定直接分享和交接、冻结分享重新确认、决定身份冲突并回归，R2 全卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:15:17 UTC | LL-26 · 基线 a1a59e296924 | macOS arm64 · 清单 60506d457c18062c75acb4411fc6468043d92d7c8b50cd78c498a5d0373fd1df | 定向七测、fmt、Clippy、Debug 203 与 Release 201 通过。R1 双 FAIL，修正匹配排序和单表损坏后保存错误解冻，补测后 R2 整版复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:27:13 UTC | LL-27 · 基线 4b16373dc53d | macOS arm64 · 清单 dbebacb8ede48dbbfb9a6427732203a692e42c344f8609ec1d52d89af7117d1a | 定向六测、fmt、Clippy、Debug 205 与 Release 203 通过。R1 Codex PASS、agy FAIL。修正概览遗漏与撤回原文，R2 全卡复审。禁网临时 HOME 千块双栏 Release，确认后概览显示 v4，微信拼音 nihao 选你好，取消、切栏、定位返回，两栏原文保持 r4。跨文档撤权留 LL31、33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 02:36:15 UTC | LL-28 · 基线 a9bb5bdb61ea | macOS arm64 · 清单 96db5fb960d5aabd1eed766423d7b13bde3d1950e2e6b19a6981ecc67910c560 | 定向四测、fmt、Clippy、Debug 208 与 Release 206 通过。R1 Codex FAIL、agy PASS。补正反序保存、直接读取两端 HEADS 与恢复重放对比，统一事件水位。R2 整版复审。仅内部测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

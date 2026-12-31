@@ -43,6 +43,8 @@ pub(crate) struct Live {
     pub(crate) previous: std::collections::BTreeSet<Id>,
     checked: Option<u64>,
     shares: std::collections::BTreeSet<Id>,
+    #[cfg(test)]
+    cross: BTreeMap<Id, Instant>,
     peers: BTreeMap<Id, Binding>,
     last: u64,
     #[cfg(test)]
@@ -154,6 +156,8 @@ impl NoteService {
         let mut live = self.live.lock().unwrap();
         live.peers.clear();
         live.scope = Arc::new(());
+        #[cfg(test)]
+        live.cross.clear();
     }
     pub fn register_peer(&self) -> Result<Peer> {
         let mut live = self.live.lock().unwrap();
@@ -292,6 +296,8 @@ impl NoteService {
     pub fn revoke(&self, id: Id) -> Result<()> {
         let mut live = self.live.lock().unwrap();
         live.scope = Arc::new(());
+        #[cfg(test)]
+        live.cross.clear();
         live.peers.retain(|_, b| b.grant != Some(id));
         let h = self.store.history(None)?;
         let g = h.access.grants.get(&id).context("找不到委派")?;
@@ -618,3 +624,101 @@ impl NoteService {
 
 #[cfg(test)]
 mod tests;
+
+// No production caller until the delivery/lifetime gates are connected.
+#[cfg(test)]
+#[derive(Clone)]
+struct CrossPreview {
+    sealed: Vec<u8>,
+    record: libraline_core::memory::Cross,
+    scope: Arc<()>,
+    start: Instant,
+}
+
+#[cfg(test)]
+impl NoteService {
+    fn preview_cross(
+        &self,
+        decision: Id,
+        target: Id,
+        task: Id,
+        summary: String,
+        previous: Option<Id>,
+    ) -> Result<CrossPreview> {
+        let live = self.live.lock().unwrap();
+        let h = self.store.history(None)?;
+        let generation = self.identity().generation;
+        let d = h
+            .access
+            .decisions
+            .get(&decision)
+            .and_then(|chain| chain.last())
+            .context("决定不存在")?;
+        let issued = now();
+        let record = libraline_core::memory::Cross {
+            id: fresh()?,
+            generation,
+            source: d.document,
+            source_seq: h.note_revisions[&d.document],
+            decision,
+            version: d.version,
+            dependencies: d.dependencies.clone(),
+            target,
+            target_seq: *h.note_revisions.get(&target).context("目标不存在")?,
+            task,
+            revision: h.versions[&target].block(task).context("任务不存在")?,
+            summary,
+            issued,
+            expires: issued.checked_add(1800).context("期限错误")?,
+            previous,
+        };
+        ensure!(h.can_cross(&record, generation), "请核对来源和目标任务");
+        Ok(CrossPreview {
+            sealed: serde_json::to_vec(&record)?,
+            record,
+            scope: live.scope.clone(),
+            start: Instant::now(),
+        })
+    }
+    fn approve_cross(&self, p: &CrossPreview) -> Result<u64> {
+        let mut live = self.live.lock().unwrap();
+        ensure!(
+            Arc::ptr_eq(&live.scope, &p.scope) && p.sealed == serde_json::to_vec(&p.record)?,
+            "预览已关闭或内容改变"
+        );
+        let x = &p.record;
+        let issued = x.issued;
+        let expires = x.expires;
+        let seq = self.store.record_until(
+            x.source,
+            Event::Cross(Box::new(x.clone())),
+            Some(libraline_store::Permit {
+                deadline: p.start + std::time::Duration::from_secs(1800),
+                connected: Box::new(move || (issued..expires).contains(&now())),
+            }),
+        )?;
+        if let Some(old) = x.previous {
+            live.cross.remove(&old);
+        }
+        live.cross.entry(x.id).or_insert(p.start);
+        self.changed();
+        Ok(seq)
+    }
+
+    fn selectable_cross(&self, target: Id, task: Id) -> Result<Vec<Clip>> {
+        let live = self.live.lock().unwrap();
+        let h = self.store.history(None)?;
+        Ok(live
+            .cross
+            .iter()
+            .filter_map(|(id, start)| {
+                let x = h.cross_current(*id, self.identity().generation)?;
+                (x.target == target
+                    && x.task == task
+                    && (x.issued..x.expires).contains(&now())
+                    && start.elapsed().as_secs() < 1800)
+                    .then(|| x.clip())
+            })
+            .collect())
+    }
+}
