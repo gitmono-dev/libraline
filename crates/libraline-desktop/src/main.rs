@@ -48,6 +48,12 @@ enum Op {
     Schedule,
     Visit(Id, Id, u64),
     Memory,
+    Browse,
+    RebuildMemory,
+    MemoryNext(bool),
+    MemoryKind,
+    MemoryEdit(bool),
+    MemoryJump,
     CloseMemory,
     Suppress(libraline_core::candidate::Suppression),
     Collaborate,
@@ -122,6 +128,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    memory: Option<collaboration::Browser>,
     date: Option<(Id, libraline_core::access::Schedule)>,
     review: Option<collaboration::Confirmation>,
     palette: Option<commands::Palette>,
@@ -244,7 +251,7 @@ impl Desktop {
                 if this
                     .field
                     .as_ref()
-                    .is_some_and(|f| f.review.is_some() || f.date.is_some())
+                    .is_some_and(|f| f.review.is_some() || f.date.is_some() || f.memory.is_some())
                 {
                     this.field = None;
                     this.status = "已返回正文，已取消确认".into();
@@ -580,6 +587,9 @@ impl Desktop {
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
         if let Some(f) = &self.field {
+            if f.memory.is_some() {
+                return self.browser_op(op, w, cx);
+            }
             if f.date.is_some() {
                 return match op {
                     Apply => self.set_date(cx),
@@ -758,6 +768,24 @@ impl Desktop {
             Visit(..) | Resume => return Err(Error::Stale),
             Schedule => return self.start_date(d.id, at, cx),
             Memory => return self.memory(d.id, None),
+            RebuildMemory => {
+                self.disk
+                    .store
+                    .as_ref()
+                    .ok_or(Error::Dirty)?
+                    .rebuild_recall()
+                    .map_err(|_| Error::Stale)?;
+                self.status = "记忆索引已重建".into();
+                return Ok(());
+            }
+            Browse => {
+                return self.browse(
+                    String::new(),
+                    Some(libraline_core::memory::MemoryKind::Current),
+                    cx,
+                );
+            }
+            MemoryNext(_) | MemoryKind | MemoryEdit(_) | MemoryJump => return Err(Error::Stale),
             CloseMemory => self.board.memory = None,
             Suppress(key) => return self.memory(d.id, Some(key)),
             Collaborate => return self.open_board(d.id, at),

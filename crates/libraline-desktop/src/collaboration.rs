@@ -360,3 +360,364 @@ impl Desktop {
         self.open_board(doc, task)
     }
 }
+
+use libraline_core::{
+    Entropy, System,
+    memory::{DecisionChange, MemoryKind, MemoryRow, OwnerDecision},
+};
+#[derive(Clone)]
+pub struct Browser {
+    pub query: String,
+    pub filter: Option<MemoryKind>,
+    pub rows: Vec<MemoryRow>,
+    pub selected: usize,
+    pub detail: String,
+    pub action: Option<&'static str>,
+    seq: u64,
+    generation: Id,
+}
+impl Browser {
+    pub fn label(&self) -> &'static str {
+        self.action.unwrap_or("检索记忆 · 回车查询")
+    }
+    fn describe(&mut self, owner: &libraline_service::NoteService, h: &History) -> Result<()> {
+        let Some(row) = self.rows.get(self.selected) else {
+            self.detail = "没有匹配项 · Tab 切换类别".into();
+            return Ok(());
+        };
+        let doc = &h.snapshot.docs[&row.document];
+        let source = |doc: &libraline_core::Document| {
+            doc.block(row.source)
+                .ok()
+                .map(|b| b.content.body.plain())
+                .unwrap_or_else(|| "来源已删除".into())
+        };
+        let why = row
+            .match_reason(&doc.title, &self.query)
+            .ok_or(Error::Stale)?
+            .1;
+        let current = source(doc);
+        let mut state = match row.kind {
+            MemoryKind::Current => "本人确认",
+            MemoryKind::Candidate => "自动候选 · 未确认",
+            MemoryKind::History => "历史 · 不可直接复用",
+            MemoryKind::Original => "原始记录 · 类型不代表批准",
+        };
+        let mut deps = String::new();
+        let original = if let Some(id) = row.decision {
+            let d = h.access.decisions[&id]
+                .iter()
+                .find(|d| d.version == row.version)
+                .ok_or(Error::Stale)?;
+            if d.withdrawn {
+                state = "已撤回"
+            } else if d.generation != self.generation {
+                state = "旧世代 · 待重新确认"
+            } else if h.access.decisions[&id].last() != Some(d) {
+                state = "旧版"
+            } else if row.kind == MemoryKind::History {
+                state = "依赖或来源已变化 · 待复核"
+            }
+            let pins = d
+                .dependencies
+                .iter()
+                .map(|(id, rev)| format!("{id} r{rev}"))
+                .collect::<Vec<_>>()
+                .join("、");
+            deps = format!(
+                "决定 {id} v{} · 依赖 {}",
+                d.version,
+                if pins.is_empty() { "无" } else { &pins }
+            );
+            // Withdrawal has its own sequence, but retains the pinned source.
+            // Read the last confirmation of that revision, not the withdrawal.
+            let pinned = h.access.decisions[&id]
+                .iter()
+                .rev()
+                .find(|p| {
+                    !p.withdrawn
+                        && p.version <= row.version
+                        && p.source == row.source
+                        && p.revision == row.revision
+                })
+                .ok_or(Error::Stale)?;
+            let past = owner
+                .history(Some(pinned.version))
+                .map_err(|_| Error::Missing)?;
+            if past.versions[&row.document].block(row.source) != Some(row.revision) {
+                return Err(Error::Stale);
+            }
+            source(&past.snapshot.docs[&row.document])
+        } else if let Some(child) = h.access.children.get(&row.source) {
+            if let Submission::Append(a) = &child.submission {
+                a.text.clone()
+            } else {
+                return Err(Error::Structure);
+            }
+        } else {
+            current.clone()
+        };
+        self.detail = format!(
+            "{} · {state} · {why} · {} r{}\n{}　{}\n{deps}\n当时　{original}\n现版　{}",
+            doc.title,
+            row.source,
+            row.revision,
+            row.scope,
+            row.text,
+            if h.access.children.contains_key(&row.source) {
+                "原始协作记录".into()
+            } else {
+                current
+            }
+        );
+        Ok(())
+    }
+}
+impl Desktop {
+    pub fn browse(
+        &mut self,
+        query: String,
+        filter: Option<MemoryKind>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let owner = self.disk.store.as_ref().ok_or(Error::Dirty)?;
+        let h = owner.history(None).map_err(|_| Error::Missing)?;
+        let Ok(mut rows) = owner.owner_memory(&query) else {
+            self.field = None;
+            self.status = "检索不可用，请重建索引后重试".into();
+            return Ok(());
+        };
+        if owner.history(None).map_err(|_| Error::Missing)?.seq != h.seq {
+            return Err(Error::Stale);
+        }
+        rows.retain(|r| filter.is_none_or(|k| k == r.kind));
+        let mut b = Browser {
+            query: query.clone(),
+            filter,
+            rows,
+            selected: 0,
+            seq: h.seq,
+            generation: owner.identity().generation,
+            action: None,
+            detail: String::new(),
+        };
+        b.describe(owner, &h)?;
+        self.show_field(None, None, query, cx);
+        self.field.as_mut().unwrap().memory = Some(b);
+        Ok(())
+    }
+
+    pub fn browser_op(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let field = self.field.as_ref().ok_or(Error::Missing)?;
+        if field
+            .view
+            .update(cx, |view, cx| view.marked_text_range(w, cx))
+            .is_some()
+        {
+            return Err(Error::Composing);
+        }
+        if matches!(op, Op::Cancel | Op::Other) {
+            self.field = None;
+            if matches!(op, Op::Other) && self.tabs[self.tab].len() == 2 {
+                self.side = 1 - self.side
+            }
+            return Ok(());
+        }
+        let f = self.field.as_ref().ok_or(Error::Missing)?;
+        if f.view.read(cx).document().blocks().len() != 1 {
+            return Err(Error::Range);
+        }
+        let mut b = f.memory.clone().ok_or(Error::Missing)?;
+        let value = text(&f.view.read(cx).document().blocks()[0]).to_owned();
+        if b.action.is_none() {
+            if matches!(op, Op::Apply | Op::MemoryKind) {
+                if matches!(op, Op::MemoryKind) {
+                    b.filter = match b.filter {
+                        None => Some(MemoryKind::Current),
+                        Some(MemoryKind::Current) => Some(MemoryKind::Original),
+                        Some(MemoryKind::Original) => Some(MemoryKind::Candidate),
+                        Some(MemoryKind::Candidate) => Some(MemoryKind::History),
+                        Some(MemoryKind::History) => None,
+                    }
+                }
+                return self.browse(value, b.filter, cx);
+            }
+            if value != b.query {
+                return Err(Error::Stale);
+            }
+        } else if !matches!(op, Op::Apply) {
+            return Err(Error::Stale);
+        }
+        let owner = self.disk.store.as_ref().ok_or(Error::Dirty)?;
+        let h = owner.history(None).map_err(|_| Error::Missing)?;
+        if h.seq != b.seq || owner.identity().generation != b.generation {
+            self.field = None;
+            self.status = "记录已变，请重新检索".into();
+            return Ok(());
+        }
+        if let Op::MemoryNext(down) = op {
+            let n = b.rows.len();
+            if n > 0 {
+                b.selected = (b.selected + if down { 1 } else { n - 1 }) % n;
+            }
+            b.describe(owner, &h)?;
+            self.field.as_mut().unwrap().memory = Some(b);
+            return Ok(());
+        }
+        let row = b.rows.get(b.selected).ok_or(Error::Missing)?;
+        let doc = row.document;
+        if matches!(op, Op::MemoryJump) {
+            if self.tabs.iter().flatten().any(|p| {
+                self.workspace
+                    .session(p.id)
+                    .is_ok_and(|s| s.doc().id == doc && s.dirty())
+            }) {
+                return Err(Error::Dirty);
+            }
+            h.snapshot.docs[&doc].block(row.source)?;
+            self.jump(
+                libraline_core::graph::Target {
+                    document: doc,
+                    block: Some(row.source),
+                },
+                cx,
+            )?;
+            self.field = None;
+            self.board.memory = None;
+            self.status = "已定位来源 · ⌘, 返回原选区".into();
+            return Ok(());
+        }
+        if self.tabs.iter().flatten().any(|p| p.marked) {
+            return Err(Error::Composing);
+        }
+        if self.disk.choosing
+            || !self.disk.pending.is_empty()
+            || !self.disk.uncertain.is_empty()
+            || self.tabs.iter().flatten().any(|p| {
+                self.workspace
+                    .session(p.id)
+                    .is_ok_and(|s| s.doc().id == doc && s.dirty())
+            })
+        {
+            return Err(Error::Dirty);
+        }
+        let prior = row
+            .decision
+            .and_then(|id| h.access.decisions[&id].last())
+            .or_else(|| {
+                h.access
+                    .decisions
+                    .values()
+                    .filter_map(|chain| chain.last())
+                    .find(|d| d.source == row.source && !d.withdrawn && d.proposal.is_none())
+            });
+        if row.decision.is_some() && prior.is_none_or(|d| d.version != row.version || d.withdrawn) {
+            return Err(Error::Stale);
+        }
+        let old = prior.is_some_and(|d| d.generation != b.generation);
+        let v = &h.versions[&doc];
+        if let Op::MemoryEdit(remove) = op {
+            let (action, initial) = if remove && row.candidate.is_some() {
+                ("隐藏候选及重复摘录 · 输入「隐藏」", String::new())
+            } else if remove
+                && row.decision.is_some()
+                && prior.is_some_and(|d| d.proposal.is_none())
+            {
+                ("撤回决定 · 输入「撤回」", String::new())
+            } else if remove || row.candidate.is_some() {
+                return Err(Error::Structure);
+            } else if old && row.decision.is_some() {
+                ("重新确认旧版 · 输入「确认」", String::new())
+            } else {
+                if prior.is_some_and(|d| d.proposal.is_some())
+                    || h.snapshot.docs[&doc].block(row.source)?.content.kind != Kind::Decision
+                    || v.block(row.source) != Some(row.revision)
+                {
+                    return Err(Error::Structure);
+                }
+                let ids = prior
+                    .map(|d| {
+                        d.dependencies
+                            .keys()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                let scope = prior.map_or("本任务", |d| d.scope.as_str());
+                (
+                    if prior.is_some() {
+                        "替代 · 范围 | 摘要 | 依赖块 ID"
+                    } else {
+                        "确认 · 范围 | 摘要 | 依赖块 ID"
+                    },
+                    format!("{scope} | {} | {ids}", row.text),
+                )
+            };
+            b.action = Some(action);
+            self.show_field(None, None, initial, cx);
+            self.field.as_mut().unwrap().memory = Some(b);
+            return Ok(());
+        }
+        let action = b.action.ok_or(Error::Stale)?;
+        if let Some(key) = row.candidate {
+            if value != "隐藏" {
+                return Err(Error::Range);
+            }
+            owner.suppress(doc, key).map_err(|_| Error::Stale)?;
+        } else {
+            let change = if action.starts_with("撤回") {
+                if value != "撤回" {
+                    return Err(Error::Range);
+                }
+                DecisionChange::Withdraw
+            } else if action.starts_with("重新") {
+                if value != "确认" {
+                    return Err(Error::Range);
+                }
+                DecisionChange::Reaffirm
+            } else {
+                let mut parts = value.split('|').map(str::trim);
+                let scope = parts.next().ok_or(Error::Range)?.to_owned();
+                let summary = parts.next().ok_or(Error::Range)?.to_owned();
+                let mut dependencies = std::collections::BTreeMap::new();
+                for input in parts
+                    .next()
+                    .unwrap_or_default()
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    let id = input.parse::<Id>().map_err(|_| Error::Range)?;
+                    dependencies.insert(id, v.block(id).ok_or(Error::Missing)?);
+                }
+                if parts.next().is_some() {
+                    return Err(Error::Range);
+                }
+                DecisionChange::Confirm {
+                    source: row.source,
+                    revision: row.revision,
+                    dependencies,
+                    summary,
+                    scope,
+                }
+            };
+            let id = if let Some(d) = prior {
+                d.id
+            } else {
+                Id::encode(System.bytes()?)
+            };
+            let command = OwnerDecision {
+                id,
+                generation: b.generation,
+                previous: prior.map(|d| d.version),
+                change,
+            };
+            owner.decide(doc, command).map_err(|_| Error::Stale)?;
+        }
+        self.field = None;
+        self.board.current = owner.history(None).ok();
+        self.status = "已记录 · 原文未改动".into();
+        Ok(())
+    }
+}

@@ -32,7 +32,9 @@ The ad hoc signed test app lives in a temporary directory. To keep it, copy it t
 3. **Export a readable copy.** Save the current document and press ⌘⇧M. Choose a destination for `LibraLine-<document ID>/note.md` and its relative images. References show a label or ID and omit the target content.
 4. **Back up and restore.** After saving all documents, press ⌘⇧S and choose a directory for the unencrypted `workspace.json`. Press ⌘⇧O, select the backup and choose an empty directory. Press ⌘O to open the restored workspace. IDs and revisions are preserved. The copies evolve independently. Exports refuse to overwrite existing files.
 
-**Phase two uses workspace format 2.** Close the phase-one app, choose 升级工作区 from ⌘/, then select the original directory and a separate empty destination. Open the copy with ⌘O. JSON restore accepts both versions up to 512 MiB. Keep backups private. They include saved history and deleted content.
+**This build uses workspace format 3.** Close the phase-one or phase-two app, choose 升级工作区 from ⌘/, then select the original directory and a separate empty destination. Open the copy with ⌘O. JSON restore accepts versions 1 through 3 up to 512 MiB. Keep backups private. They include saved history and deleted content.
+
+**Owner memory.** Save a 决定 block, open 记忆 with ⌘/ and press ⌘F. Enter searches saved records. Tab cycles through categories. Select an original with the arrow keys and press ⌘Enter to review scope, summary and optional dependency IDs. Enter confirms. Use ⌘Backspace for withdrawal, ⌘L to locate a source and ⌘, to return. After an upgrade or restore, review historical decisions and confirm them again before sharing.
 
 **Task handoff is experimental.** Convert a paragraph to a task and save it. Use ⌘/ → 委派 to rehearse locally or 连接 Agent to [pair in a private terminal](crates/libraline-mcp/README.md). Each connection sees only the saved versions you select. Access starts read-only. Optional writes append reports and proposals. An external model may receive the approved material. Use synthetic tasks first and disable unrelated client tools.
 

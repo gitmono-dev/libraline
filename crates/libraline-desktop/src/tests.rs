@@ -3771,3 +3771,130 @@ fn stale_replay_during_marked_input(cx: &mut TestAppContext) {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn memory_keyboard_owner_cycle(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "展示范围");
+    f.op(cx, Op::Decision);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-d home right");
+    let doc = f.doc(cx);
+    let selection = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let id = h.active().id;
+        h.workspace.session(id).unwrap().view(id).unwrap().selection
+    };
+    let before = f.update(cx, selection);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "记忆");
+    f.keys(cx, "enter cmd-f tab cmd-enter");
+    f.update(cx, |h, _, _| {
+        assert!(
+            h.field
+                .as_ref()
+                .and_then(|f| f.memory.as_ref())
+                .is_some_and(|b| b.action.is_some()),
+            "{}",
+            h.status
+        )
+    });
+    f.input(cx, "桌面 | 摘要");
+    f.keys(cx, "enter");
+    let check = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let history = h.disk.store.as_ref().unwrap().history(None).unwrap();
+        let chain = history
+            .access
+            .decisions
+            .values()
+            .next()
+            .unwrap_or_else(|| panic!("{}", h.status));
+        (
+            chain.len(),
+            chain.last().unwrap().summary.clone(),
+            chain.last().unwrap().withdrawn,
+        )
+    };
+    assert_eq!(f.update(cx, check), (1, "摘要".into(), false));
+    assert_eq!(before, f.update(cx, selection));
+    f.keys(cx, "cmd-f");
+    f.input(cx, "摘要");
+    f.keys(cx, "enter cmd-enter");
+    f.input(cx, "桌面 | 计数");
+    f.keys(cx, "enter");
+    assert_eq!(f.update(cx, check), (2, "计数".into(), false));
+    f.keys(cx, "cmd-f cmd-backspace");
+    f.input(cx, "撤回");
+    f.keys(cx, "enter");
+    assert_eq!(f.update(cx, check), (3, "计数".into(), true));
+    f.keys(cx, "cmd-f tab tab cmd-backspace");
+    f.input(cx, "隐藏");
+    f.keys(cx, "enter");
+    f.update(cx, |h, _, _| {
+        assert!(
+            !h.disk
+                .store
+                .as_ref()
+                .unwrap()
+                .owner_memory("")
+                .unwrap()
+                .iter()
+                .any(|r| r.candidate.is_some())
+        )
+    });
+    f.keys(cx, "cmd-f tab cmd-l cmd-,");
+    assert_eq!(before, f.update(cx, selection));
+    assert_eq!(doc, f.doc(cx));
+    f.op(cx, Op::Browse);
+    f.keys(cx, "tab cmd-enter escape");
+    assert_eq!(f.update(cx, check).0, 3);
+    let side = f.state(cx).0;
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-j");
+    assert_ne!(side, f.state(cx).0);
+    assert_eq!(doc, f.doc(cx));
+}
+
+#[gpui::test]
+fn memory_withdrawal_shows_original_revision(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "原定范围");
+    f.op(cx, Op::Decision);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Memory);
+    f.keys(cx, "cmd-f tab cmd-enter enter");
+    f.update(cx, |h, _, _| {
+        let history = h.board.current.as_ref().unwrap();
+        let d = history
+            .access
+            .decisions
+            .values()
+            .next()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(d.proposal, None);
+        assert_eq!(d.summary, "原定范围");
+    });
+    f.keys(cx, "home");
+    f.input(cx, "修改");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-f tab tab tab cmd-backspace");
+    f.input(cx, "撤回");
+    f.keys(cx, "enter cmd-f tab tab tab");
+    f.update(cx, |h, _, _| {
+        let detail = &h.field.as_ref().unwrap().memory.as_ref().unwrap().detail;
+        assert!(
+            detail.contains("已撤回")
+                && detail.contains("当时　原定范围")
+                && detail.contains("现版　修改原定范围"),
+            "{detail}"
+        );
+    });
+}

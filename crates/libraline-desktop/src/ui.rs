@@ -111,7 +111,7 @@ impl Desktop {
             return;
         }
         if self.field.as_ref().is_some_and(|f| {
-            (f.review.is_some() || f.date.is_some())
+            (f.review.is_some() || f.date.is_some() || f.memory.is_some())
                 && !f.view.read(cx).focus_handle(cx).is_focused(w)
         }) {
             let Some(i) = self.tabs[self.tab]
@@ -132,6 +132,15 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
+                (true, "j") if f.memory.is_some() => self.act(Op::Other, w, cx),
+                (false, "up" | "down") if f.memory.is_some() => {
+                    self.act(Op::MemoryNext(key == "down"), w, cx)
+                }
+                (false, "tab") if f.memory.is_some() => self.act(Op::MemoryKind, w, cx),
+                (true, "enter" | "backspace") if f.memory.is_some() => {
+                    self.act(Op::MemoryEdit(key == "backspace"), w, cx)
+                }
+                (true, "l") if f.memory.is_some() => self.act(Op::MemoryJump, w, cx),
                 (false, "/" | "／")
                     if !shift
                         && !k.modifiers.alt
@@ -194,6 +203,17 @@ impl Desktop {
                 if !k.modifiers.alt && !k.modifiers.control && (cmd || self.can_slash()) =>
             {
                 Op::Commands { typed_slash: !cmd }
+            }
+            (false, false, "escape") if self.board.memory.is_some() => Op::CloseMemory,
+            (true, false, "f")
+                if self.board.memory
+                    == self
+                        .workspace
+                        .session(self.active().id)
+                        .ok()
+                        .map(|s| s.doc().id) =>
+            {
+                Op::Browse
             }
             (true, false, "f") => Op::Search,
             (true, false, "l") => Op::Follow,
@@ -393,16 +413,30 @@ impl Render for Desktop {
             .font_family("PingFang SC")
             .capture_key_down(cx.listener(Self::key))
             .capture_action(
-                cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, _, cx| h.cycle_menu(true, cx)),
+                cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, w, cx| {
+                    if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
+                        cx.stop_propagation();
+                        h.act(Op::MemoryNext(true), w, cx)
+                    } else {
+                        h.cycle_menu(true, cx)
+                    }
+                }),
             )
-            .capture_action(
-                cx.listener(|h, _: &gpui_rich::gpui::view::MoveUp, _, cx| h.cycle_menu(false, cx)),
-            )
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::MoveUp, w, cx| {
+                if h.field.as_ref().is_some_and(|f| f.memory.is_some()) {
+                    cx.stop_propagation();
+                    h.act(Op::MemoryNext(false), w, cx)
+                } else {
+                    h.cycle_menu(false, cx)
+                }
+            }))
             .capture_action(cx.listener(Self::backspace))
             .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Indent, w, cx| {
                     cx.stop_propagation();
-                    if this.field.is_none() {
+                    if this.field.as_ref().is_some_and(|f| f.memory.is_some()) {
+                        this.act(Op::MemoryKind, w, cx)
+                    } else if this.field.is_none() {
                         this.act(Indent, w, cx)
                     }
                 }),
@@ -434,7 +468,9 @@ impl Render for Desktop {
         if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
-                    .child(if f.date.is_some() {
+                    .child(if let Some(browser) = &f.memory {
+                        browser.label()
+                    } else if f.date.is_some() {
                         "日期 YYYY-MM-DD · 留空取消安排"
                     } else if let Some(r) = &f.review {
                         r.label()
@@ -592,6 +628,9 @@ impl Render for Desktop {
                     ),
             );
         }
+        if let Some(browser) = self.field.as_ref().and_then(|f| f.memory.as_ref()) {
+            root = root.child(browser.panel(cx));
+        }
         if self
             .field
             .as_ref()
@@ -603,8 +642,15 @@ impl Render for Desktop {
             && self.field.is_none()
             && self.delegation.is_none()
             && let Some(h) = &self.board.current
+            && let Some(s) = &self.disk.store
         {
-            root = root.child(note_memory(h, d.id, session.dirty(), cx));
+            root = root.child(note_memory(
+                h,
+                d.id,
+                session.dirty(),
+                s.identity().generation,
+                cx,
+            ));
         }
         if let Some(panel) = &self.delegation {
             use delegation::{Choice as C, Panel};
@@ -1279,6 +1325,7 @@ fn note_memory(
     h: &libraline_store::journal::History,
     doc: Id,
     dirty: bool,
+    generation: Id,
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
     use libraline_core::collaboration::Submission;
@@ -1337,21 +1384,23 @@ fn note_memory(
                 )),
         );
     }
-    for id in &a.order {
-        if a.grants[&a.children[id].grant].document != doc {
-            continue;
-        }
-        if let Some(card) = a.card(*id, v)
-            && let Some(r) = card.decision()
-        {
-            decisions = decisions.child(div().py_1().child(format!(
-                "{} · {} v{}　{}",
-                if card.stale { "待复核" } else { "已确认" },
-                r.decision.unwrap(),
-                card.reviews.len(),
-                r.text
-            )));
-        }
+    let mut latest = a
+        .decisions
+        .values()
+        .filter_map(|chain| chain.last())
+        .filter(|d| d.document == doc && !d.withdrawn)
+        .collect::<Vec<_>>();
+    latest.sort_by_key(|d| std::cmp::Reverse(d.version));
+    for d in latest {
+        let state = if a.current_decision(d.id, generation, v).is_some() {
+            "已确认"
+        } else {
+            "待复核"
+        };
+        decisions = decisions.child(div().py_1().child(format!(
+            "{state} · {} v{}　{}　{}",
+            d.id, d.version, d.scope, d.summary
+        )));
     }
     div()
         .flex_none()
@@ -1359,6 +1408,7 @@ fn note_memory(
         .text_sm()
         .child(
             bar()
+                .child(button("检索与确认 ⌘F", Op::Browse, true, cx))
                 .child(button("收起记忆", Op::CloseMemory, false, cx))
                 .child(if dirty {
                     "仅显示持久版本 · 尚未核对草稿"
@@ -1373,4 +1423,52 @@ fn note_memory(
                 .child(candidates)
                 .child(decisions),
         )
+}
+
+impl collaboration::Browser {
+    fn panel(&self, cx: &Context<Desktop>) -> impl IntoElement {
+        use libraline_core::memory::MemoryKind::*;
+        let section = match self.filter {
+            None => "全部",
+            Some(Current) => "当前决定",
+            Some(History) => "历史",
+            Some(Original) => "原始记录",
+            Some(Candidate) => "候选",
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .p_3()
+            .gap_2()
+            .text_sm()
+            .bg(rgb(0xf2f7f7));
+        if self.action.is_none() {
+            panel = panel.child(
+                bar()
+                    .id("memory-actions")
+                    .overflow_x_scroll()
+                    .child(button(format!("{section} ⇥"), Op::MemoryKind, false, cx))
+                    .child(button("上一条 ↑", Op::MemoryNext(false), false, cx))
+                    .child(format!(
+                        "{} / {}",
+                        (self.selected + 1).min(self.rows.len()),
+                        self.rows.len()
+                    ))
+                    .child(button("下一条 ↓", Op::MemoryNext(true), false, cx))
+                    .child(button("定位 ⌘L", Op::MemoryJump, false, cx))
+                    .child(button("确认或替代 ⌘↵", Op::MemoryEdit(false), true, cx))
+                    .child(button("隐藏或撤回 ⌘⌫", Op::MemoryEdit(true), false, cx)),
+            );
+        }
+        if self.rows.iter().filter(|r| r.kind == Current).count() > 1 {
+            panel = panel.child("多条有效决定 · 请逐条核对适用范围和冲突");
+        }
+        panel.child(
+            div()
+                .id("memory-detail")
+                .max_h(px(310.))
+                .overflow_y_scroll()
+                .child(self.detail.clone()),
+        )
+    }
 }

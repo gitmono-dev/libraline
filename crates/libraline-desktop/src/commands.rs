@@ -81,6 +81,8 @@ const ENTRIES: &[Entry] = &[
         Op::Delegate(delegation::Choice::Connect),
     ),
     ("记忆", "memory candidates", Op::Memory),
+    ("检索记忆", "find decisions", Op::Browse),
+    ("重建记忆索引", "rebuild index", Op::RebuildMemory),
     ("交接", "handoff", Op::Delegate(delegation::Choice::Handoff)),
     ("协作", "collaboration review", Op::Collaborate),
     ("升级工作区", "upgrade", Op::Upgrade),

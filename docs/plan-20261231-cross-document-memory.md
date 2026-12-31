@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-26 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:15:17 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-27 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:27:13 UTC |
 
 ## 目标与事实基线
 
@@ -141,12 +141,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-27 · 在编辑器中核对来源和确认决定
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-26，双栏草稿、标题不同的文档内同名任务和来源改版。
 - 改动范围　desktop 的 commands.rs、collaboration.rs、ui.rs、links.rs、main.rs 及 README。沿用斜杠菜单，不加常驻面板。
 - 验收条件
-  - [ ] 从任务或决定块以键盘进入记忆，筛选、查看来源修订与当前差异，确认、替代、撤回或隐藏候选，能回原选区。
-  - [ ] 无 Agent 也能完成一次确认。删除来源不跳同名块，候选或历史不冒充当前决定，组合输入、取消和切栏不丢草稿。
+  - [x] 从任务或决定块以键盘进入记忆，筛选、查看来源修订与当前差异，确认、替代、撤回或隐藏候选，能回原选区。
+  - [x] 无 Agent 也能完成一次确认。删除来源不跳同名块，候选或历史不冒充当前决定，组合输入、取消和切栏不丢草稿。
 - 验证方法　T1、T9，GPUI 窗口与 macOS Release 逐步核对选区、滚动、焦点和事件数。
 - 回滚　隐藏新增命令，保留原编辑、日历和同文档协作。
 
@@ -260,6 +260,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 01:55:20 UTC | LL-24 · 基线 cc25e91978c4 | macOS arm64 · 清单 e3f43165252b11efdcee0b37ffa4b073025a0a7097c27bcb81e3775f0a829d60 | 定向三测、fmt、Clippy、Debug 196 与 Release 194 通过。二期隔离读程序创建 v2，升级后原库摘要相同，旧程序拒开 v3 并重开原库。验证 Markdown、事件字节、JSON、占用与模拟磁盘满。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:05:02 UTC | LL-25 · 基线 d0268b95e844 | macOS arm64 · 清单 bf64273dd71529b90bd6f0382b14a60f2e95ce05bbf4c3d68e955e5708a961b8 | 定向六测、fmt、Clippy、Debug 199 与 Release 197 通过。R1 Codex PASS、agy FAIL。修正旧决定直接分享和交接、冻结分享重新确认、决定身份冲突并回归，R2 全卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:15:17 UTC | LL-26 · 基线 a1a59e296924 | macOS arm64 · 清单 60506d457c18062c75acb4411fc6468043d92d7c8b50cd78c498a5d0373fd1df | 定向七测、fmt、Clippy、Debug 203 与 Release 201 通过。R1 双 FAIL，修正匹配排序和单表损坏后保存错误解冻，补测后 R2 整版复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 02:27:13 UTC | LL-27 · 基线 4b16373dc53d | macOS arm64 · 清单 dbebacb8ede48dbbfb9a6427732203a692e42c344f8609ec1d52d89af7117d1a | 定向六测、fmt、Clippy、Debug 205 与 Release 203 通过。R1 Codex PASS、agy FAIL。修正概览遗漏与撤回原文，R2 全卡复审。禁网临时 HOME 千块双栏 Release，确认后概览显示 v4，微信拼音 nihao 选你好，取消、切栏、定位返回，两栏原文保持 r4。跨文档撤权留 LL31、33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 
