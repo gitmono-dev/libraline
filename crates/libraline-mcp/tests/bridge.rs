@@ -27,8 +27,11 @@ struct Setup {
     _dir: tempfile::TempDir,
 }
 fn setup() -> Setup {
+    setup_for(false)
+}
+fn setup_for(evidence: bool) -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let service = Arc::new(NoteService::create(dir.path()).unwrap());
+    let service = Arc::new(NoteService::create_for(dir.path(), evidence).unwrap());
     let mut w = Workspace::default();
     let doc = w.create("CANARY-title-43").unwrap();
     let view = w.open(doc).unwrap();
@@ -683,6 +686,7 @@ fn recall_is_an_explicit_same_task_wire_projection() {
         .contribute(
             &p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: a,
                 expected_rev: 1,
                 suggestion: "CANARY-SOURCE".into(),
@@ -867,8 +871,15 @@ mod scenarios;
 
 #[test]
 fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
+    cross_delivery(false);
+}
+#[test]
+fn ll43_scoped_evidence_handles() {
+    cross_delivery(true);
+}
+fn cross_delivery(evidence: bool) {
     use libraline_core::memory::{DecisionChange, OwnerDecision};
-    let s = setup();
+    let s = setup_for(evidence);
     let owner = &s.service;
     let [b, b2] = s.tasks;
     let mut w = Workspace::default();
@@ -894,9 +905,30 @@ fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
         .recv_blocking()
         .unwrap()
         .unwrap();
+    if evidence {
+        w.acknowledge(source, None, 1).unwrap();
+        let f = s
+            ._dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("private-source.md");
+        std::fs::write(&f, "PRIVATE_EXCERPT").unwrap();
+        let preview = libraline_core::source::Preview::read(&f).unwrap();
+        let lines = preview.lines(1, 1).unwrap();
+        let staged = w
+            .stage_excerpt(view, 1, a, preview.confirm(lines).unwrap())
+            .unwrap();
+        owner
+            .submit(owner.prepare(staged.session(), Default::default()).unwrap())
+            .unwrap()
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+    }
     let id = "Decision0001".parse().unwrap();
     owner
-        .decide(
+        .decide_at(
             source,
             OwnerDecision {
                 id,
@@ -910,6 +942,7 @@ fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
                     scope: "CANARY-scope".into(),
                 },
             },
+            Some(owner.history(None).unwrap().seq),
         )
         .unwrap();
     let text = "检查客户端时采用绿色";
@@ -1030,8 +1063,44 @@ fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
     let prior = owner.history(None).unwrap().seq;
     assert_eq!(c.read_tool(PROPOSE, wrong)["ok"], false);
     assert_eq!(owner.history(None).unwrap().seq, prior);
-    let submit = proposal(&base, "proposal");
-    assert_eq!(c.read_tool(PROPOSE, submit.clone())["ok"], true);
+    let mut submit = proposal(&base, "proposal");
+    if evidence {
+        assert!(!data.to_string().contains("PRIVATE_EXCERPT"));
+        assert!(!expected.contains("PRIVATE_EXCERPT"));
+        let handle = data["data"]["evidence_handle"].clone();
+        assert!(handle.is_string());
+        let no_handle = submit.clone();
+        submit["evidence_handle"] = handle.clone();
+        assert_eq!(c.read_tool(PROPOSE, submit.clone())["ok"], true);
+        assert_eq!(
+            c.read_tool(PROPOSE, no_handle)["error"]["code"],
+            "OP_ID_CONFLICT"
+        );
+        owner
+            .revoke(serde_json::from_value(handle.clone()).unwrap())
+            .unwrap();
+        wait(|| matches!(c.pair.stage(), Stage::Closed));
+        let (mut second, basis) = Client::writer(&s, 0, Some(key));
+        let local=second.read_tool("ll_task_context",json!({"task_block_id":b}))["data"]["evidence_handle"].clone();
+        assert_ne!(local, handle);
+        let mut other_input = proposal(&basis, "evidence");
+        other_input["evidence_handle"] = handle.clone();
+        assert_eq!(second.read_tool(PROPOSE, other_input.clone()), denied);
+        other_input["evidence_handle"] = local;
+        assert_eq!(second.read_tool(PROPOSE, other_input)["ok"], true);
+        c = second;
+    } else {
+        assert!(data["data"].get("evidence_handle").is_none());
+        let mut bogus = submit.clone();
+        bogus["evidence_handle"] = json!(
+            data["data"]["op_prefix"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('.')
+        );
+        assert_eq!(c.read_tool(PROPOSE, bogus), denied);
+        assert_eq!(c.read_tool(PROPOSE, submit.clone())["ok"], true);
+    }
     let page = c.read_tool(search, json!({"query":"检查","limit":1}));
     let cursor = &page["meta"]["cursor"];
     assert!(cursor.is_string());
@@ -1040,7 +1109,7 @@ fn cross_delivery_is_selected_twice_and_rechecked_on_the_wire() {
     wait(|| c.child.try_wait().unwrap().is_some());
     assert!(c.reader.fill_buf().unwrap().is_empty());
     let after = owner.history(None).unwrap();
-    assert_eq!(after.access.children.len(), 1);
+    assert_eq!(after.access.children.len(), if evidence { 2 } else { 1 });
     assert_eq!(after.snapshot.docs[&s.doc].blocks.len(), 2);
     assert_eq!(other.read_tool(recall, args(b2)), before);
     assert_eq!(
@@ -1142,4 +1211,104 @@ fn cross_recall_limit_is_applied_after_selection() {
         }
         c.stop();
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn ll43_git_grant_ends_with_source() {
+    use libraline_core::{
+        Entropy, System,
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::{Algorithm, Anchor, EvidenceRef, Oid, Origin, Target},
+    };
+    use std::num::NonZeroU64 as N;
+    let repo = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
+            .env_clear()
+            .env("HOME", home.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "--allow-empty", "-m", "PRIVATE_COMMIT"]);
+    let hex = git(&["rev-parse", "HEAD"]);
+    let s = setup_for(true);
+    let owner = &s.service;
+    let task = s.tasks[0];
+    let anchor = Anchor {
+        document: s.doc,
+        block: task,
+        revision: N::MIN,
+    };
+    let bound = owner
+        .register_repository(
+            owner
+                .choose_repository(&root, false, anchor, 1)
+                .unwrap()
+                .bind()
+                .unwrap(),
+        )
+        .unwrap();
+    let fresh = || Id::encode(System.bytes().unwrap());
+    let item = EvidenceRef::V1 {
+        id: fresh(),
+        anchor,
+        observed_utc_ms: N::MIN,
+        origin: Origin::Observed {
+            binding: bound.binding().clone(),
+            target: Box::new(Target::Commit {
+                oid: Oid::new(Algorithm::Sha1, hex.clone()).unwrap(),
+            }),
+        },
+    };
+    owner
+        .edit_evidence(EvidenceEdit {
+            generation: owner.identity().generation,
+            anchor,
+            request: fresh(),
+            expected: 0,
+            change: EvidenceChange::Attach {
+                project: s.doc,
+                reference: Box::new(item),
+            },
+        })
+        .unwrap();
+    let (mut client, basis) = Client::writer(&s, 0, None);
+    let data = client.read_tool("ll_task_context", json!({"task_block_id":task}));
+    let mut input = proposal(&basis, "repo");
+    input["evidence_handle"] = data["data"]["evidence_handle"].clone();
+    assert!(input["evidence_handle"].is_string());
+    for private in [
+        hex.as_str(),
+        root.to_str().unwrap(),
+        bound.binding().id.as_str(),
+        "PRIVATE_COMMIT",
+    ] {
+        assert!(!data.to_string().contains(private));
+    }
+    assert_eq!(client.read_tool(PROPOSE, input)["ok"], true);
+    let draft = owner.handoff(s.doc, task).unwrap();
+    owner.cancel_repository();
+    wait(|| matches!(client.pair.stage(), Stage::Closed));
+    wait(|| client.child.try_wait().unwrap().is_some());
+    assert!(client.reader.fill_buf().unwrap().is_empty());
+    let out = tempfile::tempdir().unwrap();
+    assert!(owner.export_handoff(&draft, out.path()).is_err());
+    assert_eq!(out.path().read_dir().unwrap().count(), 0);
 }

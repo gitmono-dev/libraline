@@ -24,6 +24,9 @@ pub struct Append {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Propose {
+    /// Names only this delegation's entire pinned dependency set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_handle: Option<Id>,
     pub block_id: Id,
     pub expected_rev: u64,
     pub suggestion: String,
@@ -75,6 +78,9 @@ impl Submission {
                 (a.parent_block_id, a.expected_rev, &a.dependency_vector)
             }
             Self::Propose(p) => {
+                if p.evidence_handle.is_some_and(|id| id != g.id) {
+                    return Err("NOT_FOUND_OR_FORBIDDEN");
+                }
                 if p.suggestion.len() + p.next_step.len() > 8192 {
                     return Err("LIMIT_EXCEEDED");
                 }

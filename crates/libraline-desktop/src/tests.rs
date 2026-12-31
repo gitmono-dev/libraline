@@ -3288,6 +3288,7 @@ fn task_review_respects_split_drafts_and_ime(cx: &mut TestAppContext) {
             .contribute(
                 &p,
                 Submission::Propose(Propose {
+                    evidence_handle: None,
                     block_id: task,
                     expected_rev: vector[0].1,
                     suggestion: "决定文字".into(),
@@ -3484,6 +3485,7 @@ fn summary_requires_preview_of_exact_bytes(cx: &mut TestAppContext) {
         .contribute(
             &p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: a,
                 expected_rev: 1,
                 suggestion: "内部信息".into(),
@@ -3702,6 +3704,7 @@ fn calendar_observes_body_commits_without_an_open_board(cx: &mut TestAppContext)
         .contribute(
             &p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: task,
                 expected_rev: vector[0].1,
                 suggestion: "复核".into(),

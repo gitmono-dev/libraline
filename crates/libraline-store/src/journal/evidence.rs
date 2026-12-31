@@ -383,3 +383,9 @@ impl History {
         }
     }
 }
+
+impl Basis {
+    pub fn has_sources(&self) -> bool {
+        !self.refs.is_empty() || !self.excerpts.is_empty()
+    }
+}

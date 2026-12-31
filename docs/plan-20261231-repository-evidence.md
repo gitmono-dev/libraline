@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-42 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 06:50:03 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-43 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 06:58:37 UTC |
 
 ## 目标与事实基线
 
@@ -196,13 +196,13 @@
 ### Task LL-43 · 限制跨仓任务交付的内容
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / done
 - 输入基线：LL-42、A 源任务、B 接手任务及 C。
 - 改动范围：core/access.rs、handoff.rs、collaboration.rs，store/journal.rs、service/lib.rs、policy.rs、policy/handoff.rs、query.rs、ipc.rs、ipc/、mcp/main.rs、mcp 所在包 tests/bridge.rs。保持既有帧与数量限制。
 - 验收条件
-  - [ ] 本人先批准到 B 再勾选预览，交接 Markdown 和真实 stdio 桥输出只含允许字段。两个委派各自提交提案，局部句柄只在原委派内有效。
-  - [ ] C、旧连接、伪造目标、跨委派句柄、撤回时在途的响应和导出均不泄露。失效先于发布时无旧字节发出，落盘失败保持冻结。
-  - [ ] 测到期、锁定、重启、索引重建、历史恢复与两开关组合。旧客户端不扩大可见面，无证据任务沿用旧协议。
+  - [x] 本人先批准到 B 再勾选预览，交接 Markdown 和真实 stdio 桥输出只含允许字段。两个委派各自提交提案，局部句柄只在原委派内有效。
+  - [x] C、旧连接、伪造目标、跨委派句柄、撤回时在途的响应和导出均不泄露。失效先于发布时无旧字节发出，落盘失败保持冻结。
+  - [x] 测到期、锁定、重启、索引重建、历史恢复与两开关组合。旧客户端不扩大可见面，无证据任务沿用旧协议。
 - 验证方法：G 含真实桥、T10。核对输出字节、受限目录和撤权前后下一次请求后 R。
 - 回滚：发现额外字段立即锁定、断连、停导出并核对授权事件。记录已发副本范围，不声称已收回。
 
@@ -288,6 +288,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 06:11:08 UTC | LL-39 · 基线 c467de62b419 | macOS arm64 · 清单 6e755481a52e52f1f6d27953fb7b287dfcdac90c814b498112c25e72dc4ed14b | T5/T6 与 G 通过。上游 RFO-01 仅限 redb 隔离样本，真实子进程复验通过。历史、Change 与 Operation 不支持，拒绝用例见基线。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 06:14:28 UTC | LL-40 · 基线 fb1fa02a6547 | macOS arm64 · 清单 14eefbc088ec412874d332b2e6021aaea21c5fe156494cc0e39e2f62a3c8884f | G 与三项真实子进程测试通过。T6/T7 限受支持的首屏、合成拒绝和重建。旧金样未取得，运行和产物未开放，未作旧版等价声明。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 06:50:03 UTC | LL-42 · 基线 b27953ebd197 | macOS arm64 · 清单 f3bab47696439bedff5022d9c6fd818a857c026b09bbf1347ee35e6a59a7df36 | T9 与 G 通过。固定 Git 证据复读、层级摘录、重放、升级和并发分享均复验。锁定清理同文档分享，跨文档批准提交后撤权须终止并落盘。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 06:58:37 UTC | LL-43 · 基线 d8e4dd8f46e2 | macOS arm64 · 清单 894280bdbf719c546d4d9f1ac28c424f4554b4f22330db47bb6cd677605c6a12 | T10 与 G 通过，含真实 Git、stdio 桥、错误句柄、旧修订导出拒绝、在途撤权、到期与恢复。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 每轮冻结同一隔离副本，保存文件清单与 SHA-256。agy Gemini Neon High 和独立无历史 Codex 只读复核，均明确给出 `VERDICT: PASS` 才通过。任一失败逐项修订后两方重审，超时或空结果不计。评审回执在交付消息记录，保留送审原文。实施时按卡记录提交、命令、实际观察、遗留项和两份结论，最后另做整期双审。评审通过不替代技术验收。
 

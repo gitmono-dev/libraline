@@ -133,6 +133,7 @@ fn decide(t: &Trial, i: usize) -> Id {
         .contribute(
             &peer,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: task,
                 expected_rev: v[0].1,
                 read_set: v.clone(),

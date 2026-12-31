@@ -123,7 +123,7 @@ impl Desktop {
                 .background_executor()
                 .spawn(async move {
                     let store = if action == Intent::Open {
-                        Store::open(&path)
+                        Store::open_for(&path, evidence)
                     } else {
                         Store::create_for(&path, evidence)
                     }?;
@@ -565,7 +565,8 @@ impl Desktop {
         let session = self.workspace.session(view)?;
         let revision = session.doc().revision;
         session.doc().block(target)?;
-        if self.blocked()
+        if !self.repo_evidence
+            || self.blocked()
             || session.dirty()
             || !self
                 .disk

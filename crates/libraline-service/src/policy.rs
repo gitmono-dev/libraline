@@ -381,6 +381,11 @@ impl NoteService {
             "预览已失效"
         );
         let h = self.store.history(None)?;
+        let basis = h.required(g.document, &Event::Approve(g.clone()))?;
+        ensure!(
+            basis.is_empty() || preview.evidence_seq == h.seq,
+            "请重新核对证据"
+        );
         live.authorize(&h, &g)?;
         let leases = live.permits(&h, &g.clips)?;
         if g.handoff {
@@ -391,6 +396,7 @@ impl NoteService {
                 handoff: true,
                 memory: vec![],
                 unavailable: false,
+                evidence: basis.iter().any(|b| b.has_sources()),
                 namespace: g.id,
                 own: vec![],
                 clips: &g.clips,
@@ -510,11 +516,10 @@ impl NoteService {
                     live.tick();
                     let id = live.find(p)?.grant?;
                     let g = h.access.grants.get(&id)?;
+                    let basis = h.required(g.document, &Event::Approve(g.clone())).ok()?;
+                    let sources = self.requests.permits(h, &basis)?;
                     if self.stopped()
-                        || !h
-                            .required(g.document, &Event::Approve(g.clone()))
-                            .ok()?
-                            .is_empty()
+                        || (!self.evidence_enabled && !basis.is_empty())
                         || h.access.ended.contains(&id)
                         || g.actor != p.actor()
                         || g.generation != self.identity().generation
@@ -551,7 +556,8 @@ impl NoteService {
                         stamp.push(None)
                     }
                     let allowed = || {
-                        b.leases.iter().all(Lease::valid)
+                        sources.iter().all(|c| c.live())
+                            && b.leases.iter().all(Lease::valid)
                             && (g.issued..g.expires).contains(&live.time())
                             && b.since.elapsed().as_secs() < b.until - b.issued
                     };
@@ -563,6 +569,7 @@ impl NoteService {
                         handoff: g.handoff,
                         memory,
                         unavailable,
+                        evidence: basis.iter().any(|b| b.has_sources()),
                         namespace: g.id,
                         own: h
                             .access
@@ -618,14 +625,19 @@ impl NoteService {
             .grants
             .get(&grant)
             .context("NOT_FOUND_OR_FORBIDDEN")?;
-        let protected = h
-            .required(grant_record.document, &Event::Approve(grant_record.clone()))?
-            .iter()
-            .any(|b| !b.refs.is_empty());
+        let sources = self
+            .requests
+            .permits(
+                &h,
+                &h.required(grant_record.document, &Event::Approve(grant_record.clone()))?,
+            )
+            .context("NOT_FOUND_OR_FORBIDDEN")?;
+        let protected = !sources.is_empty();
         let deadline = libraline_store::Permit {
             deadline,
             connected: Box::new(move || {
                 if (protected && epoch.strong_count() == 0)
+                    || sources.iter().any(|s| !s.live())
                     || connected.strong_count() == 0
                     || !checks.iter().all(Lease::valid)
                 {

@@ -10,6 +10,7 @@ use libraline_store::{Identity, Receipt, Request, Store, Ticket, journal::Histor
 use std::{collections::BTreeMap, path::Path};
 
 pub struct NoteService {
+    evidence_enabled: bool,
     requests: repository::Requests,
     store: Store,
     notifications: std::sync::Mutex<Option<async_channel::Sender<()>>>,
@@ -25,6 +26,7 @@ impl NoteService {
     }
     pub fn create_for(dir: &Path, evidence: bool) -> Result<Self> {
         Ok(Self {
+            evidence_enabled: evidence,
             requests: Default::default(),
             notifications: Default::default(),
             live: Default::default(),
@@ -36,6 +38,9 @@ impl NoteService {
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_for(dir, false)
+    }
+    pub fn open_for(dir: &Path, evidence: bool) -> Result<Self> {
         let store = Store::open_current(dir)?;
         let mut live = policy::Live::default();
         let history = store.history(None)?;
@@ -46,6 +51,7 @@ impl NoteService {
             }
         }
         let service = Self {
+            evidence_enabled: evidence,
             requests: Default::default(),
             notifications: Default::default(),
             live: std::sync::Mutex::new(live),
@@ -175,6 +181,7 @@ impl NoteService {
             requests: Default::default(),
             notifications: Default::default(),
             live: Default::default(),
+            evidence_enabled: false,
             store: Store::open_with_fault(dir, fault)?,
         })
     }

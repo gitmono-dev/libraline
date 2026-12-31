@@ -95,11 +95,6 @@ impl Live {
         scope: &Arc<()>,
         text: &str,
     ) -> Result<()> {
-        ensure!(
-            h.required(g.document, &Event::Approve(g.clone()))?
-                .is_empty(),
-            "证据交接尚未启用"
-        );
         let d = h.snapshot.docs.get(&g.document).context("无原文")?;
         let v = &h.versions[&g.document];
         ensure!(
@@ -168,6 +163,18 @@ impl NoteService {
         let g = &draft.preview.grant;
         let bytes = draft.markdown();
         let path = dir.join(format!("handoff-{}.md", g.task));
+        let event = Event::Approve(g.clone());
+        let initial = self.store.history(None)?;
+        let basis = initial.required(g.document, &event)?;
+        ensure!(
+            basis.is_empty() || initial.seq == draft.preview.evidence_seq,
+            "请重新核对证据"
+        );
+        let proofs = self.resolve_sources(
+            &initial,
+            &basis,
+            Instant::now() + std::time::Duration::from_secs(15),
+        )?;
         self.store.with_guarded_history(
             || self.live.lock().unwrap(),
             |live, h| -> Result<_> {
@@ -176,10 +183,18 @@ impl NoteService {
                     "工作区已切换"
                 );
                 live.check_handoff(h, g, &draft.scope, &bytes)?;
+                ensure!(
+                    basis == h.required(g.document, &event)? && proofs.iter().all(|p| p.live()),
+                    "证据已失效"
+                );
                 let mut file = tempfile::NamedTempFile::new_in(dir)?;
                 file.write_all(bytes.as_bytes())?;
                 file.as_file().sync_all()?;
                 live.check_handoff(h, g, &draft.scope, &bytes)?;
+                ensure!(
+                    basis == h.required(g.document, &event)? && proofs.iter().all(|p| p.live()),
+                    "证据已失效"
+                );
                 file.persist_noclobber(&path)
                     .context("无法创建交接文件，不覆盖已有文件")?;
                 Ok(path)

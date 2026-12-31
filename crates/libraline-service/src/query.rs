@@ -15,6 +15,7 @@ pub(crate) struct View<'a> {
     pub memory: Vec<&'a Clip>,
     pub unavailable: bool,
     pub namespace: Id,
+    pub evidence: bool,
     pub own: Vec<&'a Child>,
     pub clips: &'a [Clip],
     pub write: bool,
@@ -51,6 +52,9 @@ impl View<'_> {
                 keys("ll_block_append_child",json!({"parent_block_id":id,"expected_rev":{"type":"integer"},"kind":{"type":"string","enum":["rationale","progress","question","result"]},"text":{"type":"string"},"op_id":op,"dependency_vector":vector})),
                 keys("ll_block_propose_patch",json!({"block_id":id,"expected_rev":{"type":"integer"},"suggestion":{"type":"string"},"next_step":{"type":"string"},"read_set":vector,"op_id":op,"dependency_vector":vector}))
             ]);
+        }
+        if self.write && self.evidence {
+            result["tools"][5]["inputSchema"]["properties"]["evidence_handle"] = json!({"type":"string","enum":[self.namespace],"description":"Optional reference to this grant’s approved evidence set. Never resolves to repository data."});
         }
         result
     }
@@ -201,9 +205,11 @@ impl Queries {
                         }
                     }
                 }
-                Ok(
-                    json!({"untrusted":true,"handoff_markdown":v.handoff.then(||crate::policy::handoff::markdown(clips)),"task":row(&clips[0]),"blocks":clips[1..].iter().map(row).collect::<Vec<_>>(),"dependency_vector":clips.iter().map(|c|json!([c.block,c.revision])).collect::<Vec<_>>(),"questions":questions,"proposals":proposals,"reports":reports,"next_step":next,"op_prefix":v.write.then(||format!("{}.",v.namespace))}),
-                )
+                let mut result = json!({"untrusted":true,"handoff_markdown":v.handoff.then(||crate::policy::handoff::markdown(clips)),"task":row(&clips[0]),"blocks":clips[1..].iter().map(row).collect::<Vec<_>>(),"dependency_vector":clips.iter().map(|c|json!([c.block,c.revision])).collect::<Vec<_>>(),"questions":questions,"proposals":proposals,"reports":reports,"next_step":next,"op_prefix":v.write.then(||format!("{}.",v.namespace))});
+                if v.write && v.evidence {
+                    result["evidence_handle"] = json!(v.namespace);
+                }
+                Ok(result)
             }
             "ll_block_get" => {
                 let q: Get = parse(args)?;
@@ -312,6 +318,7 @@ mod tests {
             handoff: false,
             memory: vec![],
             unavailable: false,
+            evidence: false,
             namespace: Id::encode([2; 12]),
             own: vec![],
             clips: &clips,

@@ -154,6 +154,7 @@ fn crash_during_revoke() -> Result<()> {
     if let Some(path) = std::env::var_os("LL15_CHILD") {
         let fault = Arc::new(AtomicI32::new(0));
         let s = NoteService {
+            evidence_enabled: false,
             requests: Default::default(),
             notifications: Default::default(),
             store: Store::open_with_fault(Path::new(&path), fault.clone())?,
@@ -317,6 +318,7 @@ fn proposal(
     let mut cards = BTreeMap::new();
     for suffix in ["first", "second", "third"] {
         let item = Submission::Propose(Propose {
+            evidence_handle: None,
             block_id: task,
             expected_rev: vector[0].1,
             suggestion: "建议".into(),
@@ -488,6 +490,7 @@ fn lifecycle_replays_private_replies_revisions_and_atomic_confirmation() -> Resu
         s.contribute(
             p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: task,
                 expected_rev: 1,
                 suggestion: "准备".into(),
@@ -628,6 +631,7 @@ fn revisions_inherit_hidden_basis_without_disclosing_it() -> Result<()> {
         s.contribute(
             p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: task,
                 expected_rev: 1,
                 suggestion: "准备".into(),
@@ -807,6 +811,7 @@ fn recall_scope_watermark_rebuild_and_revocation() -> Result<()> {
         let related = s.contribute(
             &p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: b,
                 expected_rev: 1,
                 suggestion: "执行".into(),
@@ -1132,6 +1137,7 @@ fn handoff_question_with_answer_and_transitive_decision_dependencies() -> Result
         let item = s.contribute(
             p,
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: a,
                 expected_rev: 1,
                 suggestion: "定稿".into(),
@@ -1444,6 +1450,7 @@ fn upgraded_acceptance_needs_new_owner_confirmation() -> Result<()> {
     };
     let old = tempdir()?;
     let s = NoteService {
+        evidence_enabled: false,
         store: Store::create_v2(old.path())?,
         requests: Default::default(),
         notifications: Default::default(),
@@ -2043,6 +2050,7 @@ fn check_descendants(failed_stop: bool) -> Result<()> {
         let op_id = format!("{}.test{n}", g.id);
         let submission = if n < 3 {
             Submission::Propose(Propose {
+                evidence_handle: None,
                 block_id: f.b,
                 expected_rev: 1,
                 suggestion: "源摘要".into(),
@@ -2486,6 +2494,7 @@ fn cross_cancel_queued_approval_and_write_before_commit() -> Result<()> {
                     s.contribute(
                         &p,
                         Submission::Propose(Propose {
+                            evidence_handle: None,
                             block_id: g.task,
                             expected_rev: 1,
                             suggestion: "排队".into(),
@@ -2670,6 +2679,7 @@ fn ll32_four_recovery_points_preserve_history_without_regrant() -> Result<()> {
     let old = preview.grant().clone();
     s.approve(preview)?;
     let request = Submission::Propose(Propose {
+        evidence_handle: None,
         block_id: f.b,
         expected_rev: 1,
         suggestion: "旧建议".into(),
@@ -2806,6 +2816,7 @@ fn ll32_crash_writer() -> Result<()> {
     let path = Path::new(&path);
     let fault = Arc::new(AtomicI32::new(0));
     let s = NoteService {
+        evidence_enabled: false,
         requests: Default::default(),
         notifications: Default::default(),
         store: Store::open_with_fault(path, fault.clone())?,
@@ -3012,10 +3023,13 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         "approving",
         "lock_share",
         "late_cancel",
+        "outbound",
+        "old_anchor",
+        "late_wire",
     ] {
         let dir = tempdir()?;
         let s = NoteService::create_for(dir.path(), true)?;
-        let f = cross_fixture(&s)?;
+        let mut f = cross_fixture(&s)?;
         let anchor = Anchor {
             document: f.source,
             block: f.k,
@@ -3098,6 +3112,78 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             continue;
         }
         s.approve_cross(&preview)?;
+        if point == "old_anchor" {
+            f.change(&s, f.from, Edit::Replace(f.k, 0..0, "改".into()))?;
+            let draft = s.handoff(f.source, f.k)?;
+            let out = tempdir()?;
+            assert!(s.export_handoff(&draft, out.path()).is_err());
+            assert_eq!(out.path().read_dir()?.count(), 0);
+            let peer = s.register_peer()?;
+            assert!(s.approve(s.preview(&peer, f.source, f.k)?).is_err());
+            continue;
+        }
+        if matches!(point, "outbound" | "late_wire") {
+            let p = s.register_peer()?;
+            let mut draft = s.handoff(f.target, f.b)?;
+            draft.toggle(draft.options().iter().position(|o| o.block == x).unwrap())?;
+            let out = tempdir()?;
+            let path = s.export_handoff(&draft, out.path())?;
+            assert_eq!(std::fs::read_to_string(&path)?, draft.markdown());
+            s.approve(draft.bind(s.preview(&p, f.target, f.b)?)?)?;
+            assert!(s.visible(&p, x, None).is_some());
+            if point == "late_wire" {
+                assert_eq!(
+                    s.project(&p, |view| {
+                        assert!((view.allowed)());
+                        s.requests.cancel();
+                        (view.allowed)()
+                    }),
+                    Some(false)
+                );
+                s.live.lock().unwrap().fail_end = true;
+                s.freeze_revoked_sources();
+                assert!(s.visible(&p, x, None).is_none());
+                assert!(!s.connected(&p));
+                s.live.lock().unwrap().fail_end = false;
+                s.flush_expired()?;
+            } else {
+                s.store.remove_projection_row()?;
+                assert!(s.visible(&p, x, None).is_none());
+                s.rebuild_recall()?;
+                assert!(s.visible(&p, x, None).is_some());
+                preview.lease.clock.0.lock().unwrap().sample = Some(Some((
+                    preview.record.expires * 1_000_000_000,
+                    preview.lease.start + 1,
+                )));
+                assert!(s.visible(&p, x, None).is_none());
+                s.lock_access();
+            }
+            let late = tempdir()?;
+            assert!(s.export_handoff(&draft, late.path()).is_err());
+            assert_eq!(late.path().read_dir()?.count(), 0);
+            assert_eq!(std::fs::read_to_string(path)?, draft.markdown());
+            let backup = tempdir()?;
+            let copy = tempdir()?;
+            let saved = s.backup(backup.path())?;
+            NoteService::restore_backup(&saved, copy.path())?;
+            drop(s);
+            for root in [dir.path(), copy.path()] {
+                for enabled in [false, true] {
+                    let reopened = NoteService::open_for(root, enabled)?;
+                    assert!(
+                        reopened
+                            .handoff(f.target, f.b)?
+                            .options()
+                            .iter()
+                            .all(|c| c.block != x)
+                    );
+                    let out = tempdir()?;
+                    let preview = reopened.handoff(f.source, f.k)?;
+                    assert!(reopened.export_handoff(&preview, out.path()).is_err());
+                }
+            }
+            continue;
+        }
         if point == "lock_share" {
             let target = s.history(None)?.snapshot.docs[&f.source]
                 .blocks
@@ -3390,7 +3476,7 @@ fn ll42_indirect_share_depends_on_source_excerpt() -> Result<()> {
     let h = s.history(None)?;
     assert!(h.basis(doc, third)?.is_none());
     assert_eq!(h.basis(doc, a)?.unwrap().excerpts.len(), 1);
-    assert!(s.deliver(&writer, |_, _| ()).is_none());
+    assert!(s.deliver(&writer, |_, _| ()).is_some());
     s.review(doc, &first, 4, Action::Accept, "计数".into())?;
     let h = s.history(None)?;
     let accepted = h.access.card(first.child.id, &h.versions[&doc]).unwrap();
@@ -3410,6 +3496,7 @@ fn ll42_indirect_share_depends_on_source_excerpt() -> Result<()> {
     let proposal = s.contribute(
         &peer,
         Submission::Propose(Propose {
+            evidence_handle: None,
             block_id: b,
             expected_rev: 1,
             suggestion: "计数".into(),
@@ -3484,7 +3571,7 @@ fn ll42_last_excerpt_undo_preserves_empty_version() -> Result<()> {
     f.w.history_step(f.from, 4, true)?;
     save_view(&s, &mut f.w, f.from)?;
     drop(s);
-    let s = NoteService::open(dir.path())?;
+    let s = NoteService::open_for(dir.path(), true)?;
     let basis = s.history(None)?.basis(f.source, f.k)?.unwrap();
     assert!(basis.excerpts.is_empty() && basis.excerpt_version > h.seq);
     assert!(s.decide(f.source, cmd.clone()).is_err());
@@ -3502,7 +3589,7 @@ fn ll42_upgrade_and_old_preview_do_not_rebind() -> Result<()> {
     let prior = proposal(&s, &s.register_peer()?, doc, a)?["first"].clone();
     drop(s);
     NoteService::upgrade_evidence(old.path(), v4.path())?;
-    let s = NoteService::open(v4.path())?;
+    let s = NoteService::open_for(v4.path(), true)?;
     let peer = s.register_peer()?;
     let preview = s.preview(&peer, doc, a)?;
     let file = old.path().canonicalize()?.join("adr.md");

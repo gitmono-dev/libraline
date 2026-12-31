@@ -362,6 +362,16 @@ pub(super) fn record(
             return Ok(h.seq);
         }
         c.submission.validate(g).map_err(anyhow::Error::msg)?;
+        if let Submission::Propose(p) = &c.submission
+            && p.evidence_handle.is_some()
+        {
+            ensure!(
+                h.pins
+                    .get(&g.id)
+                    .is_some_and(|(_, _, b)| b.iter().any(evidence::Basis::has_sources)),
+                "NOT_FOUND_OR_FORBIDDEN"
+            );
+        }
         c.stale_at_commit = g.stale(&h.versions[&doc]);
         ensure!(
             !c.stale_at_commit || matches!(c.submission, Submission::Propose(_)),

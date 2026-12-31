@@ -22,6 +22,23 @@ struct Registry {
     pause: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 impl Requests {
+    pub(crate) fn permits(
+        &self,
+        h: &libraline_store::journal::History,
+        basis: &[libraline_store::journal::evidence::Basis],
+    ) -> Option<Vec<Cancel>> {
+        let r = self.1.lock().unwrap();
+        let mut checks = vec![];
+        for b in basis {
+            for (_, item) in h.evidence.active(b.document, b.task) {
+                if item.anchor().revision.get() != b.revision {
+                    return None;
+                }
+                checks.push(r.sources.get(&item.binding()?.id)?.1.clone());
+            }
+        }
+        Some(checks)
+    }
     pub(crate) fn epoch(&self) -> std::sync::Weak<()> {
         Arc::downgrade(&self.1.lock().unwrap().epoch)
     }
@@ -135,6 +152,9 @@ impl crate::NoteService {
         task: Anchor,
         request: u64,
     ) -> Result<Selection> {
+        if !self.evidence_enabled || self.schema() != 4 {
+            return Err(Failure::Denied);
+        }
         self.requests.choose(self, path, libra, task, request)
     }
     pub fn invalidate_repository(&self, id: Id) {
@@ -164,6 +184,42 @@ impl crate::NoteService {
 }
 
 impl crate::NoteService {
+    pub(crate) fn resolve_sources(
+        &self,
+        h: &libraline_store::journal::History,
+        basis: &[libraline_store::journal::evidence::Basis],
+        end: Instant,
+    ) -> anyhow::Result<Vec<libraline_adapter::binding::Observation>> {
+        use anyhow::Context;
+        anyhow::ensure!(self.evidence_enabled || basis.is_empty(), "证据功能未启用");
+        let mut proofs = vec![];
+        for b in basis {
+            for (_, reference) in h.evidence.active(b.document, b.task) {
+                anyhow::ensure!(Instant::now() < end, "核验已过期");
+                anyhow::ensure!(
+                    reference.anchor().revision.get() == b.revision,
+                    "证据属于旧任务修订，请重新关联"
+                );
+                let binding = reference.binding().context("手填引用无法核验")?;
+                let source = self
+                    .requests
+                    .1
+                    .lock()
+                    .unwrap()
+                    .sources
+                    .get(&binding.id)
+                    .context("请重新关联来源")?
+                    .0
+                    .clone();
+                proofs.push(
+                    source
+                        .observe(reference)
+                        .inspect_err(|_| self.invalidate_repository(binding.id))?,
+                );
+            }
+        }
+        Ok(proofs)
+    }
     pub fn register_repository(&self, source: Bound) -> Result<Arc<Bound>> {
         let source = Arc::new(source);
         self.store
@@ -187,6 +243,7 @@ impl crate::NoteService {
             .map_err(|_| Failure::Unavailable)?
     }
     pub fn edit_evidence(&self, edit: libraline_core::access::EvidenceEdit) -> anyhow::Result<u64> {
+        anyhow::ensure!(self.evidence_enabled, "证据功能未启用");
         let doc = edit.anchor.document;
         let seq = self.store.record(doc, Event::Evidence(Box::new(edit)))?;
         self.changed();
@@ -207,7 +264,6 @@ impl crate::NoteService {
         previous: Option<libraline_store::Permit>,
         expected: Option<u64>,
     ) -> anyhow::Result<u64> {
-        use anyhow::Context;
         let h = self.store.history(None)?;
         let basis = h.required(doc, &event)?;
         if matches!(event, Event::Approve(_) | Event::Share(_)) && !basis.is_empty() {
@@ -227,28 +283,7 @@ impl crate::NoteService {
         let start = Instant::now();
         let end = start + Duration::from_secs(15);
         let epoch = Arc::downgrade(&self.requests.1.lock().unwrap().epoch);
-        let mut proofs = vec![];
-        for b in &basis {
-            for (_, reference) in h.evidence.active(b.document, b.task) {
-                anyhow::ensure!(Instant::now() < end, "核验已过期");
-                let binding = reference.binding().context("手填引用无法核验")?;
-                let source = self
-                    .requests
-                    .1
-                    .lock()
-                    .unwrap()
-                    .sources
-                    .get(&binding.id)
-                    .context("请重新关联来源")?
-                    .0
-                    .clone();
-                proofs.push(
-                    source
-                        .observe(reference)
-                        .inspect_err(|_| self.invalidate_repository(binding.id))?,
-                );
-            }
-        }
+        let proofs = self.resolve_sources(&h, &basis, end)?;
         #[cfg(test)]
         {
             let pause = self.requests.1.lock().unwrap().pause.take();

@@ -281,6 +281,7 @@ impl Desktop {
             owner: std::sync::Arc::downgrade(&owner),
             peer,
             template: Propose {
+                evidence_handle: None,
                 block_id: task,
                 expected_rev: vector[0].1,
                 suggestion: "复核原要求".into(),

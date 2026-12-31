@@ -106,6 +106,9 @@ pub struct Selection {
 #[derive(Clone)]
 pub struct Cancel(Arc<AtomicBool>);
 impl Cancel {
+    pub fn live(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
     pub fn owns(&self, selection: &Selection) -> bool {
         Arc::ptr_eq(&self.0, &selection.valid)
     }
