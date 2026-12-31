@@ -3027,6 +3027,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         "old_anchor",
         "late_wire",
         "late_identity",
+        "late_tool",
     ] {
         let dir = tempdir()?;
         let s = NoteService::create_for(dir.path(), true)?;
@@ -3037,8 +3038,20 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             revision: NonZeroU64::MIN,
         };
         let generation = s.identity().generation;
-        let source =
-            s.register_repository(s.choose_repository(&root, false, anchor, 1)?.bind()?)?;
+        let verified_git = || {
+            use libraline_adapter::tool::{Kind, Probe, diagnose};
+            diagnose(Kind::Git, None, &Probe::default().ticket())
+                .tool
+                .expect("supported Git")
+        };
+        let selected = if point == "late_tool" {
+            let git = verified_git();
+            s.replace_git(Some(git.clone()))?;
+            s.choose_git(&root, anchor, 1, git)?
+        } else {
+            s.choose_repository(&root, false, anchor, 1)?
+        };
+        let source = s.register_repository(selected.bind()?)?;
         let id = fresh()?;
         let attach = EvidenceEdit {
             request: fresh()?,
@@ -3123,7 +3136,10 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             assert!(s.approve(s.preview(&peer, f.source, f.k)?).is_err());
             continue;
         }
-        if matches!(point, "outbound" | "late_wire" | "late_identity") {
+        if matches!(
+            point,
+            "outbound" | "late_wire" | "late_identity" | "late_tool"
+        ) {
             let p = s.register_peer()?;
             let mut draft = s.handoff(f.target, f.b)?;
             draft.toggle(draft.options().iter().position(|o| o.block == x).unwrap())?;
@@ -3132,7 +3148,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             assert_eq!(std::fs::read_to_string(&path)?, draft.markdown());
             s.approve(draft.bind(s.preview(&p, f.target, f.b)?)?)?;
             assert!(s.visible(&p, x, None).is_some());
-            if point == "late_identity" {
+            if matches!(point, "late_identity" | "late_tool") {
                 let other = tempdir()?;
                 let other_root = other.path().canonicalize()?;
                 git(&other_root, &["init", "-q"]);
@@ -3142,12 +3158,31 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
                 let EvidenceChange::Attach { reference, .. } = &attach.change else {
                     unreachable!()
                 };
-                source.observe(reference)?;
-                std::fs::rename(root.join(".git"), root.join("original"))?;
-                git(&root, &["init", "-q"]);
-                assert!(s.recheck_repository(&source).is_err());
-                std::fs::remove_dir_all(root.join(".git"))?;
-                std::fs::rename(root.join("original"), root.join(".git"))?;
+                let proof = source.observe(reference)?;
+                if point == "late_tool" {
+                    let panel = libraline_adapter::tool::Probe::default();
+                    let review = source.for_review(panel.ticket());
+                    assert!(review.selection().check().is_ok());
+                    drop(panel);
+                    assert!(matches!(
+                        review.observe(reference),
+                        Err(libraline_adapter::Failure::Cancelled)
+                    ));
+                    assert!(proof.live() && s.connected(&p) && s.visible(&p, x, None).is_some());
+                    let old = s.selected_git().unwrap();
+                    let pending = s.choose_git(&root, anchor, 3, old.clone())?;
+                    let next = verified_git();
+                    s.replace_git(Some(next.clone()))?;
+                    assert!(!old.active() && !proof.live() && pending.check().is_err());
+                    assert!(s.choose_git(&root, anchor, 4, old).is_err());
+                    assert!(next.check().is_ok());
+                } else {
+                    std::fs::rename(root.join(".git"), root.join("original"))?;
+                    git(&root, &["init", "-q"]);
+                    assert!(s.recheck_repository(&source).is_err());
+                    std::fs::remove_dir_all(root.join(".git"))?;
+                    std::fs::rename(root.join("original"), root.join(".git"))?;
+                }
                 assert!(s.registered_source(source.binding().id).is_none());
                 assert!(s.visible(&p, x, None).is_none());
                 assert!(!s.connected(&p));

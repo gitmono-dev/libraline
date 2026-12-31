@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草，用户决定范围与启用 | 实施中 · LL-48 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:15:46 UTC |
+| Codex 起草，用户决定范围与启用 | 实施中 · LL-48a | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:26:56 UTC |
 
 ## 目标与事实基线
 
@@ -119,12 +119,12 @@ U 分操作登记。身份是 Libra 读的共同前置，状态历史、固定�
 ### Task LL-48a · 将已验证工具绑定到本次选仓
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / blocked
 - 输入基线：LL-48 的可信工具结果、四期固定 Git 和合成仓入口。此卡完成前新发现的程序只用于诊断。
 - 改动范围：desktop/{repository.rs,measure.rs}、service/repository.rs、adapter/{binding.rs,reader.rs}。不向 MCP 暴露选工具和选仓接口。
 - 验收条件
-  - [ ] 桌面持有本次会话的不可伪造工具句柄，经 NoteService、Requests 的显式选仓方法传入 Selection，Bound 和每个 Round 只用绑定的句柄。句柄含受信身份、能力、代次和撤销状态，禁止按 PATH 二次解析。只在内存存在。
-  - [ ] 换工具、身份漂移或锁定时，先撤销旧句柄及进行中请求，按关联 ID 调用 invalidate_repository，断开依赖连接。选仓、注册、执行前后和最终显示都检查代次，拒绝迟到结果。未关联的另一工具仍有效。
+  - [x] 桌面持有本次会话的不可伪造工具句柄，经 NoteService、Requests 的显式选仓方法传入 Selection，Bound 和每个 Round 只用绑定的句柄。句柄含受信身份、能力、代次和撤销状态，禁止按 PATH 二次解析。只在内存存在。
+  - [x] 换工具、身份漂移或锁定时，先撤销旧句柄及进行中请求，按关联 ID 调用 invalidate_repository，断开依赖连接。选仓、注册、执行前后和最终显示都检查代次，拒绝迟到结果。未关联的另一工具仍有效。
   - [ ] 采用新增显式传参入口，保留旧 choose_repository 和 Selection::choose 签名供既有调用方，内部同样检查身份，仅能使用受信固定 Git 或编译期锁定的专用 S 入口。旧调用不得取得正式 Libra 能力。measure.rs 的正式 U 负载走显式入口，原夹具路径不扩权。
 - 验证方法：G、T3、T8、R。核对 desktop 选仓及 measure 直调、service 仓请求与 episode、adapter 各直调测试和 bridge 旧调用，分别模拟工具更换、旧回调和重启。
 - 回滚：任一旧入口绕过限制即停用动态选择，锁定清除全部句柄，复验固定 Git 和普通包拒绝未授权 Libra。
@@ -290,6 +290,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 10:06:56 UTC | LL-46 · 基线 3b00accb6d92 | macOS arm64 | [矩阵](ll-46-compatibility.md)及封样校验通过，T1 静态对照与 R 完成，U 和 P 待交接。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:11:35 UTC | LL-47 · 基线 d6afa7329d9e | macOS arm64 | [评分与驱动](ll-47-method.md) · T2 自测及文件九格通过。正式 U 尚缺，T10 三路联调保留 blocked。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:15:46 UTC | LL-48 · 基线 e0fc6939075f | macOS arm64 | Git 与未知候选诊断、撤销信号及 GPUI 跳过测试通过。CLT Git 5c5d6527325adcf024e229a9eb540cc0bdd21e1e23ce8f125cf3d8b3704e2659 验签。新路径暂仅诊断，Libra U 仍关闭。 | 最终双审及验证回执随本卡提交。 |
+| 2026-12-31 10:26:56 UTC | LL-48a · 基线 b49fb3c260ca | macOS arm64 | 显式 Git 句柄与选择、测量、连接撤销，late_tool 实测通过。旧固定入口保留。正式 U 分支缺产物，未开启。 | 最终双审及验证回执随本卡提交。 |
 
 计划、后续各卡及整期分开审查。冻结隔离副本，核对文件清单和计划 SHA-256。无历史 Codex 与本机 agy Gemini Neon High 只读审同一版本，各自明确给出 `VERDICT: PASS` 才通过。任一失败逐条处理并重跑双方，超时、空结果不计。计划回执随交付消息保存，避免修改送审字节。实施时逐卡追加提交、UTC、命令、脱敏实测、失败、恢复与双审记录。代码变化重跑受影响验收，最终候选不得拼接不同路径版本。
 

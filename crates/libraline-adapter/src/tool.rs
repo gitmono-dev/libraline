@@ -90,6 +90,15 @@ fn stamp(path: &Path) -> Result<Stamp> {
     Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
 }
 impl Verified {
+    pub(crate) fn executable(&self) -> &Path {
+        &self.path
+    }
+    pub fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.live, &other.live)
+    }
+    pub fn active(&self) -> bool {
+        self.live.load(Ordering::Acquire)
+    }
     pub fn source(&self) -> &'static str {
         if self.path == Path::new(CLT) {
             "Command Line Tools"

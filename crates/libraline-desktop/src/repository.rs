@@ -217,11 +217,14 @@ pub(super) struct Panel {
     tools: [Option<tool::Diagnostic>; 2],
     show_tools: bool,
     probe: tool::Probe,
+    pending: Option<libraline_adapter::binding::Cancel>,
 }
 impl Drop for Panel {
     fn drop(&mut self) {
-        for tool in self.tools.iter().flatten().filter_map(|d| d.tool.as_ref()) {
-            tool.revoke()
+        // Registered Git capabilities belong to the service until lock or replacement.
+        // Dropping the panel cancels only its pending choice and diagnostic ticket.
+        if let Some(cancel) = self.pending.take() {
+            cancel.revoke();
         }
     }
 }
@@ -254,6 +257,14 @@ impl Panel {
             block,
             revision: rev,
         };
+        let selected = owner
+            .selected_git()
+            .filter(|t| t.active())
+            .map(|tool| tool::Diagnostic {
+                status: ToolStatus::Ready,
+                version: Some("本次会话".into()),
+                tool: Some(tool),
+            });
         Ok(Self {
             owner,
             view,
@@ -271,9 +282,10 @@ impl Panel {
             confirm: None,
             busy: false,
             token: fresh()?,
-            tools: [None, None],
+            tools: [selected, None],
             show_tools: true,
             probe: tool::Probe::default(),
+            pending: None,
         })
     }
     fn entries(&self) -> impl Iterator<Item = &(String, EvidenceRef)> {
@@ -374,7 +386,7 @@ impl Panel {
                 );
             }
             col = col
-                .child("工具诊断不授予仓库访问权。普通包未开放 Libra 只读接口。")
+                .child("重选 Git 程序会撤销相关仓库许可。普通包未开放 Libra 只读接口。")
                 .child(button("稍后 · 继续使用文档或 Git".into(), Later));
         }
         if self.confirm.is_some() {
@@ -518,6 +530,14 @@ impl Desktop {
                         if let Some(r) = h.repository.as_mut().filter(|r| r.token == token) {
                             r.busy = false;
                             if let Some(result) = result {
+                                if kind == ToolKind::Git {
+                                    r.page = None;
+                                    if owner.replace_git(result.tool.clone()).is_err() {
+                                        r.detail = "工具选择已过期。".into();
+                                        cx.notify();
+                                        return;
+                                    }
+                                }
                                 let slot = &mut r.tools[usize::from(kind == ToolKind::Libra)];
                                 if let Some(old) = slot.replace(result).and_then(|d| d.tool) {
                                     old.revoke()
@@ -585,12 +605,26 @@ impl Desktop {
                     cx.prompt_for_paths(disk::picker(false, "选择本地仓库 · 仅本次会话只读"));
                 r.busy = true;
                 r.page = None;
+                let ticket = r.probe.ticket();
                 cx.spawn_in(w,async move|weak,cx|{
                     let path=picker.await.ok().and_then(|v|v.ok()).flatten().and_then(|v|v.into_iter().next());
+                    let diagnostic=if !libra&&path.is_some()&&owner.selected_git().is_none(){
+                        Some(cx.background_executor().spawn(async move{tool::diagnose(ToolKind::Git,None,&ticket)}).await)
+                    }else{None};
                     let choice=weak.update_in(cx,|h,_,cx|{
                         h.prune_repository();
                         let r=h.repository.as_mut().filter(|r|r.token==token)?;
-                        if let Some(path)=path && let Ok(selection)=owner.choose_repository(&path,libra,anchor,now().get()){return Some(selection)}
+                        if let Some(d)=diagnostic{
+                            let _=owner.replace_git(d.tool.clone());
+                            r.tools[0]=Some(d);
+                        }
+                        let selection=path.and_then(|p|if libra{
+                            owner.choose_repository(&p,true,anchor,now().get()).ok()
+                        }else{
+                            owner.selected_git().and_then(|t|owner.choose_git(&p,anchor,now().get(),t).ok())
+                        });
+                        if let Some(selection)=selection{r.pending=Some(selection.cancellation());return Some(selection)}
+                        owner.check_selected_git();
                         r.busy=false;r.detail="已取消，或来源不可用。可在任务中手填。".into();cx.notify();None
                     }).ok().flatten();
                     let Some(choice)=choice else{return};
@@ -599,12 +633,13 @@ impl Desktop {
                         let list=page(&source)?;
                         Ok::<_,anyhow::Error>((source,list))
                     }).await;
+                    owner.check_selected_git();
                     let _=weak.update_in(cx,|h,_,cx|{
                         h.prune_repository();
                         if let Some(r)=h.repository.as_mut().filter(|r|r.token==token){
                             r.busy=false;
                             if let Ok((source,list))=result && owner.register_repository(source).is_ok(){
-                                r.page=Some(list);r.detail="选择一项核对。列表为本次读取，不能证明完整历史。".into()
+                                r.pending=None;r.page=Some(list);r.detail="选择一项核对。列表为本次读取，不能证明完整历史。".into()
                             }else{r.detail="来源不可用或未通过只读检查。Libra 仅支持获准的 redb 测试包。可在任务中手填。".into()}
                             cx.notify()
                         }
@@ -632,13 +667,18 @@ impl Desktop {
                     r.detail = "没有本次会话读取许可。请重新选仓并建立新关联。".into();
                     return Ok(());
                 };
+                let review = source.for_review(r.probe.ticket());
                 r.busy = true;
                 cx.spawn_in(w, async move |weak, cx| {
                     let result = cx
                         .background_executor()
                         .spawn(async move {
-                            let result = inspect(&source, &item);
-                            if result.is_err() {
+                            let result = inspect(&review, &item);
+                            owner.check_selected_git();
+                            if result.as_ref().is_err_and(|e| {
+                                e.downcast_ref::<libraline_adapter::Failure>()
+                                    != Some(&libraline_adapter::Failure::Cancelled)
+                            }) {
                                 owner.invalidate_repository(source.binding().id);
                             }
                             (source, item, result)
@@ -648,6 +688,7 @@ impl Desktop {
                         h.prune_repository();
                         if let Some(r) = h.repository.as_mut().filter(|r| r.token == token) {
                             let (source, mut item, result) = result;
+                            r.owner.check_selected_git();
                             r.busy = false;
                             if let Ok((detail, children)) = result
                                 && r.owner.recheck_repository(&source).is_ok()

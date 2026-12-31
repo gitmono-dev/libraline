@@ -8,7 +8,7 @@ use std::{path::Path, sync::Mutex};
 
 #[derive(Default)]
 pub(crate) struct Requests(Mutex<Option<(Scope, Cancel)>>, Mutex<Registry>);
-use libraline_adapter::binding::Bound;
+use libraline_adapter::{binding::Bound, tool::Verified};
 use libraline_core::{Id, access::Event};
 use std::{
     sync::Arc,
@@ -18,6 +18,7 @@ use std::{
 struct Registry {
     sources: std::collections::BTreeMap<Id, (Arc<Bound>, Cancel)>,
     epoch: Arc<()>,
+    git: Option<Verified>,
     #[cfg(test)]
     pause: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
@@ -44,15 +45,19 @@ impl Requests {
     }
     pub(crate) fn freeze(&self, h: &mut libraline_store::journal::History) {
         let r = self.1.lock().unwrap();
-        h.freeze_sources(|id| r.sources.contains_key(&id));
+        h.freeze_sources(|id| r.sources.get(&id).is_some_and(|(_, c)| c.live()));
     }
     pub fn cancel(&self) {
-        if let Some((_, handle)) = self.0.lock().unwrap().take() {
+        let mut pending = self.0.lock().unwrap();
+        if let Some((_, handle)) = pending.take() {
             handle.revoke()
         }
         let mut r = self.1.lock().unwrap();
         for (_, (_, c)) in std::mem::take(&mut r.sources) {
             c.revoke();
+        }
+        if let Some(t) = r.git.take() {
+            t.revoke()
         }
         r.epoch = Arc::new(());
     }
@@ -64,7 +69,29 @@ impl Requests {
         task: Anchor,
         request: u64,
     ) -> Result<Selection> {
+        self.choose_with(service, path, libra, task, request, None)
+    }
+    fn choose_with(
+        &self,
+        service: &crate::NoteService,
+        path: &Path,
+        libra: bool,
+        task: Anchor,
+        request: u64,
+        git: Option<Verified>,
+    ) -> Result<Selection> {
         let mut current = self.0.lock().unwrap();
+        if let Some(tool) = &git {
+            let registry = self.1.lock().unwrap();
+            if !registry
+                .git
+                .as_ref()
+                .is_some_and(|t| t.same_generation(tool))
+            {
+                return Err(Failure::Denied);
+            }
+            tool.check()?;
+        }
         if let Some((_, handle)) = current.take() {
             handle.revoke()
         }
@@ -79,7 +106,11 @@ impl Requests {
             request,
         };
         check(service, scope, &h)?;
-        let (selection, cancel) = Selection::choose(path, libra, scope)?;
+        let (selection, cancel) = if let Some(tool) = git {
+            Selection::choose_git(path, scope, tool)?
+        } else {
+            Selection::choose(path, libra, scope)?
+        };
         *current = Some((scope, cancel));
         Ok(selection)
     }
@@ -145,6 +176,74 @@ fn check(
 }
 
 impl crate::NoteService {
+    pub fn selected_git(&self) -> Option<Verified> {
+        self.requests.1.lock().unwrap().git.clone()
+    }
+    /// The service retains the selected capability only until lock or replacement.
+    pub fn replace_git(&self, next: Option<Verified>) -> Result<()> {
+        if !self.evidence_enabled || self.schema() != 4 || self.stopped() {
+            return Err(Failure::Denied);
+        }
+        if let Some(t) = &next {
+            t.check()?;
+        }
+        let stale = {
+            let mut pending = self.requests.0.lock().unwrap();
+            let mut registry = self.requests.1.lock().unwrap();
+            if let Some(previous) = registry.git.take() {
+                if next.as_ref().is_some_and(|t| t.same_generation(&previous)) {
+                    registry.git = Some(previous);
+                    return Ok(());
+                }
+                previous.revoke();
+            }
+            if pending.as_ref().is_some_and(|(_, c)| !c.live()) {
+                pending.take();
+            }
+            registry.git = next;
+            registry
+                .sources
+                .iter()
+                .filter_map(|(id, (_, c))| (!c.live()).then_some(*id))
+                .collect::<Vec<_>>()
+        };
+        for id in stale {
+            self.invalidate_repository(id);
+        }
+        Ok(())
+    }
+    pub fn choose_git(
+        &self,
+        path: &Path,
+        task: Anchor,
+        request: u64,
+        tool: Verified,
+    ) -> Result<Selection> {
+        if !self.evidence_enabled || self.schema() != 4 || self.stopped() {
+            return Err(Failure::Denied);
+        }
+        self.requests
+            .choose_with(self, path, false, task, request, Some(tool))
+            .inspect_err(|_| self.check_selected_git())
+    }
+    pub fn check_selected_git(&self) {
+        if let Some(t) = self.selected_git()
+            && t.check().is_err()
+        {
+            let ids = self
+                .requests
+                .1
+                .lock()
+                .unwrap()
+                .sources
+                .iter()
+                .filter_map(|(id, (_, c))| (!c.live()).then_some(*id))
+                .collect::<Vec<_>>();
+            for id in ids {
+                self.invalidate_repository(id);
+            }
+        }
+    }
     pub fn choose_repository(
         &self,
         path: &Path,
@@ -160,10 +259,10 @@ impl crate::NoteService {
     /// Final identity check before showing a background observation to the owner.
     /// A known change must also stop existing deliveries based on this binding.
     pub fn recheck_repository(&self, source: &Bound) -> Result<()> {
-        source
-            .selection()
-            .check()
-            .inspect_err(|_| self.invalidate_repository(source.binding().id))
+        source.selection().check().inspect_err(|_| {
+            self.check_selected_git();
+            self.invalidate_repository(source.binding().id)
+        })
     }
     pub fn invalidate_repository(&self, id: Id) {
         {
@@ -219,18 +318,18 @@ impl crate::NoteService {
                     .context("请重新关联来源")?
                     .0
                     .clone();
-                proofs.push(
-                    source
-                        .observe(reference)
-                        .inspect_err(|_| self.invalidate_repository(binding.id))?,
-                );
+                proofs.push(source.observe(reference).inspect_err(|_| {
+                    self.check_selected_git();
+                    self.invalidate_repository(binding.id)
+                })?);
             }
         }
         Ok(proofs)
     }
     pub fn register_repository(&self, source: Bound) -> Result<Arc<Bound>> {
         let source = Arc::new(source);
-        self.store
+        let registered = self
+            .store
             .with_guarded_history(
                 || self.requests.0.lock().unwrap(),
                 |current, h| {
@@ -248,7 +347,8 @@ impl crate::NoteService {
                     Ok(source)
                 },
             )
-            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_| Failure::Unavailable)?;
+        registered.inspect_err(|_| self.check_selected_git())
     }
     pub fn edit_evidence(&self, edit: libraline_core::access::EvidenceEdit) -> anyhow::Result<u64> {
         anyhow::ensure!(self.evidence_enabled, "证据功能未启用");
@@ -353,9 +453,18 @@ fn ll37_cancel_and_replay_cannot_publish() -> anyhow::Result<()> {
     assert!(requests.publish(&s, &substitute, || panic!()).is_err());
     assert_eq!(requests.publish(&s, &next, || 1)?, 1);
     assert!(requests.publish(&s, &next, || panic!()).is_err());
-    let pending = requests.choose(&s, &root, false, anchor, 2)?;
+    let tool = libraline_adapter::tool::diagnose(
+        libraline_adapter::tool::Kind::Git,
+        None,
+        &libraline_adapter::tool::Probe::default().ticket(),
+    )
+    .tool
+    .unwrap();
+    s.replace_git(Some(tool.clone()))?;
+    let pending = s.choose_git(&root, anchor, 2, tool.clone())?;
     s.lock_access();
     assert!(pending.check().is_err());
+    assert!(!tool.active() && s.selected_git().is_none());
     assert!(requests.publish(&s, &pending, || panic!()).is_err());
     Ok(())
 }

@@ -18,6 +18,7 @@ pub enum Failure {
     Changed,
     Denied,
     Expired,
+    Cancelled,
     Incomplete,
     Invalid,
 }

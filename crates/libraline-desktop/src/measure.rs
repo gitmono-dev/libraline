@@ -397,9 +397,18 @@ impl Refresh {
                             request: 1,
                             evidence_version: 0,
                         };
-                        let b = Selection::choose(std::path::Path::new(root), libra, scope)?
-                            .0
-                            .bind()?;
+                        let root = std::path::Path::new(root);
+                        let selected = if libra {
+                            // RFO-01 remains restricted to its compiled synthetic input.
+                            Selection::choose(root, true, scope)?
+                        } else {
+                            use libraline_adapter::tool::{Kind, Probe, diagnose};
+                            let tool = diagnose(Kind::Git, None, &Probe::default().ticket())
+                                .tool
+                                .ok_or_else(|| anyhow::anyhow!("missing approved Git"))?;
+                            Selection::choose_git(root, scope, tool)?
+                        };
+                        let b = selected.0.bind()?;
                         let object = |s: &str| Oid::new(b.binding().algorithm, s.to_string());
                         let reference = EvidenceRef::V1 {
                             id: Id::encode([4; 12]),

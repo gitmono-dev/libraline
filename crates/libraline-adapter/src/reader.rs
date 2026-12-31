@@ -122,15 +122,21 @@ impl<'a> Round<'a> {
         if self.selection.is_libra() {
             return Err(Failure::Unsupported);
         }
-        let path = Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git");
-        let mut file = std::fs::File::open(path).map_err(|_| Failure::Unavailable)?;
-        let mut hash = Sha256::new();
-        std::io::copy(&mut file, &mut hash).map_err(|_| Failure::Unavailable)?;
-        if format!("{:x}", hash.finalize())
-            != "5a2701e55d3e440d1dea1ede8a5444eebdcd238fc620f205fe2b7b43269ddc65"
-        {
-            return Err(Failure::Unsupported);
-        }
+        let path = if let Some(tool) = self.selection.git_tool() {
+            tool.check()?;
+            tool.executable()
+        } else {
+            let path = Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git");
+            let mut file = std::fs::File::open(path).map_err(|_| Failure::Unavailable)?;
+            let mut hash = Sha256::new();
+            std::io::copy(&mut file, &mut hash).map_err(|_| Failure::Unavailable)?;
+            if format!("{:x}", hash.finalize())
+                != "5a2701e55d3e440d1dea1ede8a5444eebdcd238fc620f205fe2b7b43269ddc65"
+            {
+                return Err(Failure::Unsupported);
+            }
+            path
+        };
         let mut fixed = vec![
             "--no-pager".into(),
             "--no-optional-locks".into(),
@@ -177,9 +183,15 @@ impl Round<'_> {
         if home.starts_with(self.selection.root()) {
             return Err(Failure::Denied);
         }
-        execute(exe, args, self.selection.root(), home, until, None, || {
-            self.check()
-        })
+        execute(
+            exe,
+            args,
+            self.selection.root(),
+            home,
+            until,
+            self.selection.review.as_ref(),
+            || self.check(),
+        )
     }
 }
 
@@ -239,7 +251,13 @@ fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = match ticket {
-        Some(t) => t.spawn(&mut cmd)?,
+        Some(t) => t.spawn(&mut cmd).map_err(|e| {
+            if e == Failure::Denied {
+                Failure::Cancelled
+            } else {
+                e
+            }
+        })?,
         None => cmd.spawn().map_err(|_| Failure::Unavailable)?,
     };
     let total = Arc::new(AtomicUsize::new(0));

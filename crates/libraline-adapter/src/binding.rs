@@ -1,6 +1,6 @@
 //! File-system identity is local and transient. A durable Binding is never
 //! sufficient to recreate an authorization or discover a path after restore.
-use crate::{Failure, Result};
+use crate::{Failure, Result, tool::Verified};
 use libraline_core::{
     Id,
     evidence::{Anchor, Binding, Provider},
@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Node(u64, u64);
 fn directory(path: &Path) -> Result<Node> {
     let m = path.symlink_metadata().map_err(|_| Failure::Unavailable)?;
@@ -24,7 +24,7 @@ fn directory(path: &Path) -> Result<Node> {
     Ok(Node(m.dev(), m.ino()))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Layout {
     root: Node,
     metadata: Node,
@@ -99,15 +99,17 @@ pub struct Scope {
 pub struct Selection {
     root: PathBuf,
     layout: Layout,
+    pub(crate) review: Option<crate::tool::Ticket>,
     libra: bool,
     scope: Scope,
     valid: Arc<AtomicBool>,
+    tool: Option<Verified>,
 }
 #[derive(Clone)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<AtomicBool>, Option<Verified>);
 impl Cancel {
     pub fn live(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) && self.1.as_ref().is_none_or(Verified::active)
     }
     pub fn owns(&self, selection: &Selection) -> bool {
         Arc::ptr_eq(&self.0, &selection.valid)
@@ -119,6 +121,24 @@ impl Cancel {
 impl Selection {
     /// Caller is the local owner UI after a positive directory selection.
     pub fn choose(path: &Path, libra: bool, scope: Scope) -> Result<(Self, Cancel)> {
+        Self::select(path, libra, scope, None)
+    }
+    pub fn choose_git(path: &Path, scope: Scope, tool: Verified) -> Result<(Self, Cancel)> {
+        tool.check()?;
+        if tool.executable().starts_with(path) {
+            return Err(Failure::Denied);
+        }
+        Self::select(path, false, scope, Some(tool))
+    }
+    pub fn git_tool(&self) -> Option<&Verified> {
+        self.tool.as_ref()
+    }
+    fn select(
+        path: &Path,
+        libra: bool,
+        scope: Scope,
+        tool: Option<Verified>,
+    ) -> Result<(Self, Cancel)> {
         if !cfg!(target_os = "macos")
             || !path.is_absolute()
             || path.parent().is_none()
@@ -132,19 +152,30 @@ impl Selection {
             Self {
                 root: path.to_owned(),
                 layout,
+                review: None,
                 libra,
                 scope,
                 valid: valid.clone(),
+                tool: tool.clone(),
             },
-            Cancel(valid),
+            Cancel(valid, tool),
         ))
+    }
+    pub fn cancellation(&self) -> Cancel {
+        Cancel(self.valid.clone(), self.tool.clone())
     }
     pub fn scope(&self) -> Scope {
         self.scope
     }
     pub fn check(&self) -> Result<()> {
+        if let Some(token) = &self.review {
+            token.check().map_err(|_| Failure::Cancelled)?;
+        }
         if !self.valid.load(Ordering::Acquire) {
             return Err(Failure::Denied);
+        }
+        if let Some(tool) = &self.tool {
+            tool.check()?;
         }
         if Layout::inspect(&self.root, self.libra).map_err(|_| Failure::Changed)? != self.layout {
             return Err(Failure::Changed);
@@ -186,6 +217,23 @@ pub struct Bound {
     binding: Binding,
 }
 impl Bound {
+    /// Only the review stops when the panel closes. The owner's registered
+    /// binding and all of its peers continue to share the original lifetime.
+    pub fn for_review(&self, ticket: crate::tool::Ticket) -> Self {
+        let s = &self.selection;
+        Self {
+            binding: self.binding.clone(),
+            selection: Selection {
+                root: s.root.clone(),
+                layout: s.layout.clone(),
+                libra: s.libra,
+                scope: s.scope,
+                tool: s.tool.clone(),
+                valid: s.valid.clone(),
+                review: Some(ticket),
+            },
+        }
+    }
     pub fn binding(&self) -> &Binding {
         &self.binding
     }
@@ -207,6 +255,7 @@ pub struct Observation {
     reference: libraline_core::evidence::EvidenceRef,
     generation: Id,
     valid: Arc<AtomicBool>,
+    tool: Option<Verified>,
     start: std::time::Instant,
 }
 impl Observation {
@@ -215,6 +264,7 @@ impl Observation {
     }
     pub fn live(&self) -> bool {
         self.valid.load(Ordering::Acquire)
+            && self.tool.as_ref().is_none_or(Verified::active)
             && self.start.elapsed() < std::time::Duration::from_secs(15)
     }
 }
@@ -236,6 +286,7 @@ impl Bound {
             reference: r.clone(),
             generation: scope.workspace_generation,
             valid: self.selection.valid.clone(),
+            tool: self.selection.tool.clone(),
             start,
         })
     }
