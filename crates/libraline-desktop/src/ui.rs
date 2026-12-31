@@ -173,7 +173,7 @@ impl Desktop {
             return;
         }
         if let Some(m) = &mut self.menu {
-            let n = m.items.len();
+            let n = m.len();
             if n > 0 {
                 m.index = (m.index + if down { 1 } else { n - 1 }) % n;
             }
@@ -397,12 +397,12 @@ impl Desktop {
             return;
         }
         if !cmd && let Some(menu) = &mut self.menu {
-            let n = menu.items.len();
+            let n = menu.len();
             match key {
                 "escape" => self.menu = None,
                 "enter" => {
                     let i = menu.index;
-                    if n > 0 {
+                    if n > 0 && !e.is_held {
                         self.act(Op::Choose(i), w, cx)
                     }
                 }
@@ -783,7 +783,7 @@ impl Render for Desktop {
                     .child(format!(
                         "{} · {} 项   ↑↓ 选择   ↵ 确定   Esc 取消",
                         m.heading,
-                        m.items.len()
+                        m.len()
                     ));
                 for (i, (_, label, allowed)) in m
                     .items
@@ -799,6 +799,14 @@ impl Render for Desktop {
                         *allowed,
                         Choose(i),
                         i == m.index,
+                        cx,
+                    ));
+                }
+                if let Some(label) = m.day_label() {
+                    list = list.child(button(
+                        label,
+                        Choose(m.items.len()),
+                        m.index == m.items.len(),
                         cx,
                     ));
                 }

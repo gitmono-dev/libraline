@@ -6560,3 +6560,260 @@ fn daily_navigation_origin(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-d cmd-, cmd-d");
     assert!(f.update(cx, |h, _, _| h.side == 1 && h.tabs[h.tab].len() == 2));
 }
+
+#[gpui::test]
+fn daily_links_create_and_return(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let (f, _dir) = Fixture::diary(cx);
+    f.op(cx, Op::New);
+    f.title(cx, "2028-02-29");
+    f.input(cx, "ordinary");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let normal = f.doc(cx);
+    f.op(cx, Op::Diary);
+    f.input(cx, "正文 [[2028-02-29");
+    let day = f.update(cx, |h, _, _| {
+        let menu = h.menu.as_ref().unwrap();
+        assert_eq!(menu.len(), 2);
+        assert_eq!(menu.items[0].0, Target::page(normal.id));
+        h.daily.current.unwrap()
+    });
+    let before = f.doc(cx);
+    f.keys(cx, "enter escape");
+    assert_eq!(before, f.doc(cx));
+    assert!(f.search(cx, "Daily · 2028-02-29").is_empty());
+    f.keys(cx, "escape");
+    f.update(cx, |h, _, _| h.complete().unwrap());
+    f.keys(cx, "enter enter");
+    f.settle(cx);
+    f.draw(cx);
+    let after = f.doc(cx);
+    let target = Target::of(after.blocks[0].content.body.0.last().unwrap()).unwrap();
+    assert_ne!(target.document, normal.id);
+    let point = f.focus_point(cx);
+    assert!(f.update(cx, |h, _, _| {
+        h.daily.current == Some(day)
+            && !h
+                .disk
+                .store
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .docs
+                .contains_key(&before.id)
+    }));
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.doc(cx).id, target.document);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.focus_point(cx), point);
+    assert!(f.update(cx, |h, _, _| h.daily.current == Some(day)));
+    assert!(f.search(cx, "2028-02-29").contains(&target));
+    f.op(cx, Op::Found(target));
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), after);
+    assert!(f.update(cx, |h, _, _| h.daily.current == Some(day)));
+    f.daily_open(cx, target_date());
+    f.op(cx, Op::Backlinks(true));
+    f.choose(cx, Target::row(after.id, point.block));
+    assert_eq!(f.doc(cx), after);
+    f.keys(cx, "cmd-,");
+    assert!(f.update(cx, |h, _, _| h.daily.bound == Some(target.document)));
+}
+
+fn target_date() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2028, 2, 29).unwrap()
+}
+
+#[gpui::test]
+fn daily_links_cancel_inflight(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.daily_open(cx, target_date());
+    f.input(cx, "关联草稿");
+    let d = f.doc(cx);
+    f.op(cx, Op::Diary);
+    f.input(cx, "[[2028-02-29");
+    let src = f.doc(cx);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let pause = owner.pause();
+    f.keys(cx, "enter enter");
+    assert!(f.update(cx, |h, _, _| h.disk.pending.contains_key(&d.id)));
+    f.keys(cx, "escape");
+    drop(pause);
+    f.settle(cx);
+    assert_eq!(owner.snapshot().unwrap().docs[&d.id], d);
+    assert_eq!(src, f.doc(cx));
+    f.update(cx, |h, _, _| h.complete().unwrap());
+    f.keys(cx, "enter");
+    assert_eq!(f.chip(cx), d.title);
+    f.keys(cx, "end");
+    f.input(cx, "((关联草稿");
+    f.choose(cx, libraline_core::graph::Target::row(d.id, d.blocks[0].id));
+    f.keys(cx, "cmd-l");
+    assert_eq!(f.focus_point(cx).block, d.blocks[0].id);
+    f.keys(cx, "cmd-,");
+    assert!(f.update(cx, |h, _, _| h.daily.bound == Some(src.id)));
+}
+
+#[gpui::test]
+fn daily_links_save_source_changed(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "[[2028-02-29");
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let pause = owner.pause();
+    f.keys(cx, "enter enter left");
+    let src = f.doc(cx);
+    drop(pause);
+    f.settle(cx);
+    assert_eq!(src, f.doc(cx));
+    assert_eq!(owner.snapshot().unwrap().docs.len(), 1);
+}
+
+#[gpui::test]
+fn daily_links_disk_failure(cx: &mut TestAppContext) {
+    use libraline_service::NoteService as Store;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::create(dir.path()).unwrap());
+    let fault = Arc::new(AtomicI32::new(0));
+    let store = Store::open_with_fault(dir.path(), fault.clone()).unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.daily.enabled = true;
+        h.attach(dir.path().into(), store, w, c).unwrap()
+    });
+    f.input(cx, "[[2028-02-29");
+    let src = f.doc(cx);
+    fault.store(28, Ordering::SeqCst);
+    f.keys(cx, "enter enter");
+    f.settle(cx);
+    assert_eq!(src, f.doc(cx));
+    assert!(f.update(cx, |h, _, _| h.disk.failed.len() == 1 && h.menu.is_none()));
+}
+
+#[gpui::test]
+fn daily_links_authority_and_schedule(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 3, 1, false);
+    let mut others = vec![];
+    for offset in [1, 2] {
+        f.daily_open(cx, day - chrono::Duration::days(offset));
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        others.push(f.doc(cx));
+    }
+    f.op(cx, Op::Diary);
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    f.op(cx, Op::Schedule);
+    f.input(cx, &day.to_string());
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx), d);
+    f.op(cx, Op::Daily);
+    let visit = f.update(cx, |h, _, _| h.agenda()[0][0].op);
+    f.op(cx, visit);
+    assert_eq!(f.focus_point(cx).block, d.blocks[0].id);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let peer = owner.register_peer().unwrap();
+    let grant = owner
+        .approve(owner.preview(&peer, d.id, d.blocks[0].id).unwrap())
+        .unwrap();
+    assert_eq!(
+        owner.deliver(&peer, |clips, _| clips
+            .iter()
+            .map(|c| c.block)
+            .collect::<Vec<_>>()),
+        Some(vec![d.blocks[0].id])
+    );
+    for hidden in others {
+        assert!(owner.visible(&peer, hidden.blocks[0].id, None).is_none());
+    }
+    owner.revoke(grant).unwrap();
+    assert!(owner.deliver(&peer, |_, _| ()).is_none());
+    let out = tempfile::tempdir().unwrap();
+    let single = owner.export_markdown(d.id, out.path()).unwrap();
+    let text = std::fs::read_to_string(single).unwrap();
+    assert!(text.contains("today") && !text.contains("日记1") && !text.contains("日记2"));
+    assert_eq!(owner.snapshot().unwrap().docs.len(), 3);
+    let archive = owner.backup(out.path()).unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    libraline_service::NoteService::restore_backup(&archive, restored.path()).unwrap();
+    let copy = libraline_service::NoteService::open(restored.path()).unwrap();
+    assert_eq!(owner.snapshot().unwrap(), copy.snapshot().unwrap());
+}
+
+#[gpui::test]
+fn daily_links_flags_lock(cx: &mut TestAppContext) {
+    for bits in 0..8 {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::new(cx);
+        let store = libraline_service::NoteService::create_for(dir.path(), bits & 2 != 0).unwrap();
+        f.update(cx, |h, w, c| {
+            h.daily.enabled = bits & 1 != 0;
+            h.repo_evidence = bits & 2 != 0;
+            h.experimental = bits & 4 != 0;
+            h.attach(dir.path().into(), store, w, c).unwrap();
+        });
+        f.input(cx, "任务");
+        f.keys(cx, "cmd-enter cmd-s");
+        f.settle(cx);
+        let d = f.doc(cx);
+        let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+        let peer = owner.register_peer().unwrap();
+        owner
+            .approve(owner.preview(&peer, d.id, d.blocks[0].id).unwrap())
+            .unwrap();
+        assert!(owner.deliver(&peer, |_, _| ()).is_some());
+        f.update(cx, |h, _, _| {
+            h.refresh_agenda().unwrap();
+            assert!(h.has_active_excerpts());
+        });
+        match bits {
+            0 | 1 => f.update(cx, |h, w, c| {
+                h.active().view.update(c, |v, c| {
+                    v.replace_and_mark_text_in_range(None, "ni", Some(2..2), w, c);
+                })
+            }),
+            2 | 3 => f.keys(cx, "cmd-/"),
+            4 => f.op(cx, Op::Daily),
+            5 => f.op(cx, Op::PickDay),
+            _ => f.keys(cx, "cmd-shift-b"),
+        }
+        f.draw(cx);
+        assert!(
+            f.update(cx, |h, _, _| match bits {
+                0 | 1 => h.active().marked,
+                2 | 3 => h.field.as_ref().is_some_and(|f| f.palette.is_some()),
+                4 => h.calendar.visible,
+                5 => h.daily.picker.is_some(),
+                _ => h.nav.is_some(),
+            }),
+            "flags {bits}"
+        );
+        f.keys(cx, "ctrl-cmd-l");
+        assert!(owner.deliver(&peer, |_, _| ()).is_none(), "flags {bits}");
+        assert_eq!(f.doc(cx), d);
+    }
+}
+
+#[gpui::test]
+fn daily_links_search_virtual_and_draft(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "未存正文");
+    let d = f.doc(cx);
+    f.daily_open(cx, target_date());
+    assert!(f.search(cx, "2028-02-29").is_empty());
+    f.keys(cx, "escape");
+    let target = libraline_core::graph::Target::row(d.id, d.blocks[0].id);
+    assert!(f.search(cx, "未存正文").contains(&target));
+    f.op(cx, Op::Found(target));
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_none()));
+    f.keys(cx, "cmd-,");
+    assert!(f.update(cx, |h, _, _| h.daily.blank.is_some()
+        && h.daily.current.unwrap().1 == target_date()
+        && h.workspace.documents().count() == 1));
+}

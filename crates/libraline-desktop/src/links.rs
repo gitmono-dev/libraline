@@ -6,7 +6,33 @@ use libraline_core::{
 use std::{collections::BTreeSet, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+#[derive(Clone, Copy)]
+struct Offer {
+    key: daily::Key,
+    target: Option<(Id, u64)>,
+    confirm: bool,
+    request: Option<Id>,
+}
+impl Menu {
+    pub fn len(&self) -> usize {
+        self.items.len() + usize::from(self.offer.is_some())
+    }
+    pub fn day_label(&self) -> Option<String> {
+        let o = self.offer?;
+        let action = if o.request.is_some() {
+            "正在保存 · Esc 取消插入"
+        } else if o.confirm {
+            "确认保存整篇日记并引用"
+        } else if o.target.is_some() {
+            "引用日记"
+        } else {
+            "建立日记并引用"
+        };
+        Some(format!("{action} · {}", o.key.1))
+    }
+}
 pub struct Menu {
+    offer: Option<Offer>,
     pub items: Vec<(Target, libraline_core::graph::Hit, bool)>,
     pub index: usize,
     pub heading: &'static str,
@@ -15,6 +41,7 @@ pub struct Menu {
     source: Option<(Id, Range<usize>)>,
 }
 pub struct Return {
+    stream: Option<daily::Trail>,
     from: ViewId,
     to: ViewId,
     previous: libraline_core::View,
@@ -104,10 +131,34 @@ impl Desktop {
             return Ok(());
         };
         let saved = self.committed();
+        let offer = if pages && self.diary_available() {
+            daily::parse(&format!("Daily · {q}")).and_then(|date| {
+                let key = self.daily.key(date);
+                let target = match self.resolve_day(key).ok()? {
+                    daily::Page::One(id) => Some((
+                        id,
+                        self.workspace.documents().find(|d| d.id == id)?.revision,
+                    )),
+                    daily::Page::Empty => None,
+                    _ => return None,
+                };
+                Some(Offer {
+                    key,
+                    target,
+                    confirm: false,
+                    request: None,
+                })
+            })
+        } else {
+            None
+        };
         let items = Graph::new(self.workspace.documents())
             .hits(pages, !pages, &q)
             .into_iter()
-            .filter(|hit| hit.target.block != Some(b.id))
+            .filter(|hit| {
+                hit.target.block != Some(b.id)
+                    && Some(hit.target.document) != offer.and_then(|o| o.target).map(|t| t.0)
+            })
             .map(|h| {
                 let ok = self.check_day_link(h.target.document).is_ok()
                     && (h.target.document == d.id || saved.contains(&h.target));
@@ -115,11 +166,12 @@ impl Desktop {
             })
             .collect::<Vec<_>>();
         self.menu = Some(Menu {
+            offer,
+            index: if offer.is_some() { items.len() } else { 0 },
             owner,
             revision: d.revision,
             source: Some((b.id, range)),
             items,
-            index: 0,
             heading: if pages { "页面链接" } else { "块引用" },
         });
         Ok(())
@@ -178,6 +230,7 @@ impl Desktop {
                     .map(|h| (h.target, h, true))
                     .collect();
                 self.menu = Some(Menu {
+                    offer: None,
                     owner,
                     revision,
                     source: None,
@@ -274,7 +327,8 @@ impl Desktop {
             }
         }
         let revision = d.revision;
-        let ret = Return {
+        let mut ret = Return {
+            stream: None,
             from,
             to,
             previous,
@@ -283,6 +337,10 @@ impl Desktop {
             saved_y: p.saved_y,
             saved_anchor: p.saved_anchor.clone(),
         };
+        if self.daily.current.is_some() {
+            let source = self.workspace.session(from)?.doc().id;
+            ret.stream = Some(self.take_stream(source)?);
+        }
         self.workspace.update_view(
             to,
             revision,
@@ -303,7 +361,7 @@ impl Desktop {
         }
         Ok(())
     }
-    pub fn return_jump(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    pub fn return_jump(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let ret = self.returns.last().ok_or(Error::Missing)?;
         if ret.to != self.active().id {
             return Ok(());
@@ -361,7 +419,10 @@ impl Desktop {
             p.view.update(cx, |v, cx| projection::scroll_to(v, y, cx));
         }
         (self.tab, self.side) = origin;
-        self.returns.pop();
+        if let Some(stream) = self.returns.pop().unwrap().stream {
+            self.daily.trail = Some(stream);
+            self.back_to_stream(w, cx)?;
+        }
         Ok(())
     }
     pub fn forget_pane(&mut self, id: ViewId) {
@@ -409,5 +470,164 @@ impl Pane {
                 )
             });
         }
+    }
+}
+
+impl Desktop {
+    pub fn is_day_choice(&self, index: usize) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|m| m.offer.is_some() && index == m.items.len())
+    }
+
+    fn link_source(&self) -> Result<Offer> {
+        let m = self.menu.as_ref().ok_or(Error::Missing)?;
+        let o = m.offer.ok_or(Error::Missing)?;
+        let s = self.workspace.session(m.owner)?;
+        let (block, r) = m.source.as_ref().ok_or(Error::Stale)?;
+        if !self.diary_available()
+            || self.disk.choosing
+            || self.disk.confirm.is_some()
+            || self.field.is_some()
+            || self.active().marked
+            || self.active().id != m.owner
+            || self.daily.unbound()
+            || self.daily.flow.borrow().hidden
+            || s.doc().revision != m.revision
+            || s.view(m.owner)?.selection != Some(Selection::caret(Point::new(*block, r.end)))
+            || self.resolve_day(o.key)?
+                != o.target
+                    .map_or(daily::Page::Empty, |(id, _)| daily::Page::One(id))
+            || o.target.is_some_and(|(id, rev)| {
+                !self
+                    .workspace
+                    .documents()
+                    .any(|d| d.id == id && d.revision == rev)
+            })
+        {
+            return Err(Error::Stale);
+        }
+        Ok(o)
+    }
+
+    fn insert_day_link(&mut self) -> Result<()> {
+        let (id, _) = self.link_source()?.target.ok_or(Error::Missing)?;
+        let target = Target::page(id);
+        if !self.committed().contains(&target) {
+            return Err(Error::Dirty);
+        }
+        let m = self.menu.take().ok_or(Error::Missing)?;
+        let (block, r) = m.source.ok_or(Error::Stale)?;
+        self.workspace.edit(
+            m.owner,
+            m.revision,
+            vec![Edit::Replace(
+                block,
+                r,
+                Body(vec![target.span(String::new())]),
+            )],
+        )?;
+        self.status = "已插入日记引用".into();
+        Ok(())
+    }
+
+    pub fn choose_day_link(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let mut o = self.link_source()?;
+        if o.request.is_some() {
+            return Err(Error::Dirty);
+        }
+        if let Some((id, _)) = o.target
+            && self.committed().contains(&Target::page(id))
+        {
+            return self.insert_day_link();
+        }
+        if !o.confirm {
+            o.confirm = true;
+            let m = self.menu.as_mut().unwrap();
+            m.offer = Some(o);
+            m.index = m.items.len();
+            m.heading = "目标未保存 · 再次确认将保存全部内容";
+            return Ok(());
+        }
+        if self.disk.store.as_ref().is_none_or(|s| s.stopped()) {
+            return Err(Error::Dirty);
+        }
+        let (tab, id, rev) = if let Some((id, rev)) = o.target {
+            let tab = self
+                .tabs
+                .iter()
+                .position(|t| {
+                    self.workspace
+                        .session(t[0].id)
+                        .is_ok_and(|s| s.doc().id == id)
+                })
+                .ok_or(Error::Missing)?;
+            (tab, id, rev)
+        } else {
+            let id = self.workspace.create(daily::title(o.key.1))?;
+            let pane = self.pane(id, w, cx)?;
+            let rev = match self.workspace.edit(
+                pane.id,
+                0,
+                vec![Edit::Insert(Slot::default(), Content::default())],
+            ) {
+                Ok(rev) => rev,
+                Err(e) => {
+                    self.workspace
+                        .close(pane.id, libraline_core::Close::Discard)?;
+                    return Err(e);
+                }
+            };
+            self.tabs.push(vec![pane]);
+            (self.tabs.len() - 1, id, rev)
+        };
+        let source = (self.tab, self.side);
+        self.tab = tab;
+        self.side = 0;
+        self.sync(cx);
+        let result = self.save_active(w, cx);
+        (self.tab, self.side) = source;
+        result.map_err(|_| Error::Dirty)?;
+        let request = *self.disk.pending.get(&id).ok_or(Error::Dirty)?;
+        if let Some(m) = self.menu.as_mut() {
+            o.target = Some((id, rev));
+            o.request = Some(request);
+            m.offer = Some(o);
+            m.items.clear();
+            m.index = 0;
+            m.heading = "等待保存回执";
+        }
+        Ok(())
+    }
+
+    // The menu owns the continuation. Esc, edits, navigation and selection changes
+    // discard it; only the original request can complete the insertion.
+    pub fn finish_day_link(&mut self, cx: &mut Context<Self>) {
+        let Some(Offer {
+            target: Some((id, rev)),
+            request: Some(req),
+            ..
+        }) = self.menu.as_ref().and_then(|m| m.offer)
+        else {
+            return;
+        };
+        if self.disk.pending.get(&id) == Some(&req) && !self.disk.uncertain.contains(&id) {
+            return;
+        }
+        let saved = !self.disk.pending.contains_key(&id)
+            && !self.disk.uncertain.contains(&id)
+            && !self.disk.failed.contains(&id)
+            && self.tabs.iter().any(|tab| {
+                self.workspace
+                    .session(tab[0].id)
+                    .is_ok_and(|s| s.doc().id == id && s.saved_revision() == Some(rev))
+            });
+        if saved && self.insert_day_link().is_ok() {
+            self.sync(cx);
+        } else {
+            self.menu = None;
+            self.status.push_str(" · 未插入日记引用");
+        }
+        cx.notify();
     }
 }

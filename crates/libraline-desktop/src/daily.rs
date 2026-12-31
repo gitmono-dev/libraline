@@ -7,7 +7,7 @@ pub struct Daily {
     pub enabled: bool,
     pub picker: Option<Key>,
     pub confirm: Option<(Key, bool)>,
-    trail: Option<Trail>,
+    pub(super) trail: Option<Trail>,
     pub flow: RefCell<daily_stream::Flow>,
     generation: u64,
     pub current: Option<Key>,
@@ -484,7 +484,7 @@ impl Desktop {
     }
 }
 
-struct Trail {
+pub(super) struct Trail {
     day: Key,
     target: Id,
     doc: Option<Id>,
@@ -560,6 +560,11 @@ impl Desktop {
     }
 
     fn capture_stream(&mut self, target: Id) -> Result<()> {
+        self.daily.trail = Some(self.take_stream(target)?);
+        Ok(())
+    }
+
+    pub(super) fn take_stream(&mut self, target: Id) -> Result<Trail> {
         let day = self.daily.current.ok_or(Error::Stale)?;
         let doc = self.daily.bound;
         let pane = self.active().id;
@@ -568,7 +573,7 @@ impl Desktop {
             return Err(Error::Stale);
         }
         let selection = session.view(pane)?.selection;
-        self.daily.trail = Some(Trail {
+        let trail = Trail {
             target,
             day,
             doc,
@@ -577,9 +582,9 @@ impl Desktop {
             previous: self.daily.previous,
             flow: std::mem::take(self.daily.flow.get_mut()),
             depth: self.returns.len(),
-        });
+        };
         self.daily.leave();
-        Ok(())
+        Ok(trail)
     }
 
     pub fn back_to_stream(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<bool> {
@@ -588,7 +593,7 @@ impl Desktop {
         };
         if self.daily.current.is_some()
             || !self.diary_available()
-            || self.active().root.is_some()
+            || (t.doc.is_some() && self.active().root.is_some())
             || self.returns.len() > t.depth
             || self.workspace.session(self.active().id)?.doc().id != t.target
         {

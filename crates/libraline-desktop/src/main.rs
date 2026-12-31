@@ -251,6 +251,7 @@ impl Desktop {
             html: None,
         };
         this.daily.enabled = std::env::args_os().skip(1).any(|a| a == "--daily-notes");
+        cx.observe_self(|h, c| h.finish_day_link(c)).detach();
         this.run(Op::New, w, cx).expect("initial document");
         this.sync(cx);
         #[cfg(debug_assertions)]
@@ -955,7 +956,8 @@ impl Desktop {
                     self.status = "请先输入日记正文，或打开原件核对".into();
                     return Ok(());
                 }
-                Follow | Choose(_) | Back | Other | Close | Evidence(_) => self.daily.leave(),
+                Delegate(_) | Memory | Collaborate | Browse | Evidence(_) => self.push_stream()?,
+                Back | Other | Close => self.daily.leave(),
                 _ => (),
             }
         }
@@ -1109,6 +1111,7 @@ impl Desktop {
             Execute(_) | LiteralSlash(_) | CommandPage(_) => return Err(Error::Stale),
             Search => return self.start_search(w, cx),
             SearchPage(_) | Found(_) => return Err(Error::Stale),
+            Choose(i) if self.is_day_choice(i) => return self.choose_day_link(w, cx),
             Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
                 return self.links(op, cx);
             }
@@ -1282,7 +1285,7 @@ impl Desktop {
                 self.side = i;
                 return self.run(Back, w, cx);
             }
-            Back if p.root.is_none() && !self.returns.is_empty() => return self.return_jump(cx),
+            Back if p.root.is_none() && !self.returns.is_empty() => return self.return_jump(w, cx),
             Back => {
                 let p = &mut self.tabs[self.tab][self.side];
                 if p.root.take().is_some() {
