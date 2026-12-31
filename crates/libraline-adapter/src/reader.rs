@@ -177,81 +177,108 @@ impl Round<'_> {
         if home.starts_with(self.selection.root()) {
             return Err(Failure::Denied);
         }
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.current_dir(self.selection.root())
-            .env_clear()
-            .env("HOME", home)
-            .env("TMPDIR", home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("LANG", "C")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_LITERAL_PATHSPECS", "1")
-            .env("GIT_PAGER", "")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_ATTR_NOSYSTEM", "1");
-        for (name, path) in [
-            ("HOME", home),
-            ("ROOT", self.selection.root()),
-            ("EXE", exe),
-        ] {
-            let mut arg = OsString::from(name);
-            arg.push("=");
-            arg.push(path);
-            cmd.arg("-D").arg(arg);
-        }
-        self.check()?;
-        let mut child = cmd
-            .args(["-p", PROFILE])
-            .arg(exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| Failure::Unavailable)?;
-        let total = Arc::new(AtomicUsize::new(0));
-        let stdout = child.stdout.take().ok_or(Failure::Unavailable)?;
-        let stderr = child.stderr.take().ok_or(Failure::Unavailable)?;
-        let a = total.clone();
-        let b = total.clone();
-        let out = thread::spawn(move || collect(stdout, a));
-        let err = thread::spawn(move || collect(stderr, b));
-        let result = loop {
-            if total.load(Ordering::Relaxed) > LIMIT {
-                break Err(Failure::Incomplete);
-            }
-            if Instant::now() >= until {
-                break Err(Failure::Expired);
-            }
-            if let Err(e) = self.selection.check() {
-                break Err(e);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) => thread::sleep(Duration::from_millis(5)),
-                Err(_) => break Err(Failure::Unavailable),
-            }
-        };
-        if result.is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let output = out.join();
-        let errors = err.join();
-        let status = result?;
-        let bytes = output.map_err(|_| Failure::Unavailable)??;
-        let diag = errors.map_err(|_| Failure::Unavailable)??;
-        self.check()?;
-        if !status.success() || !diag.is_empty() {
-            return Err(Failure::Unavailable);
-        }
-        Ok(bytes)
+        execute(exe, args, self.selection.root(), home, until, None, || {
+            self.check()
+        })
     }
+}
+
+pub(crate) fn version(exe: &Path, until: Instant, ticket: &crate::tool::Ticket) -> Result<Vec<u8>> {
+    let home = tempfile::tempdir_in("/private/tmp").map_err(|_| Failure::Unavailable)?;
+    execute(
+        exe,
+        &["--version".into()],
+        home.path(),
+        home.path(),
+        until,
+        Some(ticket),
+        || ticket.check(),
+    )
+}
+
+fn execute(
+    exe: &Path,
+    args: &[OsString],
+    root: &Path,
+    home: &Path,
+    until: Instant,
+    ticket: Option<&crate::tool::Ticket>,
+    check: impl Fn() -> Result<()>,
+) -> Result<Vec<u8>> {
+    if Instant::now() >= until {
+        return Err(Failure::Expired);
+    }
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.current_dir(root)
+        .env_clear()
+        .env("HOME", home)
+        .env("TMPDIR", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_PAGER", "")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_ATTR_NOSYSTEM", "1");
+    for (name, path) in [("HOME", home), ("ROOT", root), ("EXE", exe)] {
+        let mut arg = OsString::from(name);
+        arg.push("=");
+        arg.push(path);
+        cmd.arg("-D").arg(arg);
+    }
+    check()?;
+    cmd.args(["-p", PROFILE])
+        .arg(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match ticket {
+        Some(t) => t.spawn(&mut cmd)?,
+        None => cmd.spawn().map_err(|_| Failure::Unavailable)?,
+    };
+    let total = Arc::new(AtomicUsize::new(0));
+    let stdout = child.stdout.take().ok_or(Failure::Unavailable)?;
+    let stderr = child.stderr.take().ok_or(Failure::Unavailable)?;
+    let a = total.clone();
+    let b = total.clone();
+    let out = thread::spawn(move || collect(stdout, a));
+    let err = thread::spawn(move || collect(stderr, b));
+    let result = loop {
+        if total.load(Ordering::Relaxed) > LIMIT {
+            break Err(Failure::Incomplete);
+        }
+        if Instant::now() >= until {
+            break Err(Failure::Expired);
+        }
+        if let Err(e) = check() {
+            break Err(e);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Err(_) => break Err(Failure::Unavailable),
+        }
+    };
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let output = out.join();
+    let errors = err.join();
+    let status = result?;
+    let bytes = output.map_err(|_| Failure::Unavailable)??;
+    let diag = errors.map_err(|_| Failure::Unavailable)??;
+    check()?;
+    if !status.success() || !diag.is_empty() {
+        return Err(Failure::Unavailable);
+    }
+    Ok(bytes)
 }
 
 /// Parse a provider's typed envelope. The data type must use named

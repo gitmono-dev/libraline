@@ -4562,3 +4562,50 @@ fn ll44_native_readers(cx: &mut TestAppContext) {
     f.op(cx, Op::CrossLock);
     assert!(f.update(cx, |h, _, _| h.repository.is_none()));
 }
+
+#[gpui::test]
+fn ll48_skip_diagnostics_keeps_note(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "仅计数");
+    f.op(cx, Op::Task);
+    f.op(cx, Op::Evidence(Open));
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let before = f.doc(cx);
+    f.op(cx, Op::Evidence(Open));
+    f.op(cx, Op::Evidence(Later));
+    assert!(f.update(cx, |h, _, _| {
+        h.repository.as_ref().unwrap().detail().contains("跳过")
+    }));
+    let ticket = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.repository.as_ref().unwrap().diagnostic_ticket()
+        })
+    };
+    let closed = ticket(cx);
+    f.op(cx, Op::Evidence(Close));
+    f.op(cx, Op::Evidence(Open));
+    let locked = ticket(cx);
+    f.op(cx, Op::CrossLock);
+    for t in [closed, locked] {
+        use libraline_adapter::tool::{Kind, Status, diagnose};
+        assert_eq!(diagnose(Kind::Git, None, &t).status, Status::Failed);
+    }
+
+    assert_eq!(f.doc(cx), before);
+    f.input(cx, "继续编辑");
+    assert!(f.dirty(cx));
+}

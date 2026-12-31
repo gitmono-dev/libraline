@@ -4,7 +4,11 @@ use anyhow::Result as Read;
 use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb,
 };
-use libraline_adapter::{binding::Bound, git, libra};
+use libraline_adapter::{
+    binding::Bound,
+    git, libra,
+    tool::{self, Kind as ToolKind, Status as ToolStatus},
+};
 use libraline_core::{
     Entropy, System,
     access::{EvidenceChange, EvidenceEdit},
@@ -21,6 +25,8 @@ pub(super) enum Action {
     Open,
     Close,
     Choose(bool),
+    Diagnose(ToolKind, bool),
+    Later,
     Review(usize),
     Verify(usize),
     Manual,
@@ -208,6 +214,16 @@ pub(super) struct Panel {
     confirm: Option<EvidenceChange>,
     busy: bool,
     token: Id,
+    tools: [Option<tool::Diagnostic>; 2],
+    show_tools: bool,
+    probe: tool::Probe,
+}
+impl Drop for Panel {
+    fn drop(&mut self) {
+        for tool in self.tools.iter().flatten().filter_map(|d| d.tool.as_ref()) {
+            tool.revoke()
+        }
+    }
 }
 impl Panel {
     fn load(h: &Desktop, block: Id) -> Result<Self> {
@@ -255,6 +271,9 @@ impl Panel {
             confirm: None,
             busy: false,
             token: fresh()?,
+            tools: [None, None],
+            show_tools: true,
+            probe: tool::Probe::default(),
         })
     }
     fn entries(&self) -> impl Iterator<Item = &(String, EvidenceRef)> {
@@ -316,6 +335,47 @@ impl Panel {
             .child(div().py_2().child(self.detail.clone()));
         if self.busy {
             return col.child("正在读取或保存…");
+        }
+        if self.show_tools {
+            for (i, (name, kind)) in [("Git", ToolKind::Git), ("Libra", ToolKind::Libra)]
+                .into_iter()
+                .enumerate()
+            {
+                let label = match self.tools[i].as_ref() {
+                    None => "未检测".to_owned(),
+                    Some(d) => match d.status {
+                        ToolStatus::Ready => {
+                            format!(
+                                "已验证 · {} · {}",
+                                d.tool.as_ref().map_or("", |t| t.source()),
+                                d.version.as_deref().unwrap_or("")
+                            )
+                        }
+                        ToolStatus::Missing => "未找到，可选择已安装程序".into(),
+                        ToolStatus::Untrusted => "未获信任，未启动".into(),
+                        ToolStatus::Unsupported => "此构建不在兼容清单".into(),
+                        ToolStatus::Failed => "验证失败，请重试".into(),
+                    },
+                };
+                col = col.child(format!("{name} · {label}")).child(
+                    ui::bar()
+                        .child(button(
+                            format!(
+                                "{} {name}",
+                                if self.tools[i].is_some() {
+                                    "重试"
+                                } else {
+                                    "检测"
+                                }
+                            ),
+                            Diagnose(kind, false),
+                        ))
+                        .child(button(format!("指定 {name} 程序"), Diagnose(kind, true))),
+                );
+            }
+            col = col
+                .child("工具诊断不授予仓库访问权。普通包未开放 Libra 只读接口。")
+                .child(button("稍后 · 继续使用文档或 Git".into(), Later));
         }
         if self.confirm.is_some() {
             col = col
@@ -415,6 +475,63 @@ impl Desktop {
         }
         match action {
             Open | Close => unreachable!(),
+            Later => {
+                r.show_tools = false;
+                r.detail = "本次跳过。重新打开任务证据可再检测。".into();
+            }
+            Diagnose(kind, manual) => {
+                let ticket = r.probe.ticket();
+                let picker = manual.then(|| {
+                    cx.prompt_for_paths(disk::picker(true, "选择已安装程序 · 仅检查受信任版本"))
+                });
+                r.busy = true;
+                cx.spawn_in(w, async move |weak, cx| {
+                    let selected = match picker {
+                        Some(p) => p
+                            .await
+                            .ok()
+                            .and_then(|v| v.ok())
+                            .flatten()
+                            .and_then(|v| v.into_iter().next()),
+                        None => None,
+                    };
+                    let active = weak
+                        .update_in(cx, |h, _, _| {
+                            h.prune_repository();
+                            h.repository.as_ref().is_some_and(|r| r.token == token)
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        return;
+                    }
+                    let result = if manual && selected.is_none() {
+                        None
+                    } else {
+                        Some(
+                            cx.background_executor()
+                                .spawn(async move { tool::diagnose(kind, selected.as_deref(),&ticket) })
+                                .await,
+                        )
+                    };
+                    let _ = weak.update_in(cx, |h, _, cx| {
+                        h.prune_repository();
+                        if let Some(r) = h.repository.as_mut().filter(|r| r.token == token) {
+                            r.busy = false;
+                            if let Some(result) = result {
+                                let slot = &mut r.tools[usize::from(kind == ToolKind::Libra)];
+                                if let Some(old) = slot.replace(result).and_then(|d| d.tool) {
+                                    old.revoke()
+                                }
+                                r.detail = "诊断完成，未读取仓库。".into();
+                            } else {
+                                r.detail = "已取消，保留原选择。".into()
+                            }
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+            }
             Manual => {
                 r.detail = "将当前任务正文标为本人记录，未核验。不会读取正文中的路径。".into();
                 r.confirm = Some(EvidenceChange::Attach {
@@ -565,6 +682,9 @@ impl Desktop {
 
 #[cfg(test)]
 impl Panel {
+    pub(super) fn diagnostic_ticket(&self) -> tool::Ticket {
+        self.probe.ticket()
+    }
     pub(super) fn titles(&self) -> Vec<String> {
         self.entries().map(|(title, _)| title.clone()).collect()
     }

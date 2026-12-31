@@ -8,6 +8,7 @@ pub mod libra;
 pub mod reader;
 pub mod run;
 pub mod snapshot;
+pub mod tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
