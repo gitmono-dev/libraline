@@ -6,6 +6,8 @@ mod disk;
 mod links;
 #[cfg(target_os = "macos")]
 mod measure;
+#[cfg(target_os = "macos")]
+mod native_lock;
 mod search;
 use disk::{Disk, Intent};
 mod assets;
@@ -143,6 +145,8 @@ struct Field {
 }
 struct Desktop {
     experimental: bool,
+    #[cfg(target_os = "macos")]
+    native_lock: Option<native_lock::Monitor>,
     calendar: calendar::Calendar,
     board: collaboration::Board,
     delegation: Option<delegation::Panel>,
@@ -189,6 +193,8 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             measurement: None,
             #[cfg(target_os = "macos")]
+            native_lock: None,
+            #[cfg(target_os = "macos")]
             replay: None,
             calendar: calendar::Calendar::new(cx),
             experimental: std::env::args_os().skip(1).any(|a| a == "--cross-memory"),
@@ -224,6 +230,10 @@ impl Desktop {
                 .unwrap_or(true)
         });
         if this.experimental {
+            #[cfg(target_os = "macos")]
+            {
+                this.native_lock = native_lock::Monitor::install(w, cx);
+            }
             this.watch_cross(w, cx);
         }
         this.focus(w, cx);

@@ -43,6 +43,15 @@ pub fn register(cx: &mut App) {
     ]);
 }
 impl Desktop {
+    pub(super) fn has_active_excerpts(&self) -> bool {
+        self.experimental
+            && self
+                .board
+                .current
+                .as_ref()
+                .is_some_and(|h| h.access.cross.len() != h.access.cross_ended.len())
+    }
+
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
         if self.active().marked {
             return;
@@ -84,6 +93,19 @@ impl Desktop {
             && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ll05-ime"))
         {
             self.inspect_probe(cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Clicking outside marked text can make a native IME commit raw pinyin
+        // before GPUI receives the click. Offer a focus-neutral emergency lock.
+        if cmd
+            && k.modifiers.control
+            && !shift
+            && !k.modifiers.alt
+            && key == "l"
+            && self.has_active_excerpts()
+        {
+            self.act(Op::CrossLock, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -469,15 +491,15 @@ impl Render for Desktop {
             );
         }
 
-        if self.experimental
+        if self.has_active_excerpts()
             && let Some(h) = &self.board.current
-            && h.access.cross.len() != h.access.cross_ended.len()
         {
             let mut strip = bar()
                 .id("active-excerpts")
                 .overflow_x_scroll()
                 .text_sm()
-                .child(button("锁定全部协作", CrossLock, false, cx));
+                .child(button("锁定全部协作", CrossLock, false, cx))
+                .child("⌃⌘L · 组字时请用快捷键，点击可能提前上屏");
             for (id, (_, x)) in h
                 .access
                 .cross

@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-32 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 03:38:47 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-31-IME 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 04:28:24 UTC |
 
 ## 目标与事实基线
 
@@ -194,6 +194,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 - 验证方法　T5–T9，测试键盘、鼠标、取消与双击，核对实际导出及回原任务焦点。
 - 回滚　关闭实验模式并核对无活动会话，不删除用户 Note。
 
+### LL-31 补测修复 · 组字期间紧急锁定
+
+- LL-33 实机发现微信输入法会先于应用处理鼠标点击，可能把拼音写入正文。单靠 GPUI 处理快捷键也可能被输入法拦截。保留单项撤回，补充无需点击的整库锁定。只在本次启用实验时安装 macOS 应用内快捷键，不改变交付协议。
+- 范围为 desktop 的 main、ui、native_lock、tests、说明与依赖清单。沿用已锁定的 block2 0.6.2（MIT），打包清单核对许可。独立审查修复，随后在 LL-33 复核 T9、T10。关闭实验开关可回退。
+- 验证时右栏组字，按 ⌃⌘L，确认授权已终止、正文修订不变、仍能选择中文。切栏后撤销重做各一次。保留首次失败和复测结果。
+
 ### Task LL-32 · 演练灾难恢复与旧授权隔离
 
 - 类型与负责人　验收 · Codex / done
@@ -266,6 +272,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 03:20:57 UTC | LL-30 · 基线 e2882b0f0cc7 | macOS arm64 · 清单 b7557a50eb478d75aa7587818d3f7803f5fbc622f433a7dd3ed0db0cfe87f84c | fmt、Clippy、Debug 220、Release 218 及两模式各 2 项显式桥测试通过。真实桥预览、文件和接收字节一致，未勾选与旁支零命中，20 条完整返回、21 条拒绝。前三轮修正游标投递到期、真实桥断线、提交窗口清理与排队撤回，增加 store 锁协调，第四轮整卡复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 03:32:49 UTC | LL-31 · 基线 c0ba3eca4e3b | macOS arm64 · 清单 cf7b65ff48a517c182fd6a8241368baf511ca0da4708e30ac88f2ec527feef0e | GPUI 定向 6 项、fmt、Clippy、Debug 224、Release 222 及两模式各 2 项显式桥测试通过。首轮修正来源预览到期夺焦和接收端时钟异常未关闭，第二轮整卡复审。真实微信输入与签名包验收归 LL-33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 03:38:47 UTC | LL-32 · 基线 aed0250836d6 | macOS arm64 · 清单 528d6909e4fc4b09ee7a38ca0ede3bc4c3278e59bc70fddaaaac60fd62782124 | 四恢复副本、六写进程、千块重建排入保存、截断与旧版定向测试通过。fmt、Clippy、Debug 230、Release 228 及两模式各 2 项显式桥测试通过。首轮整卡复审。详见 ll-32-recovery.md。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 04:28:24 UTC | LL-31-IME · 基线 54cbc61ab366 | macOS arm64 · 清单 bc7d0895f2616448179aef140ca5eb0e7bc7c31b4488eb52c0d8cc1b5c247783 | 微信组字鼠标提前上屏，GPUI 快捷键被输入法拦截。修订为应用内原生 ⌃⌘L，实测 r1 保留组字、选你好 r2、切栏撤销重做 r3 和 r4，今日一项。fmt、Clippy、Debug 231、Release 229、两模式各 2 项显式桥测试通过。仅修复范围，LL-33 结论另审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

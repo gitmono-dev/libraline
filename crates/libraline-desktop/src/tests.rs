@@ -4104,6 +4104,15 @@ fn cross_desktop_rejects_changed_targets_and_cancel(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn cross_lock_preserves_marked_text_and_dirty_source_blocks_delivery(cx: &mut TestAppContext) {
+    check_cross_lock(cx, false);
+}
+
+#[gpui::test]
+fn cross_keyboard_lock_preserves_marked_text(cx: &mut TestAppContext) {
+    check_cross_lock(cx, true);
+}
+
+fn check_cross_lock(cx: &mut TestAppContext, keyboard: bool) {
     use delegation::Choice::*;
     let dir = tempfile::tempdir().unwrap();
     let f = cross_desk(cx, &dir);
@@ -4146,15 +4155,19 @@ fn cross_lock_preserves_marked_text_and_dirty_source_blocks_delivery(cx: &mut Te
         })
     });
     f.draw(cx);
-    #[cfg(debug_assertions)]
-    {
-        let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
-        let bounds = visual.debug_bounds("锁定全部协作").unwrap();
-        visual.simulate_click(bounds.center(), gpui::Modifiers::default());
-        f.draw(cx);
+    if keyboard {
+        f.keys(cx, "ctrl-cmd-l");
+    } else {
+        #[cfg(debug_assertions)]
+        {
+            let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+            let bounds = visual.debug_bounds("锁定全部协作").unwrap();
+            visual.simulate_click(bounds.center(), gpui::Modifiers::default());
+            f.draw(cx);
+        }
+        #[cfg(not(debug_assertions))]
+        f.op(cx, Op::CrossLock);
     }
-    #[cfg(not(debug_assertions))]
-    f.op(cx, Op::CrossLock);
     f.update(cx, |h, w, cx| {
         assert!(h.active().marked);
         h.active().view.update(cx, |v, cx| {
