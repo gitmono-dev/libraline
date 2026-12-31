@@ -428,3 +428,269 @@ fn ll32_truncated_workspace_never_overwrites_the_source() -> Result<()> {
     assert_eq!(reopened.snapshot()?.docs[&q.doc.id], q.doc);
     Ok(())
 }
+
+#[test]
+fn ll36_evidence_cas_replay_and_restore() -> Result<()> {
+    use libraline_core::{
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::*,
+    };
+    use std::num::NonZeroU64 as N;
+    let src = tempdir()?;
+    let dst = tempdir()?;
+    let out = tempdir()?;
+    let restored = tempdir()?;
+    let s = Store::create_v3(src.path())?;
+    let (_, _, q) = new_doc(s.identity(), "Evidence")?;
+    let doc = q.doc.id;
+    let block = q.doc.blocks[0].id;
+    s.submit(q)?.recv_blocking()??;
+    let snap = s.snapshot()?;
+    drop(s);
+    let original = digest(&fs::read(src.path().join(FILE))?);
+    Store::upgrade_v4(src.path(), dst.path())?;
+    assert_eq!(digest(&fs::read(src.path().join(FILE))?), original);
+    assert!(Store::open_v3(dst.path()).is_err());
+    let s = Store::open_current(dst.path())?;
+    assert_eq!(s.schema(), 4);
+    let id = |n| Id::encode([n; 12]);
+    let anchor = Anchor {
+        document: doc,
+        block,
+        revision: N::MIN,
+    };
+    let generation = s.identity().generation;
+    let attach = |n: u8, expected| EvidenceEdit {
+        request: id(n + 3),
+        generation,
+        anchor,
+        expected,
+        change: EvidenceChange::Attach {
+            project: id(0),
+            reference: Box::new(EvidenceRef::V1 {
+                id: id(n),
+                anchor,
+                observed_utc_ms: N::MIN,
+                origin: Origin::Observed {
+                    binding: Binding {
+                        id: id(n + 10),
+                        generation: N::MIN,
+                        provider: Provider::Git,
+                        worktree: None,
+                        algorithm: Algorithm::Sha1,
+                    },
+                    target: Box::new(Target::Commit {
+                        oid: Oid::new(Algorithm::Sha1, "a".repeat(40)).unwrap(),
+                    }),
+                },
+            }),
+        },
+    };
+    let put = |e| s.record(doc, Event::Evidence(Box::new(e)));
+    assert_eq!(put(attach(1, 0))?, 2);
+    assert!(put(attach(1, 1)).is_err());
+    assert!(put(attach(2, 0)).is_err());
+    assert_eq!(put(attach(2, 1))?, 3);
+    let mut stale = attach(3, 2);
+    stale.anchor.revision = N::new(2).unwrap();
+    assert!(put(stale).is_err());
+    assert_eq!(
+        put(EvidenceEdit {
+            request: id(7),
+            generation,
+            anchor,
+            expected: 2,
+            change: EvidenceChange::Detach(id(1))
+        })?,
+        4
+    );
+    assert_eq!(put(attach(1, 0))?, 2);
+    assert_eq!(s.history(Some(3))?.evidence.active(doc, block).count(), 2);
+    assert!(s.history(Some(3))?.evidence.binding(id(11)).is_some());
+    assert!(s.history(None)?.evidence.binding(id(11)).is_none());
+    let mut reuse = attach(3, 3);
+    if let EvidenceChange::Attach { reference, .. } = &mut reuse.change
+        && let EvidenceRef::V1 {
+            origin: Origin::Observed { binding, .. },
+            ..
+        } = reference.as_mut()
+    {
+        binding.id = id(11);
+    }
+    assert!(put(reuse).is_err());
+    assert_eq!(s.snapshot()?, snap);
+    assert_eq!(s.history(None)?.seq, 4);
+    let backup = s.backup(out.path())?;
+    drop(s);
+    let s = Store::open_current(dst.path())?;
+    assert_eq!(s.history(None)?.evidence.version(doc, block), 3);
+    assert!(Store::restore_v3(&backup, restored.path()).is_err());
+    Store::restore_current(&backup, restored.path())?;
+    let t = Store::open_current(restored.path())?;
+    assert_ne!(t.identity().generation, generation);
+    assert_eq!(t.snapshot()?, snap);
+    let h = t.history(None)?;
+    assert_eq!(
+        h.evidence
+            .active(doc, block)
+            .map(|(_, r)| r.id())
+            .collect::<Vec<_>>(),
+        vec![id(2)]
+    );
+    assert!(
+        t.record(doc, Event::Evidence(Box::new(attach(1, 0))))
+            .is_err()
+    );
+    assert_eq!(t.history(None)?.seq, 4);
+    Ok(())
+}
+
+fn ll36_event(s: &Store) -> Result<(Id, Event)> {
+    use libraline_core::{
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::*,
+    };
+    let one = std::num::NonZeroU64::MIN;
+    let snap = s.snapshot()?;
+    let d = snap.docs.values().next().unwrap();
+    let anchor = Anchor {
+        document: d.id,
+        block: d.blocks[0].id,
+        revision: one,
+    };
+    Ok((
+        d.id,
+        Event::Evidence(Box::new(EvidenceEdit {
+            request: Id::encode([10; 12]),
+            generation: s.identity().generation,
+            anchor,
+            expected: 0,
+            change: EvidenceChange::Attach {
+                project: Id::encode([20; 12]),
+                reference: Box::new(EvidenceRef::V1 {
+                    id: Id::encode([30; 12]),
+                    anchor,
+                    observed_utc_ms: one,
+                    origin: Origin::Manual,
+                }),
+            },
+        })),
+    ))
+}
+
+#[test]
+fn ll36_interrupted_child() -> Result<()> {
+    let Some(base) = std::env::var_os("LL36_DIR") else {
+        return Ok(());
+    };
+    let root = Path::new(&base);
+    if std::env::var("LL36_STOP").as_deref() == Ok("publish") {
+        Store::upgrade_v4(&root.join("src"), &root.join("dst"))?;
+    } else {
+        let s = Store::open_current(&root.join("dst"))?;
+        let (d, e) = ll36_event(&s)?;
+        s.record(d, e)?;
+    }
+    anyhow::bail!("未触发中断")
+}
+
+#[test]
+fn ll36_publication_and_commit_boundaries() -> Result<()> {
+    for (at, code) in [("publish", 43), ("pre", 41), ("post", 42)] {
+        let base = tempdir()?;
+        let src = base.path().join("src");
+        let dst = base.path().join("dst");
+        fs::create_dir(&src)?;
+        fs::create_dir(&dst)?;
+        let s = Store::create_v3(&src)?;
+        let (_, _, q) = new_doc(s.identity(), "crash")?;
+        s.submit(q)?.recv_blocking()??;
+        drop(s);
+        let saved = digest(&fs::read(src.join(FILE))?);
+        if at != "publish" {
+            Store::upgrade_v4(&src, &dst)?;
+        }
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "journal::tests::ll36_interrupted_child"])
+            .env("LL36_DIR", base.path())
+            .env("LL36_STOP", at)
+            .status()?;
+        assert_eq!(status.code(), Some(code));
+        assert_eq!(digest(&fs::read(src.join(FILE))?), saved);
+        if at == "publish" {
+            assert!(!dst.join(FILE).exists());
+            continue;
+        }
+        let s = Store::open_current(&dst)?;
+        assert_eq!(s.history(None)?.seq, if at == "pre" { 1 } else { 2 });
+        let (d, e) = ll36_event(&s)?;
+        assert_eq!(s.record(d, e)?, 2);
+        assert_eq!(s.history(None)?.seq, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn ll36_disk_full_and_bad_archives() -> Result<()> {
+    let base = tempdir()?;
+    let s = Store::create_v4(base.path())?;
+    let (_, _, q) = new_doc(s.identity(), "no space")?;
+    s.submit(q)?.recv_blocking()??;
+    let (d, event) = ll36_event(&s)?;
+    let out = tempdir()?;
+    let archive = s.backup(out.path())?;
+    drop(s);
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(base.path().join(FILE))?;
+    let fault = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let db = Database::builder().create_with_backend(Fault(file, fault.clone()))?;
+    let s = Store::start(db, exclusive(base.path())?)?;
+    fault.store(28, Ordering::SeqCst);
+    assert!(s.record(d, event).is_err());
+    fault.store(0, Ordering::SeqCst);
+    drop(s);
+    assert_eq!(Store::open_current(base.path())?.history(None)?.seq, 1);
+    let original: serde_json::Value = serde_json::from_slice(&fs::read(&archive)?)?;
+    for key in ["format", "schema", "payload"] {
+        let mut bad = original.clone();
+        if key == "payload" {
+            bad[key]["entries"][0]["previous"] = "bad".into();
+        } else {
+            bad[key] = 5.into();
+        }
+        fs::write(&archive, serde_json::to_vec(&bad)?)?;
+        let dst = tempdir()?;
+        assert!(Store::restore_current(&archive, dst.path()).is_err());
+        assert!(!dst.path().join(FILE).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn ll36_inherited_only_envelope_cannot_switch_formats() -> Result<()> {
+    let original = tempdir()?;
+    let s = Store::create_v3(original.path())?;
+    let (_, _, q) = new_doc(s.identity(), "legacy")?;
+    s.submit(q)?.recv_blocking()??;
+    let tmp = tempdir()?;
+    let backup = s.backup(tmp.path())?;
+    drop(s);
+    let inherited = tempdir()?;
+    Store::restore_current(&backup, inherited.path())?;
+    let upgraded = tempdir()?;
+    Store::upgrade_v4(inherited.path(), upgraded.path())?;
+    for (dir, wrong) in [(&inherited, 4), (&upgraded, 3)] {
+        let out = tempdir()?;
+        let file = Store::open_current(dir.path())?.backup(out.path())?;
+        let mut envelope: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+        envelope["format"] = wrong.into();
+        envelope["schema"] = wrong.into();
+        fs::write(&file, serde_json::to_vec(&envelope)?)?;
+        let dst = tempdir()?;
+        assert!(Store::restore_current(&file, dst.path()).is_err());
+        assert!(fs::read_dir(dst.path())?.next().is_none());
+    }
+    Ok(())
+}

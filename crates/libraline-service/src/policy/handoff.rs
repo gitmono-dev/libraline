@@ -94,6 +94,7 @@ impl Live {
         scope: &Arc<()>,
         text: &str,
     ) -> Result<()> {
+        ensure!(!h.evidence.has_history(), "证据审核尚未启用");
         let d = h.snapshot.docs.get(&g.document).context("无原文")?;
         let v = &h.versions[&g.document];
         ensure!(

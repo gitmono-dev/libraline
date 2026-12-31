@@ -15,14 +15,24 @@ pub struct NoteService {
 
 impl NoteService {
     pub fn create(dir: &Path) -> Result<Self> {
+        Self::create_for(dir, false)
+    }
+    pub fn schema(&self) -> u32 {
+        self.store.schema()
+    }
+    pub fn create_for(dir: &Path, evidence: bool) -> Result<Self> {
         Ok(Self {
             notifications: Default::default(),
             live: Default::default(),
-            store: Store::create_v3(dir)?,
+            store: if evidence {
+                Store::create_v4(dir)?
+            } else {
+                Store::create_v3(dir)?
+            },
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
-        let store = Store::open_v3(dir)?;
+        let store = Store::open_current(dir)?;
         let mut live = policy::Live::default();
         let history = store.history(None)?;
         live.previous.extend(history.snapshot.owners.keys());
@@ -137,7 +147,10 @@ impl NoteService {
         self.store.export_markdown(id, dir)
     }
     pub fn restore_backup(file: &Path, dir: &Path) -> Result<std::path::PathBuf> {
-        Store::restore_v3(file, dir)
+        Store::restore_current(file, dir)
+    }
+    pub fn upgrade_evidence(source: &Path, dir: &Path) -> Result<std::path::PathBuf> {
+        Store::upgrade_v4(source, dir)
     }
     pub fn upgrade(source: &Path, dir: &Path) -> Result<std::path::PathBuf> {
         Store::upgrade_v3(source, dir)

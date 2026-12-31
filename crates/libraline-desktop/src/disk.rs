@@ -88,6 +88,7 @@ impl Desktop {
         self.disk.choosing = true;
         let before = self.revisions();
         let original_tab = self.tab;
+        let evidence = self.repo_evidence;
         let choice = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -95,6 +96,8 @@ impl Desktop {
             prompt: Some(
                 if action == Intent::Open {
                     "打开工作区目录"
+                } else if evidence {
+                    "在此目录新建 v4 实验工作区，旧版无法打开"
                 } else {
                     "在此目录新建工作区"
                 }
@@ -121,7 +124,7 @@ impl Desktop {
                     let store = if action == Intent::Open {
                         Store::open(&path)
                     } else {
-                        Store::create(&path)
+                        Store::create_for(&path, evidence)
                     }?;
                     Ok::<_, anyhow::Error>((path, store))
                 })
@@ -424,11 +427,16 @@ impl Desktop {
         let session = self.workspace.session(self.active().id).unwrap();
         let id = session.doc().id;
         let prompt = match op {
+            Op::UpgradeEvidence if self.repo_evidence => "选择三期工作区，另存为 v4 证据实验副本",
+            Op::UpgradeEvidence => {
+                self.status = "请使用 --repo-evidence 启动".into();
+                return;
+            }
             Op::Upgrade => "选择一期或二期工作区目录，保留原件",
             Op::Restore => "选择工作区 JSON 备份",
             Op::Export if store.is_some() && !session.dirty() => "导出当前已保存文档到此目录",
             Op::Backup if store.is_some() && self.dirty_tab().is_none() => {
-                "备份全部已保存文档到此目录"
+                "备份全部已保存文档与私有历史，包括证据定位信息"
             }
             Op::Export => {
                 self.status = "请先保存当前文档".into();
@@ -448,7 +456,7 @@ impl Desktop {
                 let Some(path) = choice.await??.and_then(|v| v.into_iter().next()) else {
                     return Ok(None);
                 };
-                let dest = if matches!(op, Op::Restore | Op::Upgrade) {
+                let dest = if matches!(op, Op::Restore | Op::Upgrade | Op::UpgradeEvidence) {
                     let next = weak.update(cx, |_, cx| {
                         cx.prompt_for_paths(picker(false, "恢复到空目录"))
                     })?;
@@ -462,6 +470,9 @@ impl Desktop {
                 cx.background_executor()
                     .spawn(async move {
                         if let Some(dir) = dest {
+                            if matches!(op, Op::UpgradeEvidence) {
+                                return Store::upgrade_evidence(&path, &dir).map(Some);
+                            }
                             if matches!(op, Op::Upgrade) {
                                 return Store::upgrade(&path, &dir).map(Some);
                             }
@@ -482,7 +493,9 @@ impl Desktop {
                 h.disk.choosing = false;
                 h.status = match result {
                     Ok(None) => "已取消".into(),
-                    Ok(Some(p)) if matches!(op, Op::Restore | Op::Upgrade) => {
+                    Ok(Some(p))
+                        if matches!(op, Op::Restore | Op::Upgrade | Op::UpgradeEvidence) =>
+                    {
                         format!("恢复成功，⌘O 打开其所在目录 · {}", p.display())
                     }
                     Ok(Some(p)) => format!("已导出操作开始时的保存版本 · {}", p.display()),

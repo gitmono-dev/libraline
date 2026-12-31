@@ -51,7 +51,7 @@ struct Meta {
 impl Meta {
     fn check(self) -> Result<Identity> {
         ensure!(
-            matches!(self.schema, 1..=3),
+            matches!(self.schema, 1..=4),
             "不支持的工作区版本 {}",
             self.schema
         );
@@ -678,6 +678,9 @@ impl Store {
     pub fn create_v3(dir: &Path) -> Result<Self> {
         Self::create_as(dir, fresh()?, &Snapshot::default(), 3)
     }
+    pub fn create_v4(dir: &Path) -> Result<Self> {
+        Self::create_as(dir, fresh()?, &Snapshot::default(), 4)
+    }
     fn create_from(dir: &Path, workspace: Id, snap: &Snapshot) -> Result<Self> {
         Self::create_as(dir, workspace, snap, 1)
     }
@@ -704,20 +707,29 @@ impl Store {
     }
     pub fn open(dir: &Path) -> Result<Self> {
         let lock = exclusive(dir)?;
-        Self::start(Self::checked_open(dir, None, 1)?, lock)
+        Self::start(Self::checked_open(dir, None, 1..=1)?, lock)
     }
     pub fn open_v2(dir: &Path) -> Result<Self> {
         let lock = exclusive(dir)?;
-        Self::start(Self::checked_open(dir, None, 2)?, lock)
+        Self::start(Self::checked_open(dir, None, 2..=2)?, lock)
     }
     pub fn open_v3(dir: &Path) -> Result<Self> {
         let lock = exclusive(dir)?;
-        Self::start(Self::checked_open(dir, None, 3)?, lock)
+        Self::start(Self::checked_open(dir, None, 3..=3)?, lock)
+    }
+    /// Open a current desktop format under a single workspace lock.
+    pub fn open_current(dir: &Path) -> Result<Self> {
+        let lock = exclusive(dir)?;
+        Self::start(Self::checked_open(dir, None, 3..=4)?, lock)
     }
     pub fn schema(&self) -> u32 {
         self.schema
     }
-    fn checked_open(dir: &Path, expected: Option<Identity>, schema: u32) -> Result<Database> {
+    fn checked_open(
+        dir: &Path,
+        expected: Option<Identity>,
+        accepted: std::ops::RangeInclusive<u32>,
+    ) -> Result<Database> {
         let path = dir.join(FILE);
         ensure!(fs::symlink_metadata(&path)?.is_file(), "工作区文件无效");
         // Integrity checking and crash recovery may write. Preflight an isolated
@@ -729,10 +741,11 @@ impl Store {
             .open(tmp.path())
             .context("redb 文件版本不兼容或损坏")?;
         let meta = journal::metadata(&check)?;
+        let schema = *accepted.start();
         if meta.schema < schema {
             bail!("旧版工作区，请用 /升级工作区 将副本写入空目录");
         }
-        ensure!(meta.schema == schema, "工作区版本不符");
+        ensure!(accepted.contains(&meta.schema), "工作区版本不符");
         if schema >= 2 {
             journal::rebuild(&check)?;
         }
@@ -845,7 +858,11 @@ impl Store {
                 "工作区锁已更换"
             );
         }
-        let db = Arc::new(Self::checked_open(dir, Some(self.identity), self.schema)?);
+        let db = Arc::new(Self::checked_open(
+            dir,
+            Some(self.identity),
+            self.schema..=self.schema,
+        )?);
         let (identity, snapshot) = read(&db)?;
         ensure!(identity == self.identity, "工作区或世代不符");
         let mut confirmed = None;

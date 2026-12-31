@@ -86,6 +86,7 @@ enum Op {
     Backup,
     Restore,
     Upgrade,
+    UpgradeEvidence,
     OpenWorkspace,
     CreateWorkspace,
     SaveDirty,
@@ -144,6 +145,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    repo_evidence: bool,
     experimental: bool,
     #[cfg(target_os = "macos")]
     native_lock: Option<native_lock::Monitor>,
@@ -197,6 +199,7 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             replay: None,
             calendar: calendar::Calendar::new(cx),
+            repo_evidence: std::env::args_os().skip(1).any(|a| a == "--repo-evidence"),
             experimental: std::env::args_os().skip(1).any(|a| a == "--cross-memory"),
             board: Default::default(),
             delegation: None,
@@ -712,7 +715,8 @@ impl Desktop {
                     }
                 }
                 SaveDirty => self.calendar.visible = false,
-                OpenWorkspace | CreateWorkspace | Restore | Upgrade | CancelExit | DiscardAll => (),
+                OpenWorkspace | CreateWorkspace | Restore | Upgrade | UpgradeEvidence
+                | CancelExit | DiscardAll => (),
                 _ => return Err(Error::Stale),
             }
         }
@@ -855,7 +859,7 @@ impl Desktop {
                     self.status = format!("未保存 · {e:#}")
                 }
             }
-            Export | Backup | Restore | Upgrade => self.exchange(op, w, cx),
+            Export | Backup | Restore | Upgrade | UpgradeEvidence => self.exchange(op, w, cx),
             OpenWorkspace => self.intent(Intent::Open, false, w, cx),
             CreateWorkspace => self.intent(Intent::Create, false, w, cx),
             CancelExit => self.disk.confirm = None,

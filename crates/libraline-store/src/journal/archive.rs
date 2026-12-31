@@ -67,6 +67,22 @@ struct Payload {
     snapshot_sha256: String,
 }
 
+fn checksum(format: u32, schema: u32, rich: u32, payload: &Payload) -> Result<String> {
+    // v2/v3 retain their original wire digest. Bind the dispatch fields
+    // for v4 even if every journal segment was inherited from v3.
+    if format == 4 {
+        Ok(digest(&encode(&(
+            "libraline-backup",
+            format,
+            schema,
+            rich,
+            payload,
+        ))?))
+    } else {
+        Ok(digest(&encode(payload)?))
+    }
+}
+
 impl Backup {
     pub(crate) fn capture(store: &Store) -> Result<Self> {
         Self::capture_db(store.database()?)
@@ -99,21 +115,24 @@ impl Backup {
             format: m.schema,
             schema: m.schema,
             rich: 1,
-            sha256: digest(&encode(&payload)?),
+            sha256: checksum(m.schema, m.schema, 1, &payload)?,
             payload,
         })
     }
 
     pub(crate) fn install(self, db: &Database, target: u32) -> Result<Identity> {
         ensure!(
-            matches!(self.schema, 2 | 3)
+            matches!(self.schema, 2..=4)
                 && self.schema <= target
                 && self.format == self.schema
                 && self.rich == 1,
             "未知备份版本"
         );
         let mut p = self.payload;
-        ensure!(digest(&encode(&p)?) == self.sha256, "备份摘要错误");
+        ensure!(
+            checksum(self.format, self.schema, self.rich, &p)? == self.sha256,
+            "备份摘要错误"
+        );
         ensure!(p.tail.seq == p.entries.len() as u64, "日志数量错误");
         let id = Identity {
             workspace: p.identity.workspace,

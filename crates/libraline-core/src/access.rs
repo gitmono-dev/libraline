@@ -78,6 +78,7 @@ pub struct Schedule {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    Evidence(Box<EvidenceEdit>),
     Cross(Box<crate::memory::Cross>),
     EndCross(Id),
     Decide(Box<crate::memory::OwnerDecision>),
@@ -91,6 +92,26 @@ pub enum Event {
     Transition(crate::workflow::Transition),
     Submit(Box<Child>),
 }
+/// Owner operation scoped to exactly one stored block and evidence version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceEdit {
+    pub request: Id,
+    pub generation: Id,
+    pub anchor: crate::evidence::Anchor,
+    pub expected: u64,
+    pub change: EvidenceChange,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum EvidenceChange {
+    Attach {
+        project: Id,
+        reference: Box<crate::evidence::EvidenceRef>,
+    },
+    Detach(Id),
+}
+
 #[derive(Default)]
 pub struct Access {
     pub cross: Map<Id, (u64, crate::memory::Cross)>,
@@ -197,7 +218,7 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
-            Event::EndCross(_) | Event::Cross(_) | Event::Decide(_) => false, // Requires the authoritative journal sequence.
+            Event::Evidence(_) | Event::EndCross(_) | Event::Cross(_) | Event::Decide(_) => false, // Requires the authoritative journal sequence.
             Event::Schedule(s) => {
                 let key = (d.id, s.task);
                 if v.block(s.task) != Some(s.revision)

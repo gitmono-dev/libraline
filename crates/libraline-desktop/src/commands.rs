@@ -4,6 +4,7 @@ use libraline_core::Style as BlockStyle;
 
 #[derive(Default)]
 pub(super) struct Palette {
+    pub evidence: bool,
     pub escape_armed: bool,
     pub index: usize,
     pub query: String,
@@ -85,6 +86,7 @@ const ENTRIES: &[Entry] = &[
     ("重建记忆索引", "rebuild index", Op::RebuildMemory),
     ("交接", "handoff", Op::Delegate(delegation::Choice::Handoff)),
     ("协作", "collaboration review", Op::Collaborate),
+    ("升级证据副本", "upgrade evidence", Op::UpgradeEvidence),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
     ("今天", "today calendar", Op::Daily),
@@ -101,6 +103,7 @@ impl Palette {
         ENTRIES
             .iter()
             .copied()
+            .filter(|(_, _, op)| self.evidence || !matches!(op, Op::UpgradeEvidence))
             .filter(|(label, alias, _)| {
                 label.to_ascii_lowercase().contains(&q) || alias.contains(&q)
             })
@@ -173,6 +176,7 @@ impl Desktop {
         self.show_field(None, None, String::new(), cx);
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
+            evidence: self.repo_evidence,
             escape_armed: typed_slash,
             ..Default::default()
         });

@@ -1,4 +1,4 @@
-//! Schemas 2 and 3. Immutable body transactions are authoritative; document,
+//! Schemas 2 through 4. Immutable body transactions are authoritative; document,
 //! version, order, reference, ownership and receipt tables are caches.
 use super::*;
 use libraline_core::access::{Access, Event};
@@ -8,6 +8,7 @@ use libraline_core::{review::Action, workflow::Change};
 use redb::ReadTransaction;
 
 pub(crate) mod archive;
+pub mod evidence;
 mod recall;
 const LOG: Table = TableDefinition::new("ll_journal");
 const HEADS: Table = TableDefinition::new("ll_heads");
@@ -50,6 +51,7 @@ struct Entry {
 
 #[derive(Default)]
 pub struct History {
+    pub evidence: evidence::Ledger,
     pub cross_ready: bool,
     pub recall: Option<Map<Id, libraline_core::access::Clip>>,
     pub access: Access,
@@ -270,23 +272,32 @@ pub(super) fn record(
     let tx = db.begin_write()?;
     let m = get::<Meta>(&tx, META, "workspace")?.context("缺少工作区")?;
     ensure!(
-        matches!(m.schema, 2 | 3) && m.identity == identity,
+        matches!(m.schema, 2..=4) && m.identity == identity,
         "世代错误"
     );
     let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
     let snapshot = db.begin_read()?;
     let mut h = History::replay(&snapshot, None)?;
+    if let Event::Evidence(edit) = &event {
+        ensure!(
+            m.schema == 4 && edit.generation == identity.generation && edit.anchor.document == doc,
+            "证据世代不符"
+        );
+        if let Some(seq) = h.evidence.retry(edit)? {
+            return Ok(seq);
+        }
+    }
     if let Event::EndCross(id) = &event {
         let (_, x) = h.access.cross.get(id).context("授权不存在")?;
-        ensure!(x.source == doc && m.schema == 3, "终止来源不符");
+        ensure!(x.source == doc && m.schema >= 3, "终止来源不符");
         if let Some(seq) = h.access.cross_ended.get(id) {
             return Ok(*seq);
         }
     }
-    let ready = m.schema != 3 || h.check_index(&snapshot, identity.generation).is_ok();
+    let ready = m.schema < 3 || h.check_index(&snapshot, identity.generation).is_ok();
     if let Event::Cross(x) = &event {
         ensure!(
-            m.schema == 3 && x.source == doc && x.generation == identity.generation,
+            m.schema >= 3 && x.source == doc && x.generation == identity.generation,
             "授权世代不符"
         );
         if let Some((seq, old)) = h.access.cross.get(&x.id) {
@@ -393,7 +404,19 @@ pub(super) fn record(
             "NOT_FOUND_OR_FORBIDDEN"
         );
     }
+    #[cfg(test)]
+    if matches!(entry.action, Some((_, _, Event::Evidence(_))))
+        && std::env::var("LL36_STOP").as_deref() == Ok("pre")
+    {
+        std::process::exit(41);
+    }
     tx.commit()?;
+    #[cfg(test)]
+    if matches!(entry.action, Some((_, _, Event::Evidence(_))))
+        && std::env::var("LL36_STOP").as_deref() == Ok("post")
+    {
+        std::process::exit(42);
+    }
     Ok(h.seq)
 }
 
@@ -520,7 +543,24 @@ impl History {
                 .all(|x| self.cross_current(x.id, identity.generation).is_some()),
             "授权失效"
         );
-        if schema == 3 {
+        if let Event::Evidence(edit) = event {
+            ensure!(
+                schema == 4
+                    && edit.anchor.document == doc
+                    && edit.generation == identity.generation,
+                "非法证据事件"
+            );
+            self.versions.get(&doc).context("缺少文档")?.check_anchor(
+                self.snapshot.docs.get(&doc).context("文档不存在")?,
+                edit.anchor,
+            )?;
+            self.evidence.apply(seq, *edit)?;
+            self.seq = seq;
+            self.note_revisions.insert(doc, seq);
+            return Ok(());
+        }
+        self.evidence.guard(&event)?;
+        if schema >= 3 {
             let check = |id| {
                 self.versions
                     .get(&doc)
@@ -567,7 +607,7 @@ impl History {
         }
         if let Event::EndCross(id) = event {
             ensure!(
-                schema == 3
+                schema >= 3
                     && self
                         .access
                         .cross
@@ -582,7 +622,7 @@ impl History {
         }
         if let Event::Cross(x) = event {
             ensure!(
-                schema == 3 && doc == x.source && self.can_cross(&x, identity.generation),
+                schema >= 3 && doc == x.source && self.can_cross(&x, identity.generation),
                 "预览已过期，请重新核对两端"
             );
             self.seq = seq;
@@ -647,7 +687,7 @@ impl History {
         ensure!(
             match event {
                 Event::Decide(c) =>
-                    schema == 3
+                    schema >= 3
                         && self
                             .access
                             .decide(*c, d, &self.versions[&doc], identity.generation, seq),
@@ -819,7 +859,7 @@ impl History {
     fn replay(tx: &ReadTransaction, at: Option<u64>) -> Result<Self> {
         let meta = tx.open_table(META)?;
         let m: Meta = decode(meta.get("workspace")?.context("缺元信息")?.value())?;
-        ensure!(matches!(m.schema, 2 | 3), "需要 v2 或 v3");
+        ensure!(matches!(m.schema, 2..=4), "需要 v2 至 v4");
         let tail: Tail = decode(meta.get(TAIL)?.context("缺日志尾")?.value())?;
         let limit = at.unwrap_or(tail.seq);
         ensure!(limit <= tail.seq, "尚无此事务");

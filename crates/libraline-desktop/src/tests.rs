@@ -4272,3 +4272,46 @@ fn cross_timer_defers_ime_close_and_tracks_lease_not_only_wall_time(cx: &mut Tes
         );
     }
 }
+
+#[gpui::test]
+fn ll36_upgrade_and_open_without_experiment(cx: &mut TestAppContext) {
+    let src = tempfile::tempdir().unwrap();
+    let dst = tempfile::tempdir().unwrap();
+    let backup = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    drop(libraline_service::NoteService::create(src.path()).unwrap());
+    let f = Fixture::new(cx);
+    f.update(cx, |h, _, _| h.repo_evidence = true);
+    for cancel in [true, false] {
+        f.op(cx, Op::UpgradeEvidence);
+        cx.simulate_path_prompt_response(|_| Some(vec![src.path().to_owned()]));
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| (!cancel).then(|| vec![dst.path().to_owned()]));
+        f.settle(cx);
+        assert_eq!(dst.path().join(libraline_store::FILE).exists(), !cancel);
+    }
+    f.update(cx, |h, _, _| h.repo_evidence = false);
+    f.op(cx, Op::OpenWorkspace);
+    cx.simulate_path_prompt_response(|_| Some(vec![dst.path().to_owned()]));
+    f.settle(cx);
+    assert_eq!(
+        f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().schema()),
+        4
+    );
+    f.input(cx, "四期");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let doc = f.doc(cx);
+    assert!(!f.dirty(cx));
+    f.op(cx, Op::Backup);
+    cx.simulate_path_prompt_response(|_| Some(vec![backup.path().to_owned()]));
+    f.settle(cx);
+    f.op(cx, Op::Restore);
+    cx.simulate_path_prompt_response(|_| Some(vec![backup.path().join("workspace.json")]));
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![restored.path().to_owned()]));
+    f.settle(cx);
+    let copy = libraline_service::NoteService::open(restored.path()).unwrap();
+    assert_eq!(copy.schema(), 4);
+    assert_eq!(copy.snapshot().unwrap().docs[&doc.id], doc);
+}

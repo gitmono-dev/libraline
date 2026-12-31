@@ -27,7 +27,7 @@ impl History {
     }
     pub(super) fn project(&self, tx: &redb::WriteTransaction) -> Result<()> {
         let m = get::<Meta>(tx, META, "workspace")?.context("缺少工作区")?;
-        if m.schema == 3 {
+        if m.schema >= 3 {
             write_owner(tx, &cache(self, m.identity.generation)?)?;
         }
         put(tx, INDEX, "index", &self.expected())
@@ -246,7 +246,7 @@ fn intact(tx: &redb::WriteTransaction, generation: Id, seq: u64) -> Result<bool>
 }
 pub(super) fn pending(tx: &redb::WriteTransaction, seq: u64) -> Result<()> {
     let m = get::<Meta>(tx, META, "workspace")?.context("缺少工作区")?;
-    if m.schema == 3 && intact(tx, m.identity.generation, seq - 1).unwrap_or(false) {
+    if m.schema >= 3 && intact(tx, m.identity.generation, seq - 1).unwrap_or(false) {
         write_owner(tx, &Cache::Pending(m.identity.generation, seq))?;
     }
     Ok(())
@@ -291,7 +291,7 @@ impl Store {
         freeze: impl FnOnce(&G, &mut History),
         query: &str,
     ) -> Result<Vec<MemoryRow>> {
-        ensure!(self.schema() == 3 && query.len() <= 8192, "检索条件无效");
+        ensure!(self.schema() >= 3 && query.len() <= 8192, "检索条件无效");
         let (outer, _guard) = self.lock_delivery_with(acquire)?;
         let db = self.database()?;
         let tx = db.begin_read()?;

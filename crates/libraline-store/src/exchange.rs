@@ -68,19 +68,25 @@ fn publish(
     let source = stage.path().join(FILE);
     let id = build(&Database::create(&source)?)?;
     {
-        let check = if schema == 3 {
-            Store::open_v3(stage.path())?
+        let check = if schema >= 3 {
+            Store::open_current(stage.path())?
         } else {
             Store::open_v2(stage.path())?
         };
         ensure!(
-            check.identity() == id && check.history(None)?.snapshot == check.snapshot()?,
+            check.schema() == schema
+                && check.identity() == id
+                && check.history(None)?.snapshot == check.snapshot()?,
             "恢复验证失败"
         );
     }
     File::open(&source)?.sync_all()?;
     empty(dir)?;
     let path = dir.join(FILE);
+    #[cfg(test)]
+    if schema == 4 && std::env::var("LL36_STOP").as_deref() == Ok("publish") {
+        std::process::exit(43);
+    }
     renameat_with(CWD, source, CWD, &path, RenameFlags::NOREPLACE)?;
     Ok(path)
 }
@@ -110,6 +116,9 @@ impl Store {
     pub fn upgrade_v3(source: &Path, dir: &Path) -> Result<PathBuf> {
         Self::upgrade_copy(source, dir, 3)
     }
+    pub fn upgrade_v4(source: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::upgrade_copy(source, dir, 4)
+    }
     fn upgrade_copy(source: &Path, dir: &Path, schema: u32) -> Result<PathBuf> {
         directory(source)?;
         empty(dir)?;
@@ -127,11 +136,11 @@ impl Store {
             .open(tmp.path())
             .context("原工作区损坏")?;
         match journal::metadata(&copy)?.schema {
-            1 => {
+            1 if schema < 4 => {
                 let (id, snap) = read(&copy)?;
                 publish(dir, schema, |db| baseline(db, schema, id.workspace, snap))
             }
-            2 if schema == 3 => {
+            n @ (2 | 3) if schema == n + 1 => {
                 let archive = journal::archive::Backup::capture_db(&copy)?;
                 publish(dir, schema, |db| archive.install(db, schema))
             }
@@ -143,6 +152,9 @@ impl Store {
     }
     pub fn restore_v3(file: &Path, dir: &Path) -> Result<PathBuf> {
         Self::restore_as(file, dir, 3)
+    }
+    pub fn restore_current(file: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::restore_as(file, dir, 4)
     }
     fn restore_as(file: &Path, dir: &Path, schema: u32) -> Result<PathBuf> {
         use std::io::Read;
@@ -161,14 +173,16 @@ impl Store {
         struct Version {
             format: u32,
         }
-        match decode::<Version>(&bytes)?.format {
+        let format = decode::<Version>(&bytes)?.format;
+        let schema = if schema == 4 && format < 4 { 3 } else { schema };
+        match format {
             1 => {
                 let a: Archive = decode(&bytes)?;
                 publish(dir, schema, |db| {
                     baseline(db, schema, a.workspace, a.unpack()?)
                 })
             }
-            2 | 3 => {
+            2..=4 => {
                 let a: journal::archive::Backup = decode(&bytes)?;
                 publish(dir, schema, |db| a.install(db, schema))
             }
@@ -218,7 +232,7 @@ impl Store {
         {
             let check = Self::open(stage.path())?;
             ensure!(
-                check.identity() == identity && check.snapshot()? == snap,
+                check.schema() == 1 && check.identity() == identity && check.snapshot()? == snap,
                 "恢复验证失败"
             );
         }

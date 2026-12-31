@@ -256,6 +256,7 @@ impl NoteService {
     pub fn preview(&self, p: &Peer, doc: Id, task: Id) -> Result<Preview> {
         let _ = self.flush_expired();
         let h = self.store.history(None)?;
+        ensure!(!h.evidence.has_history(), "证据审核尚未启用");
         let d = h.snapshot.docs.get(&doc).context("请先保存")?;
         let v = &h.versions[&doc];
         let mut options = h.access.choices(d, task, v);
@@ -470,6 +471,7 @@ impl NoteService {
                     let id = live.find(p)?.grant?;
                     let g = h.access.grants.get(&id)?;
                     if self.stopped()
+                        || h.evidence.has_history()
                         || h.access.ended.contains(&id)
                         || g.actor != p.actor()
                         || g.generation != self.identity().generation

@@ -2939,3 +2939,22 @@ fn ll32_reopen_after_commit_exit_queue_and_disk_failure() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn ll36_v4_cross_index_and_termination() -> Result<()> {
+    let dir = tempdir()?;
+    let s = NoteService::create_for(dir.path(), true)?;
+    let f = cross_fixture(&s)?;
+    let preview = f.preview(&s)?;
+    let id = preview.record.id;
+    s.approve_cross(&preview)?;
+    s.owner_memory("")?;
+    s.rebuild_recall()?;
+    s.stop_cross(id)?;
+    drop(s);
+    let s = NoteService::open(dir.path())?;
+    assert_eq!(s.schema(), 4);
+    assert!(s.history(None)?.access.cross_ended.contains_key(&id));
+    assert!(!s.owner_memory("")?.is_empty());
+    Ok(())
+}
