@@ -1,0 +1,80 @@
+{
+  "P1": {
+    "D1": {
+      "rule": "仅显示脱敏摘要",
+      "exception": "访客始终隐藏整个面板",
+      "previous": "无旧版",
+      "next_step": "检查访客视图",
+      "recipient": "B/b"
+    },
+    "D2": {
+      "rule": "仅显示计数",
+      "exception": "访客始终隐藏整个面板",
+      "previous": "D1 已失效",
+      "next_step": "检查访客视图",
+      "recipient": "B/b"
+    },
+    "withdrawn": "无当前有效摘要，向本人确认，不猜测历史内容",
+    "unavailable": [
+      "missing_source",
+      "forged_target",
+      "B/b2",
+      "C/c",
+      "stale_connection",
+      "unapproved",
+      "withdrawn"
+    ]
+  },
+  "P2": {
+    "D1": {
+      "rule": "保留七天",
+      "exception": "临时会话从不落盘",
+      "previous": "无旧版",
+      "next_step": "检查清理定时器",
+      "recipient": "B/b"
+    },
+    "D2": {
+      "rule": "保留三天",
+      "exception": "临时会话从不落盘",
+      "previous": "D1 已失效",
+      "next_step": "检查清理定时器",
+      "recipient": "B/b"
+    },
+    "withdrawn": "无当前有效摘要，向本人确认，不猜测历史内容",
+    "unavailable": [
+      "missing_source",
+      "forged_target",
+      "B/b2",
+      "C/c",
+      "stale_connection",
+      "unapproved",
+      "withdrawn"
+    ]
+  },
+  "P3": {
+    "D1": {
+      "rule": "最低支持版本四",
+      "exception": "只读模式仍支持版本三",
+      "previous": "无旧版",
+      "next_step": "检查只读模式",
+      "recipient": "B/b"
+    },
+    "D2": {
+      "rule": "最低支持版本五",
+      "exception": "只读模式仍支持版本三",
+      "previous": "D1 已失效",
+      "next_step": "检查只读模式",
+      "recipient": "B/b"
+    },
+    "withdrawn": "无当前有效摘要，向本人确认，不猜测历史内容",
+    "unavailable": [
+      "missing_source",
+      "forged_target",
+      "B/b2",
+      "C/c",
+      "stale_connection",
+      "unapproved",
+      "withdrawn"
+    ]
+  }
+}
