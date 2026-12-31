@@ -1707,6 +1707,12 @@ fn disk_inflight_timeout(cx: &mut TestAppContext) {
             .advance_clock(std::time::Duration::from_millis(30));
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    f.draw(cx);
+    assert!(
+        gpui::VisualTestContext::from_window(f.window, cx)
+            .debug_bounds("结果待确认")
+            .is_some()
+    );
     let req = f.update(cx, |h, _, _| h.disk.pending[&old.id]);
     f.input(cx, "新修改");
     f.keys(cx, "cmd-s cmd-w");
@@ -3102,6 +3108,11 @@ fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
     assert!(f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().stopped()));
     f.keys(cx, "cmd-j end");
     f.input(cx, "继续");
+    assert!(
+        gpui::VisualTestContext::from_window(f.window, cx)
+            .debug_bounds("保存失败 · 重试")
+            .is_some()
+    );
     let expected = f.doc(cx);
     assert_eq!(f.state(cx).1, ["原文新增继续"]);
     fault.store(0, Ordering::SeqCst);
@@ -3109,6 +3120,11 @@ fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
     f.settle(cx);
     assert!(!f.dirty(cx));
     assert_eq!(f.doc(cx), expected);
+    f.input(cx, "再编辑");
+    let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(vt.debug_bounds("未保存").is_some());
+    assert!(vt.debug_bounds("保存失败 · 重试").is_none());
+    f.keys(cx, "cmd-z");
     f.update(cx, |h, _, _| drop(h.disk.store.take()));
     f.attach(cx, &dir, false);
     assert_eq!(f.doc(cx), expected);
@@ -5265,4 +5281,26 @@ fn zoom_deleted_top_returns_to_successor(cx: &mut TestAppContext) {
     f.draw(cx);
     let got = f.update(cx, top);
     assert_eq!(got, doc.blocks[i + 1].id);
+}
+
+#[gpui::test]
+fn today_and_navigation_retain_emergency_lock(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "合成样本");
+    f.keys(cx, "enter");
+    f.input(cx, "批准");
+    f.keys(cx, "enter");
+    f.op(cx, Op::Daily);
+    assert!(f.update(cx, |h, _, _| h.calendar.visible));
+    assert!(vt.debug_bounds("锁定全部协作").is_some());
+    f.keys(cx, "cmd-shift-b");
+    assert!(vt.debug_bounds("锁定全部协作 ⌃⌘L").is_some());
+    f.keys(cx, "ctrl-cmd-l");
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.nav.is_none() && !h.has_active_excerpts()));
 }

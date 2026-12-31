@@ -243,15 +243,7 @@ impl Desktop {
                     .child(button("新建文档", New, false, cx))
                     .child(button("回到编辑器 Esc", Resume, false, cx)),
             );
-        if self.disk.confirm.is_some() {
-            root = root.child(
-                bar()
-                    .child("有未保存文档")
-                    .child(button("保存一份并留在此处", SaveDirty, true, cx))
-                    .child(button("放弃全部并继续", DiscardAll, false, cx))
-                    .child(button("取消 Esc", CancelExit, false, cx)),
-            );
-        }
+        root = self.safety_bars(root, cx);
         let mut list = div()
             .id(("calendar", self.calendar.epoch as usize))
             .flex_1()
@@ -295,7 +287,7 @@ impl Desktop {
                     div()
                         .py_1()
                         .text_sm()
-                        .text_color(rgb(0x718396))
+                        .text_color(rgb(0x536879))
                         .child("暂无任务"),
                 )
             }
@@ -315,7 +307,7 @@ impl Desktop {
                             div()
                                 .text_sm()
                                 .truncate()
-                                .text_color(rgb(0x607588))
+                                .text_color(rgb(0x526578))
                                 .child(item.context),
                         ),
                 );

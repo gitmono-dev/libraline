@@ -45,6 +45,17 @@ pub fn register(cx: &mut App) {
 impl Desktop {
     pub(super) fn has_active_excerpts(&self) -> bool {
         self.repository.is_some()
+            || self
+                .board
+                .current
+                .iter()
+                .chain(self.board.queued.iter())
+                .any(|h| {
+                    h.access
+                        .grants
+                        .keys()
+                        .any(|id| !h.access.ended.contains(id))
+                })
             || self.repo_evidence
                 && self
                     .disk
@@ -57,6 +68,87 @@ impl Desktop {
                     .current
                     .as_ref()
                     .is_some_and(|h| h.access.cross.len() != h.access.cross_ended.len())
+    }
+
+    pub(super) fn safety_bars(&self, mut root: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
+        use Op::*;
+        if self.disk.confirm.is_some() {
+            let dirty = self
+                .tabs
+                .iter()
+                .filter(|t| self.workspace.session(t[0].id).unwrap().dirty())
+                .count();
+            root = root.child(
+                bar()
+                    .id("exit-choices")
+                    .overflow_x_scroll()
+                    .bg(rgb(0xfff6dc))
+                    .child(format!("未保存 {dirty} 份"))
+                    .child(button("保存一份并留在此处", SaveDirty, true, cx))
+                    .child(button("放弃全部并继续", DiscardAll, false, cx))
+                    .child(button("取消 Esc", CancelExit, false, cx)),
+            );
+        }
+
+        if self.has_active_excerpts() {
+            let mut strip = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .flex_1()
+                .id("active-excerpts")
+                .overflow_x_scroll()
+                .bg(rgb(0xfff6dc))
+                .text_sm()
+                .child("⌃⌘L · 组字时用快捷键");
+            if let Some(h) = &self.board.current {
+                for g in h
+                    .access
+                    .grants
+                    .values()
+                    .filter(|g| !h.access.ended.contains(&g.id))
+                {
+                    let state = if h.access.frozen.contains(&g.id) {
+                        "冻结 · 请重试"
+                    } else {
+                        "任务许可"
+                    };
+                    strip = strip.child(format!(
+                        "{state} · {} · 截止 {}",
+                        g.task,
+                        delegation::cutoff(g.expires)
+                    ));
+                }
+                for (id, (_, x)) in
+                    h.access.cross.iter().filter(|(id, _)| {
+                        self.experimental && !h.access.cross_ended.contains_key(id)
+                    })
+                {
+                    let status = if h.access.frozen.contains(id) {
+                        "冻结 · 重试"
+                    } else {
+                        "撤回"
+                    };
+                    strip = strip
+                        .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
+                        .child(format!(
+                            "{} → {} · 任务 {} · 截止 {}",
+                            h.snapshot.docs[&x.source].title,
+                            h.snapshot.docs[&x.target].title,
+                            x.task,
+                            delegation::cutoff(x.expires)
+                        ));
+                }
+            }
+            root = root.child(
+                bar()
+                    .bg(rgb(0xfff6dc))
+                    .child(button("锁定全部协作", CrossLock, false, cx))
+                    .child(strip),
+            );
+        }
+        root
     }
 
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -543,53 +635,7 @@ impl Render for Desktop {
                 }),
             )
             .child(top);
-        if self.disk.confirm.is_some() {
-            let dirty = self
-                .tabs
-                .iter()
-                .filter(|t| self.workspace.session(t[0].id).unwrap().dirty())
-                .count();
-            root = root.child(
-                bar()
-                    .child(format!("工作区有 {dirty} 份未保存文档"))
-                    .child(button("保存一份并留在此处", SaveDirty, true, cx))
-                    .child(button("放弃全部并继续", DiscardAll, false, cx))
-                    .child(button("取消 Esc", CancelExit, false, cx)),
-            );
-        }
-
-        if self.has_active_excerpts() {
-            let mut strip = bar()
-                .id("active-excerpts")
-                .overflow_x_scroll()
-                .text_sm()
-                .child(button("锁定全部协作", CrossLock, false, cx))
-                .child("⌃⌘L · 组字时请用快捷键，点击可能提前上屏");
-            if let Some(h) = &self.board.current {
-                for (id, (_, x)) in h
-                    .access
-                    .cross
-                    .iter()
-                    .filter(|(id, _)| !h.access.cross_ended.contains_key(id))
-                {
-                    let status = if h.access.frozen.contains(id) {
-                        "冻结 · 重试"
-                    } else {
-                        "撤回"
-                    };
-                    strip = strip
-                        .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
-                        .child(format!(
-                            "{} → {} · 任务 {} · 截止 {}",
-                            h.snapshot.docs[&x.source].title,
-                            h.snapshot.docs[&x.target].title,
-                            x.task,
-                            delegation::cutoff(x.expires)
-                        ));
-                }
-            }
-            root = root.child(strip);
-        }
+        root = self.safety_bars(root, cx);
         if let Some(preview) = self
             .field
             .as_ref()
@@ -1167,6 +1213,8 @@ impl Render for Desktop {
             "结果待确认"
         } else if self.disk.pending.contains_key(&d.id) {
             "保存中"
+        } else if self.disk.failed.contains(&d.id) && session.dirty() {
+            "保存失败 · 重试"
         } else if session.dirty() {
             "未保存"
         } else {
@@ -1182,7 +1230,7 @@ impl Render for Desktop {
         root = root.child(panes).child(
             bar()
                 .text_sm()
-                .text_color(rgb(0x708294))
+                .text_color(rgb(0x536879))
                 .child(div().flex_1().truncate().child(hint.to_string()))
                 .when_some(
                     current.and_then(|b| {
@@ -1212,7 +1260,7 @@ impl Render for Desktop {
                     s.child(format!("层级 {}", b.depth + 1))
                 })
                 .child(format!("{} 块", d.blocks.len()))
-                .child(button(state, Save, false, cx)),
+                .child(button(state, Save, session.dirty(), cx)),
         );
         if let Some(f) = &self.field
             && let Some(commands) = &f.palette
@@ -1328,7 +1376,7 @@ impl Render for Desktop {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(0x708294))
+                    .text_color(rgb(0x536879))
                     .child(format!(
                         "↑↓ 选择   ↵ 执行   // 输入斜杠    {} / {n}",
                         if n == 0 { 0 } else { commands.index + 1 }
@@ -1907,6 +1955,9 @@ impl Desktop {
                     .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
                     .child("‹  本地文档   ⇧⌘B"),
             )
+            .when(self.has_active_excerpts(), |s| {
+                s.child(button("锁定全部协作 ⌃⌘L", Op::CrossLock, false, cx))
+            })
             .child(list);
         div()
             .size_full()

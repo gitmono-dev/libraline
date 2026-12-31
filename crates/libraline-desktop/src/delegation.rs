@@ -336,6 +336,7 @@ impl Desktop {
             return;
         };
         self.delegation = None;
+        self.board.queued = None;
         let result = if let Op::CrossStop(id) = op {
             owner.stop_cross(id)
         } else {

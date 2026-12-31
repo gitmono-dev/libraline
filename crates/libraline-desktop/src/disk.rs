@@ -17,6 +17,8 @@ pub struct Disk {
     pub store: Option<std::sync::Arc<Store>>,
     pub path: PathBuf,
     pub pending: BTreeMap<Id, Id>,
+    // Display only. Never used to decide whether to submit or acknowledge.
+    pub failed: std::collections::BTreeSet<Id>,
     pub uncertain: std::collections::BTreeSet<Id>,
     pub confirm: Option<Intent>,
     pub choosing: bool,
@@ -261,6 +263,7 @@ impl Desktop {
                         if saved != Some(r.revision) {
                             h.workspace.acknowledge(r.doc, base, r.revision)?;
                         }
+                        h.disk.failed.remove(&r.doc);
                     }
                     let current = h.workspace.session(h.active().id)?.doc();
                     ensure!(
@@ -300,9 +303,21 @@ impl Desktop {
             return Ok(());
         }
         if !session.dirty() {
+            self.disk.failed.remove(&doc);
             self.status = "已保存".into();
             return Ok(());
         }
+        let result = self.submit_active(cx);
+        if result.is_err() {
+            self.disk.failed.insert(doc);
+        }
+        result
+    }
+    fn submit_active(&mut self, cx: &mut Context<Self>) -> Fallible<()> {
+        let store = self.disk.store.as_ref().context("工作区未连接")?;
+        let session = self.workspace.session(self.active().id)?;
+        let d = session.doc();
+        let doc = d.id;
         let base = session.saved_revision();
         let mut q = store.prepare(session, Default::default())?;
         let images = self.assets.borrow();
@@ -392,7 +407,7 @@ impl Desktop {
             .find(|d| d.id == doc)
             .map(|d| d.title.clone())
             .unwrap_or_default();
-        self.status = match result.and_then(|r| {
+        let outcome = result.and_then(|r| {
             ensure!(
                 r.id == request
                     && r.doc == doc
@@ -401,7 +416,13 @@ impl Desktop {
             );
             self.workspace.acknowledge(doc, base, r.revision)?;
             Ok(r.revision)
-        }) {
+        });
+        if outcome.is_ok() {
+            self.disk.failed.remove(&doc);
+        } else {
+            self.disk.failed.insert(doc);
+        }
+        self.status = match outcome {
             Ok(rev) => format!("{name} · 已保存 r{rev}"),
             Err(_) if self.disk.store.as_ref().is_some_and(|s| s.stopped()) => {
                 format!("{name} · 写入故障，草稿保留。恢复磁盘空间或权限后按 ⌘S 核对并重试")
