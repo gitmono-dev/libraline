@@ -47,3 +47,8 @@ python3 -B probe.py
 - F5 不接受分页游标，不承诺全集和同步。201 条同秒记录仅在 redb 采集样本验证有序首 100 条。F7 未启用。未实测的用户仓组合保持关闭。
 
 在上述隔离环境内提供 LL_BASE 和 LL_TIP 两个真值，执行 cargo test --locked --offline -p libraline-adapter real_redb_commit_and_diff -- --ignored。该实测与普通工作区全套测试分列。上游候选程序 SHA-256 为 8622b9cc9062f12a8db9ee1db2ae7d6ad2785d5a9c3cea85777176066e4f9407。首轮首屏实测与每次查询前后清单核对详见上游 RFO-01。禁止将本次许可用于真实用户仓。
+
+### LL-40 · RFO v1 采集投影
+
+- F3 在 LL-39 相同的隔离 redb 样本上运行 cargo test --offline --locked -p libraline-adapter -p libraline-service real_redb -- --ignored。session01 与其唯一检查点分别固定，逐条复读，清空后重建逐字段相同。绑定包含原生仓键与本机登记，类型与稳定键由 Target 区分，ProjectionV1 覆盖来源时间、修订、归属和许可字段。没有父项保持未知。撤权、过期或重新读取失败后不再展示。上游另验 erase、prune 和 201 条同秒首屏。无连续快照，不提供游标、全集或删除推断。
+- 替身测试覆盖同秒恢复、迟到及同键修改、错误归属、空页、重复项、游标重放与错误完整性声明。F4 的 review、investigate、manifest 和 findings 分开标记不支持。缺件、恢复、外来游标均作协议拒绝测试，不声称可读取运行。旧样本的停止状态、原生采集范围没有投影，时间不补因果。旧 Memory、FTS 不参与读取。缺可信旧实现输出，旧版语义等价未测，不作为兼容结论。

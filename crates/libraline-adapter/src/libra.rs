@@ -84,12 +84,15 @@ fn valid(value: &str) -> Result<()> {
 }
 impl Bound {
     pub(crate) fn query<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T> {
+        self.query_in(&Round::start(self.selection())?, args)
+    }
+    pub(crate) fn query_in<T: DeserializeOwned>(&self, r: &Round<'_>, args: &[&str]) -> Result<T> {
         let Provider::Libra { repo } = &self.binding().provider else {
             return Err(Failure::Unsupported);
         };
         let mut input = args.to_vec();
         input.insert(1, repo.as_str());
-        let r = Round::start(self.selection())?;
+
         let data = decode::<T>(&r.facts(&input)?, &input, Some(repo))?.data;
         r.check()?;
         Ok(data)

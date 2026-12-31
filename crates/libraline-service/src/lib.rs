@@ -1,4 +1,5 @@
 //! Local owner entry point. The MCP bridge must never hold a Store.
+pub mod episode;
 pub mod ipc;
 pub mod policy;
 mod query;
