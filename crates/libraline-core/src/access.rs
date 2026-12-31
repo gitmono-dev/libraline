@@ -79,6 +79,7 @@ pub struct Schedule {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Cross(Box<crate::memory::Cross>),
+    EndCross(Id),
     Decide(Box<crate::memory::OwnerDecision>),
     Schedule(Schedule),
     Approve(Grant),
@@ -170,11 +171,23 @@ impl Access {
                 .is_some_and(|c| c.task && c.block == g.task && Some(c.revision) == v.block(g.task))
             && g.clips.iter().all(|c| {
                 pins.insert((c.block, c.revision))
+                    && (self.cross.contains_key(&c.block)
+                        || !self.cross_derived(v, std::slice::from_ref(c)))
                     && (!g.handoff
                         || d.block(c.block).is_err()
                         || v.block(c.block) == Some(c.revision))
                     && ((d.block(c.block).is_ok()
                         && self.catalog.get(&(c.block, c.revision)) == Some(c))
+                        || self.cross.get(&c.block).is_some_and(|(_, x)| {
+                            x.generation == g.generation
+                                && x.target == d.id
+                                && x.task == g.task
+                                && !self.cross_ended.contains_key(&x.id)
+                                && v.block(x.id) == Some(1)
+                                && g.issued >= x.issued
+                                && g.expires <= x.expires
+                                && x.clip() == *c
+                        })
                         || items.contains(c)
                         || self.reply_clip(g.task, c.block, v).as_ref() == Some(c)
                         || self
@@ -184,7 +197,7 @@ impl Access {
     }
     pub fn apply(&mut self, event: Event, d: &Document, v: &Versions, generation: Id) -> bool {
         match event {
-            Event::Cross(_) | Event::Decide(_) => false, // Requires the authoritative journal sequence.
+            Event::EndCross(_) | Event::Cross(_) | Event::Decide(_) => false, // Requires the authoritative journal sequence.
             Event::Schedule(s) => {
                 let key = (d.id, s.task);
                 if v.block(s.task) != Some(s.revision)

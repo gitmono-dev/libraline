@@ -175,7 +175,8 @@ impl Access {
     pub fn reply_clip(&self, task: Id, id: Id, v: &Versions) -> Option<Clip> {
         let r = self.replies.get(&id)?;
         let child = self.children.get(&r.proposal)?;
-        if child.stale(&self.grants[&child.grant], v)
+        if self.cross_derived(v, &self.grants[&child.grant].clips)
+            || child.stale(&self.grants[&child.grant], v)
             || self.supersedes.values().any(|old| *old == r.proposal)
             || r.task != task
             || self.reviews[&r.proposal].last()?.reply != Some(id)

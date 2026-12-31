@@ -50,6 +50,7 @@ struct Entry {
 
 #[derive(Default)]
 pub struct History {
+    pub cross_ready: bool,
     pub recall: Option<Map<Id, libraline_core::access::Clip>>,
     pub access: Access,
     pub seq: u64,
@@ -179,6 +180,24 @@ pub(super) fn append(
         }),
     };
     write_entry(tx, &entry)?;
+    // Workspaces without live cross-document edges keep the typing fast path.
+    if get::<bool>(tx, META, "tracking_cross")? == Some(true) {
+        let mut h = History::replay(&issued, None)?;
+        let ready = h.check_index(&issued, r.identity.generation).is_ok();
+        h.versions.insert(id, versions);
+        h.access.observe(&q.doc, &h.versions[&id]);
+        h.access.close_revoked(id, &h.versions[&id]);
+        h.access.close_changed_handoffs(id, &h.versions[&id]);
+        h.snapshot.docs.insert(id, q.doc.clone());
+        h.note_revisions.insert(id, seq);
+        h.seq = seq;
+        h.reconcile(r.identity.generation);
+        h.persist_heads(tx)?;
+        if ready {
+            h.project(tx)?;
+        }
+        return Ok(());
+    }
     recall::advance(tx, seq, &versions)?;
     put(
         tx,
@@ -257,6 +276,14 @@ pub(super) fn record(
     let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
     let snapshot = db.begin_read()?;
     let mut h = History::replay(&snapshot, None)?;
+    if let Event::EndCross(id) = &event {
+        let (_, x) = h.access.cross.get(id).context("授权不存在")?;
+        ensure!(x.source == doc && m.schema == 3, "终止来源不符");
+        if let Some(seq) = h.access.cross_ended.get(id) {
+            return Ok(*seq);
+        }
+    }
+    let ready = m.schema != 3 || h.check_index(&snapshot, identity.generation).is_ok();
     if let Event::Cross(x) = &event {
         ensure!(
             m.schema == 3 && x.source == doc && x.generation == identity.generation,
@@ -266,8 +293,13 @@ pub(super) fn record(
             ensure!(old == x.as_ref(), "授权请求冲突");
             return Ok(*seq);
         }
-        h.check_index(&snapshot, identity.generation)?;
+        ensure!(ready, "INDEX_STALE");
         ensure!(deadline.as_ref().is_some_and(Permit::valid), "批准期限已过");
+    }
+    let guarded = h.cross_inputs(&event).next().is_some();
+    if guarded {
+        ensure!(ready, "INDEX_STALE");
+        ensure!(deadline.as_ref().is_some_and(Permit::valid), "授权失效")
     }
     if let Event::Submit(c) = &mut event {
         let g = h
@@ -316,27 +348,10 @@ pub(super) fn record(
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
     }
-    if m.schema == 3 {
-        h.advance_event(&tx, m.identity.generation)?;
-    } else {
+    if ready {
         h.project(&tx)?;
     }
-    // Every event advances at least one Note, including metadata-only
-    // changes. Persist exactly the endpoints advanced by this transaction.
-    for (&endpoint, &revision) in &h.note_revisions {
-        if revision == h.seq {
-            put(
-                &tx,
-                HEADS,
-                endpoint.as_str(),
-                &Head {
-                    doc: h.snapshot.docs[&endpoint].clone(),
-                    versions: h.versions[&endpoint].clone(),
-                    seq: h.seq,
-                },
-            )?;
-        }
-    }
+    h.persist_heads(&tx)?;
     let entry = Entry {
         schema: m.schema,
         seq: h.seq,
@@ -349,7 +364,17 @@ pub(super) fn record(
         save: None,
         action: Some((identity, doc, event)),
     };
+    if let Some((_, _, e)) = &entry.action {
+        ensure!(
+            h.cross_inputs(e)
+                .all(|x| (x.issued..x.expires).contains(&(entry.millis / 1000))),
+            "授权过期"
+        );
+    }
     write_entry(&tx, &entry)?;
+    if guarded {
+        ensure!(deadline.as_ref().is_some_and(Permit::valid), "授权失效")
+    }
     if let Some((_, _, Event::Cross(x))) = &entry.action {
         ensure!(
             deadline.as_ref().is_some_and(Permit::valid)
@@ -373,6 +398,76 @@ pub(super) fn record(
 }
 
 impl History {
+    fn cross_inputs<'a>(&'a self, e: &'a Event) -> impl Iterator<Item = &'a Cross> {
+        let g = match e {
+            Event::Approve(g) => Some(g),
+            Event::Submit(c) => self.access.grants.get(&c.grant),
+            Event::Review(r)
+                if matches!(
+                    r.action,
+                    Action::Accept | Action::Replace | Action::Reply | Action::Changes
+                ) =>
+            {
+                self.access
+                    .children
+                    .get(&r.proposal)
+                    .and_then(|c| self.access.grants.get(&c.grant))
+            }
+            _ => None,
+        };
+        g.into_iter()
+            .flat_map(|g| g.clips.iter())
+            .filter_map(|c| self.access.cross.get(&c.block).map(|(_, x)| x))
+    }
+    fn persist_heads(&self, tx: &redb::WriteTransaction) -> Result<()> {
+        put(
+            tx,
+            META,
+            "tracking_cross",
+            &(self.access.cross.len() != self.access.cross_ended.len()),
+        )?;
+        for (&id, &seq) in &self.note_revisions {
+            if seq == self.seq {
+                put(
+                    tx,
+                    HEADS,
+                    id.as_str(),
+                    &Head {
+                        doc: self.snapshot.docs[&id].clone(),
+                        versions: self.versions[&id].clone(),
+                        seq,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+    fn end_cross(&mut self, id: Id) {
+        let (_, x) = &self.access.cross[&id];
+        let (source, target) = (x.source, x.target);
+        self.access.cross_ended.insert(id, self.seq);
+        let v = self.versions.get_mut(&target).unwrap();
+        v.record_revision(id, 2);
+        self.access.close_revoked(target, v);
+        self.access.close_changed_handoffs(target, v);
+        self.note_revisions.insert(source, self.seq);
+        self.note_revisions.insert(target, self.seq);
+    }
+    fn reconcile(&mut self, generation: Id) {
+        let invalid = self
+            .access
+            .cross
+            .keys()
+            .copied()
+            .filter(|id| {
+                !self.access.cross_ended.contains_key(id)
+                    && self.cross_current(*id, generation).is_none()
+            })
+            .collect::<Vec<_>>();
+        for id in invalid {
+            self.end_cross(id)
+        }
+    }
     pub fn cross_current(&self, id: Id, generation: Id) -> Option<&Cross> {
         let (_, x) = self.access.cross.get(&id)?;
         let target = self.versions.get(&x.target)?;
@@ -420,6 +515,11 @@ impl History {
         schema: u32,
     ) -> Result<()> {
         let seq = self.seq.checked_add(1).context("事务溢出")?;
+        ensure!(
+            self.cross_inputs(&event)
+                .all(|x| self.cross_current(x.id, identity.generation).is_some()),
+            "授权失效"
+        );
         if schema == 3 {
             let check = |id| {
                 self.versions
@@ -428,6 +528,21 @@ impl History {
                     .is_some()
             };
             match &event {
+                Event::Approve(g)
+                    if g.clips
+                        .iter()
+                        .any(|c| self.access.cross.contains_key(&c.block)) =>
+                {
+                    ensure!(
+                        g.clips
+                            .iter()
+                            .all(|c| (!self.access.cross.contains_key(&c.block)
+                                || self.cross_current(c.block, identity.generation).is_some())
+                                && (!self.access.decisions.contains_key(&c.block)
+                                    || check(c.block))),
+                        "跨文档交付失效"
+                    );
+                }
                 Event::Share(s) => ensure!(check(s.decision), "请重新确认来源决定"),
                 Event::Approve(g) => ensure!(
                     g.clips
@@ -450,17 +565,34 @@ impl History {
                 "记录身份冲突"
             );
         }
+        if let Event::EndCross(id) = event {
+            ensure!(
+                schema == 3
+                    && self
+                        .access
+                        .cross
+                        .get(&id)
+                        .is_some_and(|(_, x)| x.source == doc)
+                    && !self.access.cross_ended.contains_key(&id),
+                "终止事件无效"
+            );
+            self.seq = seq;
+            self.end_cross(id);
+            return Ok(());
+        }
         if let Event::Cross(x) = event {
             ensure!(
                 schema == 3 && doc == x.source && self.can_cross(&x, identity.generation),
                 "预览已过期，请重新核对两端"
             );
-            let v = self.versions.get_mut(&x.target).context("目标不存在")?;
+            self.seq = seq;
             if let Some(old) = x.previous {
-                self.access.cross_ended.insert(old, seq);
-                v.record_revision(old, 2);
+                self.end_cross(old);
             }
-            v.register_cross(&x);
+            self.versions
+                .get_mut(&x.target)
+                .context("目标不存在")?
+                .register_cross(&x);
             self.note_revisions.insert(x.source, seq);
             self.note_revisions.insert(x.target, seq);
             self.access.cross.insert(x.id, (seq, *x));
@@ -519,7 +651,7 @@ impl History {
                         && self
                             .access
                             .decide(*c, d, &self.versions[&doc], identity.generation, seq),
-                Event::Transition(t) if replay =>
+                Event::Transition(t) if replay && schema == 2 =>
                     self.access.replay_transition(t, d, &self.versions[&doc]),
                 event => self
                     .access
@@ -567,6 +699,7 @@ impl History {
         self.access.close_changed_handoffs(doc, versions);
         self.seq = self.seq.checked_add(1).context("事务溢出")?;
         self.note_revisions.insert(doc, self.seq);
+        self.reconcile(identity.generation);
         Ok(())
     }
 
@@ -679,6 +812,7 @@ impl History {
         self.snapshot.docs.insert(id, doc);
         self.note_revisions.insert(id, seq);
         self.seq = seq;
+        self.reconcile(identity.generation);
         Ok(())
     }
 
@@ -757,6 +891,12 @@ impl History {
                             "批准期限错误"
                         );
                     }
+                    ensure!(
+                        state
+                            .cross_inputs(&event)
+                            .all(|x| (x.issued..x.expires).contains(&(entry.millis / 1000))),
+                        "授权时间不符"
+                    );
                     state.action(identity, doc, event, true, entry.schema)?
                 }
                 _ => bail!("事务类型或世代无效"),
@@ -799,6 +939,12 @@ pub(super) fn rebuild(db: &Database) -> Result<()> {
         tx.open_table(table)?;
     }
     state.project(&tx)?;
+    put(
+        &tx,
+        META,
+        "tracking_cross",
+        &(state.access.cross.len() != state.access.cross_ended.len()),
+    )?;
     for (id, owner) in &state.snapshot.owners {
         put(&tx, IDS, id.as_str(), owner)?;
     }
@@ -857,7 +1003,11 @@ impl Store {
         let tx = self.database()?.begin_read()?;
         let mut h = History::replay(&tx, seq)?;
         if seq.is_none() {
-            h.load_projection(&tx)
+            if h.access.cross.is_empty() {
+                h.load_projection(&tx)
+            } else {
+                h.cross_ready = h.check_index(&tx, self.identity().generation).is_ok();
+            }
         } else {
             // Preserve old source records but apply current withdrawals in
             // the same read transaction, even when inspecting an earlier Note.

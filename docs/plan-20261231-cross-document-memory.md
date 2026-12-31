@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-28 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:36:15 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-29 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 02:56:41 UTC |
 
 ## 目标与事实基线
 
@@ -163,12 +163,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-29 · 传播失效与撤回
 
-- 类型与负责人　实现 · Codex / pending
+- 类型与负责人　实现 · Codex / done
 - 输入基线　LL-28，两个独立授权、依赖 X 的提案及答复、无关 U。
 - 改动范围　core 的 revision.rs、memory.rs、workflow.rs、handoff.rs、candidate.rs，store 的正文与事件路径，service/policy.rs。不得串改无关文档。
 - 验收条件
-  - [ ] 单独改变来源、依赖、目标或到期时，相关授权和后代无法继续投递或确认。仅撤一个接收目标不影响其他独立批准。未决问题不因改版自动关闭。
-  - [ ] 直接和经答复、候选、同文档再分享绕行均拒绝。故障重启、时间回拨、撤销编辑及旧游标不恢复访问。
+  - [x] 单独改变来源、依赖、目标或到期时，相关授权和后代无法继续投递或确认。仅撤一个接收目标不影响其他独立批准。未决问题不因改版自动关闭。
+  - [x] 直接和经答复、候选、同文档再分享绕行均拒绝。故障重启、时间回拨、撤销编辑及旧游标不恢复访问。
 - 验证方法　T6、T7，假时钟覆盖等于截止、休眠、离线过期后回拨重启，故障注入覆盖终止落盘前崩溃和写失败，屏障复现相反提交顺序并验证无死锁，逐项比较受影响集合和 U 的业务响应。
 - 回滚　停用跨文档交付并重建映射，核对受影响历史，禁止回放旧授权。
 
@@ -262,6 +262,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 02:15:17 UTC | LL-26 · 基线 a1a59e296924 | macOS arm64 · 清单 60506d457c18062c75acb4411fc6468043d92d7c8b50cd78c498a5d0373fd1df | 定向七测、fmt、Clippy、Debug 203 与 Release 201 通过。R1 双 FAIL，修正匹配排序和单表损坏后保存错误解冻，补测后 R2 整版复审。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:27:13 UTC | LL-27 · 基线 4b16373dc53d | macOS arm64 · 清单 dbebacb8ede48dbbfb9a6427732203a692e42c344f8609ec1d52d89af7117d1a | 定向六测、fmt、Clippy、Debug 205 与 Release 203 通过。R1 Codex PASS、agy FAIL。修正概览遗漏与撤回原文，R2 全卡复审。禁网临时 HOME 千块双栏 Release，确认后概览显示 v4，微信拼音 nihao 选你好，取消、切栏、定位返回，两栏原文保持 r4。跨文档撤权留 LL31、33。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 02:36:15 UTC | LL-28 · 基线 a9bb5bdb61ea | macOS arm64 · 清单 96db5fb960d5aabd1eed766423d7b13bde3d1950e2e6b19a6981ecc67910c560 | 定向四测、fmt、Clippy、Debug 208 与 Release 206 通过。R1 Codex FAIL、agy PASS。补正反序保存、直接读取两端 HEADS 与恢复重放对比，统一事件水位。R2 整版复审。仅内部测试。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 02:56:41 UTC | LL-29 · 基线 c06376640637 | macOS arm64 · 清单 238a460861065751084f07458d81c7fdfb919add1d7fd5b3471a103ff4b26116 | 定向 12 项、fmt、Clippy、Debug 216 与 Release 214 通过。前三轮修正时钟回拨与首次预览、撤回失败隔离、索引丢失和冻结视图，第四轮整卡复审。真实桥及游标归 LL-30。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

@@ -14,7 +14,10 @@ impl Access {
         let mut out = vec![];
         for id in &self.order {
             let child = &self.children[id];
-            if child.task != task || !self.ended.contains(&child.grant) {
+            if self.cross_derived(v, &self.grants[&child.grant].clips)
+                || child.task != task
+                || !self.ended.contains(&child.grant)
+            {
                 continue;
             }
             let card = self.card(*id, v).unwrap();

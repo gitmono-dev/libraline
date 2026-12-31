@@ -39,7 +39,8 @@ impl Access {
         let Some(card) = self.card(s.proposal, v) else {
             return false;
         };
-        if card.stale
+        if self.cross_derived(v, &card.basis)
+            || card.stale
             || self.grants[&card.child.grant].document != d.id
             || card.child.task == s.target
             || d.id != s.document
@@ -61,14 +62,20 @@ impl Access {
 }
 
 impl Access {
+    pub fn cross_derived(&self, v: &Versions, clips: &[Clip]) -> bool {
+        !self.cross.is_empty()
+            && v.ancestors(clips)
+                .iter()
+                .any(|id| self.cross.contains_key(id))
+    }
     pub fn restrictions(&self, v: &Versions, items: &[Clip]) -> std::collections::BTreeSet<Id> {
         v.ancestors(items)
             .into_iter()
-            .filter(|id| self.shares.contains_key(id))
+            .filter(|id| self.shares.contains_key(id) || self.cross.contains_key(id))
             .collect()
     }
     pub fn close_revoked(&mut self, doc: Id, v: &Versions) {
-        if self.shares.is_empty() {
+        if self.shares.is_empty() && self.cross.is_empty() {
             return;
         }
         let invalid = self
@@ -77,10 +84,13 @@ impl Access {
             .filter(|g| {
                 g.document == doc
                     && !self.ended.contains(&g.id)
-                    && self
-                        .restrictions(v, &g.clips)
-                        .iter()
-                        .any(|id| self.active_share(*id, v).is_none())
+                    && self.restrictions(v, &g.clips).iter().any(|id| {
+                        if self.cross.contains_key(id) {
+                            self.cross_ended.contains_key(id) || v.block(*id) != Some(1)
+                        } else {
+                            self.active_share(*id, v).is_none()
+                        }
+                    })
             })
             .map(|g| g.id)
             .collect::<Vec<_>>();

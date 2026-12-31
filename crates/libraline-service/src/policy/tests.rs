@@ -1861,8 +1861,508 @@ fn cross_two_interleaved_saves_do_not_publish_stale_preview() -> Result<()> {
         let dest = tempdir()?;
         let out = tempdir()?;
         NoteService::restore_backup(&s.backup(out.path())?, dest.path())?;
+        Store::open_v3(dest.path())?.assert_direct_heads(&replay)?;
         let restored = NoteService::open(dest.path())?;
-        restored.store.assert_direct_heads(&replay)?;
+        let isolated = restored.history(None)?;
+        restored.store.assert_direct_heads(&isolated)?;
+        assert!(isolated.access.cross_ended.contains_key(&preview.record.id));
     }
+    Ok(())
+}
+
+#[test]
+fn cross_end_is_selective_and_permanent() -> Result<()> {
+    use libraline_core::memory::{DecisionChange, OwnerDecision};
+    for change in [
+        "source", "dep", "target", "withdraw", "replace", "stop", "lock", "restart",
+    ] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let mut f = cross_fixture(&s)?;
+        let x = f.preview(&s)?;
+        let first = s.approve_cross(&x)?;
+        let y = s.preview_cross(f.decision, f.third, f.c, "另一条".into(), None)?;
+        s.approve_cross(&y)?;
+        f.change(&s, f.to, Edit::Replace(f.b2, 0..0, "无关".into()))?;
+        f.change(&s, f.from, Edit::Rename("仅标题".into()))?;
+        assert_eq!(s.selectable_cross(f.target, f.b)?.len(), 1);
+        let previous = s.history(None)?;
+        let before = previous.note_revisions[&f.third];
+        let current = previous.access.decisions[&f.decision].last().unwrap();
+        match change {
+            "source" => {
+                f.change(&s, f.from, Edit::Replace(f.block, 0..0, "改".into()))?;
+                f.change(&s, f.from, Edit::Replace(f.block, 0..1, "".into()))?;
+            }
+            "dep" => f.change(&s, f.from, Edit::Replace(f.k, 0..0, "改".into()))?,
+            "target" => f.change(&s, f.to, Edit::Replace(f.b, 0..0, "改".into()))?,
+            "stop" => s.stop_cross(x.record.id)?,
+            "lock" => s.lock_access(),
+            "restart" => {
+                drop(s);
+                let reopened = NoteService::open(dir.path())?;
+                assert_eq!(reopened.history(None)?.access.cross_ended.len(), 2);
+                assert!(reopened.approve_cross(&x).is_err());
+                continue;
+            }
+            _ => {
+                s.decide(
+                    f.source,
+                    OwnerDecision {
+                        id: f.decision,
+                        previous: Some(current.version),
+                        generation: s.identity().generation,
+                        change: if change == "withdraw" {
+                            DecisionChange::Withdraw
+                        } else {
+                            DecisionChange::Confirm {
+                                source: f.block,
+                                revision: 1,
+                                dependencies: current.dependencies.clone(),
+                                summary: "替代".into(),
+                                scope: "客户端".into(),
+                            }
+                        },
+                    },
+                )?;
+            }
+        }
+        let after = s.history(None)?;
+        s.store.assert_direct_heads(&after)?;
+        assert!(
+            after.access.cross_ended.contains_key(&x.record.id),
+            "{change}"
+        );
+        if change != "lock" {
+            assert_eq!(s.approve_cross(&x)?, first)
+        }
+        assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+        let unaffected = matches!(change, "target" | "stop");
+        assert_eq!(!s.selectable_cross(f.third, f.c)?.is_empty(), unaffected);
+        if unaffected {
+            assert_eq!(after.note_revisions[&f.third], before)
+        }
+        s.store.rebuild_recall()?;
+        assert_eq!(after.seq, s.history(None)?.seq);
+        assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_expiry_failure_crash_and_clock_regression() -> Result<()> {
+    for mode in ["utc", "sleep", "rollback", "missing", "backwards", "crash"] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let f = cross_fixture(&s)?;
+        let clock = LeaseClock::default();
+        s.live.lock().unwrap().lease_clock = clock.clone();
+        let t = now() * 1_000_000_000;
+        let feed = |sample| clock.0.lock().unwrap().sample = Some(sample);
+        feed(Some((t, 100)));
+        let x = f.preview(&s)?;
+        s.approve_cross(&x)?;
+        assert_eq!(s.selectable_cross(f.target, f.b)?.len(), 1);
+        feed(Some((t + 1, 110)));
+        assert!(x.lease.valid());
+        let duration = 1_800_000_000_000;
+        feed(match mode {
+            "utc" => Some((t + duration, 200)),
+            "sleep" => Some((t + 2, 100 + duration)),
+            "missing" => None,
+            "backwards" => Some((t + 2, 105)),
+            _ => Some((t, 201)),
+        });
+        s.live.lock().unwrap().fail_end = true;
+        assert!(s.flush_expired().is_err());
+        assert!(!x.lease.valid());
+        assert!(s.live.lock().unwrap().cross.is_empty());
+        assert!(s.store.history(None)?.access.cross_ended.is_empty());
+        feed(Some((t, 100)));
+        if mode == "crash" {
+            drop(s);
+            let reopened = NoteService::open(dir.path())?;
+            assert!(
+                reopened
+                    .history(None)?
+                    .access
+                    .cross_ended
+                    .contains_key(&x.record.id)
+            );
+            assert!(reopened.selectable_cross(f.target, f.b)?.is_empty());
+        } else {
+            s.live.lock().unwrap().fail_end = false;
+            s.flush_expired()?;
+            let seq = s.history(None)?.seq;
+            s.stop_cross(x.record.id)?;
+            assert_eq!(s.store.record(f.source, Event::EndCross(x.record.id))?, seq);
+            assert_eq!(s.history(None)?.seq, seq);
+            assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_descendants_cannot_be_republished_or_close_an_open_question() -> Result<()> {
+    check_descendants(false)?;
+    check_descendants(true)
+}
+
+fn check_descendants(failed_stop: bool) -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Propose, Report, Submission},
+        review::Action,
+        workflow::State,
+    };
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let mut f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    s.approve_cross(&x)?;
+    let peer = s.register_peer()?;
+    let mut g = s.preview(&peer, f.target, f.b)?.grant;
+    g.expires = x.record.expires;
+    g.clips.push(x.record.clip());
+    g.write = true;
+    let permit = || {
+        let lease = x.lease.clone();
+        Some(libraline_store::Permit {
+            deadline: Instant::now() + std::time::Duration::from_secs(60),
+            connected: Box::new(move || lease.valid()),
+        })
+    };
+    s.store
+        .record_until(f.target, Event::Approve(g.clone()), permit())?;
+    let vector = g.vector();
+    let mut ids = vec![];
+    for n in 0..5 {
+        let op_id = format!("{}.test{n}", g.id);
+        let submission = if n < 3 {
+            Submission::Propose(Propose {
+                block_id: f.b,
+                expected_rev: 1,
+                suggestion: "源摘要".into(),
+                next_step: "查看".into(),
+                op_id,
+                read_set: vector.clone(),
+                dependency_vector: vector.clone(),
+            })
+        } else {
+            Submission::Append(Append {
+                parent_block_id: f.b,
+                expected_rev: 1,
+                kind: if n == 3 {
+                    Report::Question
+                } else {
+                    Report::Result
+                },
+                text: "未决结果".into(),
+                op_id,
+                dependency_vector: vector.clone(),
+            })
+        };
+        let id = fresh()?;
+        s.store.record_until(
+            f.target,
+            Event::Submit(Box::new(libraline_core::collaboration::Child {
+                id,
+                revision: 1,
+                actor: g.actor,
+                grant: g.id,
+                task: g.task,
+                at: now(),
+                submission,
+                hash: String::new(),
+                stale_at_commit: false,
+            })),
+            permit(),
+        )?;
+        ids.push(id)
+    }
+    let h = s.history(None)?;
+    let target = f.target;
+    let card = |id| h.access.card(id, &h.versions[&target]).unwrap();
+    s.review(
+        f.target,
+        &card(ids[0]),
+        1,
+        Action::Accept,
+        "下游决定".into(),
+    )?;
+    s.review(f.target, &card(ids[1]), 1, Action::Reply, "下游答复".into())?;
+    let after = s.history(None)?;
+    let v = &after.versions[&f.target];
+    let accepted = after.access.card(ids[0], v).unwrap();
+    let decision = accepted.decision().unwrap().decision.unwrap();
+    use libraline_core::{memory::MemoryKind, workflow::Change};
+    let kind = || -> Result<_> {
+        Ok(s.owner_memory("下游决定")?
+            .into_iter()
+            .find(|r| r.decision == Some(decision))
+            .context("缺失下游决定")?
+            .kind)
+    };
+    assert_eq!(kind()?, MemoryKind::Current);
+    let reply = after.access.reviews[&ids[1]][0].reply.unwrap();
+    assert!(after.access.reply_clip(f.b, reply, v).is_none());
+    assert!(
+        s.share(f.target, &accepted, f.b2, 1, "再发".into())
+            .is_err()
+    );
+    assert!(
+        s.preview_cross(decision, f.third, f.c, "再发".into(), None)
+            .is_err()
+    );
+    assert!(
+        !after
+            .access
+            .candidates(f.target, v)
+            .iter()
+            .any(|c| c.identity.source == ids[4])
+    );
+    s.revoke(g.id)?;
+    assert!(s.history(None)?.access.handoff_items(f.b, v).is_empty());
+    let third = s.register_peer()?;
+    s.approve(s.preview(&third, f.third, f.c)?)?;
+    let pause = |change| {
+        s.transition(
+            f.third,
+            f.c,
+            s.history(None)?.note_revisions[&f.third],
+            change,
+            "独立任务".into(),
+        )
+    };
+    let healthy = pause(Change::Pause)?;
+    assert!(
+        healthy
+            .access
+            .current_decision(
+                decision,
+                s.identity().generation,
+                &healthy.versions[&target]
+            )
+            .is_some()
+    );
+    if failed_stop {
+        s.live.lock().unwrap().fail_end = true;
+        assert!(s.stop_cross(x.record.id).is_err());
+        let pending = pause(Change::Resume)?;
+        assert!(
+            pending
+                .access
+                .current_decision(
+                    decision,
+                    s.identity().generation,
+                    &pending.versions[&target]
+                )
+                .is_none()
+        );
+        assert!(
+            pending
+                .access
+                .card(ids[2], &pending.versions[&target])
+                .unwrap()
+                .stale
+        );
+        assert_eq!(kind()?, MemoryKind::History);
+        s.live.lock().unwrap().fail_end = false;
+    }
+    f.change(&s, f.from, Edit::Replace(f.k, 0..0, "改".into()))?;
+    let end = s.history(None)?;
+    let v = &end.versions[&f.target];
+    assert!(end.access.card(ids[2], v).unwrap().stale);
+    assert!(
+        end.access
+            .current_decision(decision, s.identity().generation, v)
+            .is_none()
+    );
+    assert!(
+        s.review(f.target, &card(ids[2]), 1, Action::Accept, "晚到".into())
+            .is_err()
+    );
+    assert_eq!(end.access.state(f.b, v), State::Question);
+    Ok(())
+}
+
+#[test]
+fn cross_revocation_drops_live_before_waiting_for_delivery() -> Result<()> {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+    let dir = tempdir()?;
+    let s = Arc::new(NoteService::create(dir.path())?);
+    let f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    s.approve_cross(&x)?;
+    let id = x.record.id;
+    let gate = Arc::new(Barrier::new(2));
+    let (send, recv) = mpsc::channel();
+    let locked = {
+        let s = s.clone();
+        let gate = gate.clone();
+        std::thread::spawn(move || {
+            s.store.with_committed(|h| {
+                assert!(!h.access.cross_ended.contains_key(&id));
+                gate.wait();
+                recv.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+        })
+    };
+    gate.wait();
+    let end = {
+        let s = s.clone();
+        std::thread::spawn(move || s.stop_cross(id))
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(live) = s.live.try_lock()
+            && live.pending.contains_key(&id)
+        {
+            assert!(!live.cross.contains_key(&id));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now()
+    }
+    send.send(())?;
+    locked.join().unwrap()?;
+    end.join().unwrap()?;
+    assert!(!x.lease.valid());
+    let y = f.preview(&s)?;
+    s.approve_cross(&y)?;
+    s.stop_cross(y.record.id)?;
+    s.store
+        .with_committed(|h| assert_eq!(h.access.cross_ended.len(), 2))?;
+    Ok(())
+}
+
+#[test]
+fn cross_expiry_observed_on_unrelated_writes() -> Result<()> {
+    for (body, approved) in [(false, false), (false, true), (true, true)] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let mut f = cross_fixture(&s)?;
+        let clock = LeaseClock::default();
+        s.live.lock().unwrap().lease_clock = clock.clone();
+        let t = now() * 1_000_000_000;
+        let feed = |utc, ticks| clock.0.lock().unwrap().sample = Some(Some((utc, ticks)));
+        feed(t, 100);
+        let x = f.preview(&s)?;
+        if approved {
+            s.approve_cross(&x)?;
+        }
+        feed(t + 1_800_000_000_000, 200);
+        if body {
+            f.change(&s, f.to, Edit::Replace(f.b2, 0..0, "旁支".into()))?;
+        } else {
+            s.schedule(
+                f.third,
+                libraline_core::access::Schedule {
+                    task: f.c,
+                    revision: 1,
+                    previous: None,
+                    day: Some("2028-02-29".parse()?),
+                },
+            )?;
+        }
+        feed(t + 1, 300);
+        if !approved {
+            assert!(s.approve_cross(&x).is_err());
+            assert!(s.history(None)?.access.cross.is_empty());
+            continue;
+        }
+        assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+        assert!(
+            s.history(None)?
+                .access
+                .cross_ended
+                .contains_key(&x.record.id)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_failed_stop_keeps_other_target_available() -> Result<()> {
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    s.approve_cross(&x)?;
+    let y = s.preview_cross(f.decision, f.third, f.c, "独立".into(), None)?;
+    s.approve_cross(&y)?;
+    let before = s.selectable_cross(f.third, f.c)?;
+    assert_eq!(before.len(), 1);
+    s.live.lock().unwrap().fail_end = true;
+    assert!(s.stop_cross(x.record.id).is_err());
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    assert_eq!(s.selectable_cross(f.third, f.c)?, before);
+    s.preview_cross(f.decision, f.third, f.c, "新版".into(), Some(y.record.id))?;
+    s.live.lock().unwrap().fail_end = false;
+    s.flush_expired()?;
+    assert_eq!(s.selectable_cross(f.third, f.c)?, before);
+    Ok(())
+}
+
+#[test]
+fn cross_rollback_preserves_high_water_across_missing_samples() -> Result<()> {
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let f = cross_fixture(&s)?;
+    let clock = LeaseClock::default();
+    s.live.lock().unwrap().lease_clock = clock.clone();
+    let t = now() * 1_000_000_000;
+    let feed = |sample| clock.0.lock().unwrap().sample = Some(sample);
+    feed(Some((t + 5, 100)));
+    let x = f.preview(&s)?;
+    for sample in [
+        None,
+        Some((t, 105)),
+        Some((t, 106)),
+        Some((t + 6, 101)),
+        Some((t + 5, 107)),
+    ] {
+        feed(sample);
+        assert!(f.preview(&s).is_err());
+    }
+    feed(Some((t + 7, 108)));
+    assert!(s.approve_cross(&x).is_err());
+    s.approve_cross(&f.preview(&s)?)?;
+    Ok(())
+}
+
+#[test]
+fn cross_index_loss_freezes_even_after_an_unrelated_save() -> Result<()> {
+    let dir = tempdir()?;
+    let s = NoteService::create(dir.path())?;
+    let mut f = cross_fixture(&s)?;
+    let x = f.preview(&s)?;
+    s.approve_cross(&x)?;
+    s.store.remove_projection_row()?;
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    f.change(&s, f.to, Edit::Replace(f.b2, 0..0, "旁支".into()))?;
+    s.schedule(
+        f.third,
+        libraline_core::access::Schedule {
+            task: f.c,
+            revision: 1,
+            previous: None,
+            day: Some("2028-02-29".parse()?),
+        },
+    )?;
+    assert!(s.history(None)?.recall.is_none());
+    assert!(s.owner_memory("").is_err());
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    s.rebuild_recall()?;
+    assert_eq!(s.selectable_cross(f.target, f.b)?.len(), 1);
+    s.store.clear_recall()?;
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    f.change(&s, f.to, Edit::Replace(f.b2, 0..0, "无关".into()))?;
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
+    assert!(s.history(None)?.access.frozen.contains(&x.record.id));
+    s.stop_cross(x.record.id)?;
+    s.rebuild_recall()?;
+    assert!(s.selectable_cross(f.target, f.b)?.is_empty());
     Ok(())
 }

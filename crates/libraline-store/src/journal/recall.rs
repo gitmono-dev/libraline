@@ -81,6 +81,14 @@ impl Store {
         Ok(())
     }
     #[cfg(any(test, feature = "test-support"))]
+    pub fn remove_projection_row(&self) -> Result<()> {
+        let _exclusive = self.delivery.lock().unwrap();
+        let tx = self.database()?.begin_write()?;
+        tx.open_table(INDEX)?.remove("index")?;
+        tx.commit()?;
+        Ok(())
+    }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn clear_recall(&self) -> Result<()> {
         let _exclusive = self.delivery.lock().unwrap();
         let tx = self.database()?.begin_write()?;
@@ -262,12 +270,6 @@ impl History {
         ensure!(stored.value() == encode(&expected)?, "INDEX_STALE");
         Ok(false)
     }
-    pub(super) fn advance_event(&self, tx: &redb::WriteTransaction, generation: Id) -> Result<()> {
-        if intact(tx, generation, self.seq - 1).unwrap_or(false) {
-            write_owner(tx, &cache(self, generation)?)?;
-        }
-        put(tx, INDEX, "index", &self.expected())
-    }
 }
 
 impl Store {
@@ -292,6 +294,7 @@ impl Store {
             write_owner(&w, &expected)?;
             w.commit()?;
         }
+        h.cross_ready = true;
         freeze(&mut h);
         let mut ranked = MemoryBuilder::build(&h, generation)
             .rows

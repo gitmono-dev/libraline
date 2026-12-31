@@ -24,13 +24,20 @@ impl NoteService {
     pub fn open(dir: &Path) -> Result<Self> {
         let store = Store::open_v3(dir)?;
         let mut live = policy::Live::default();
-        live.previous
-            .extend(store.history(None)?.snapshot.owners.keys());
-        Ok(Self {
+        let history = store.history(None)?;
+        live.previous.extend(history.snapshot.owners.keys());
+        for (&id, (_, x)) in &history.access.cross {
+            if !history.access.cross_ended.contains_key(&id) {
+                live.pending.insert(id, x.source);
+            }
+        }
+        let service = Self {
             notifications: Default::default(),
             live: std::sync::Mutex::new(live),
             store,
-        })
+        };
+        let _ = service.flush_expired();
+        Ok(service)
     }
     pub fn listen(&self) -> async_channel::Receiver<()> {
         let (tx, rx) = async_channel::bounded(1);
@@ -46,6 +53,7 @@ impl NoteService {
         self.store.identity()
     }
     pub fn history(&self, as_of: Option<u64>) -> Result<History> {
+        let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         let mut h = self.store.history(as_of)?;
         live.freeze(&mut h);
@@ -53,6 +61,7 @@ impl NoteService {
     }
     /// Local owner search only. Intentionally absent from peer and MCP APIs.
     pub fn owner_memory(&self, query: &str) -> Result<Vec<libraline_core::memory::MemoryRow>> {
+        let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         self.store.owner_memory(
             |history| {
@@ -70,6 +79,7 @@ impl NoteService {
         doc: libraline_core::Id,
         source: libraline_core::candidate::Suppression,
     ) -> Result<()> {
+        let _ = self.flush_expired();
         self.store
             .record(doc, libraline_core::access::Event::Suppress(source))?;
         self.changed();
@@ -81,9 +91,11 @@ impl NoteService {
         Ok(req)
     }
     pub fn submit(&self, request: Request) -> Result<Ticket> {
+        let _ = self.flush_expired();
         self.store.submit(request)
     }
     pub fn confirm(&self, request: &Request) -> Result<Option<Receipt>> {
+        let _ = self.flush_expired();
         self.store.confirm(request)
     }
     pub fn recover(&mut self) -> Result<Option<(Option<u64>, Receipt)>> {
@@ -95,12 +107,15 @@ impl NoteService {
 
 impl NoteService {
     pub fn receipt(&self, id: libraline_core::Id) -> Result<Option<Receipt>> {
+        let _ = self.flush_expired();
         self.store.receipt(id)
     }
     pub fn snapshot(&self) -> Result<libraline_store::Snapshot> {
+        let _ = self.flush_expired();
         self.store.snapshot()
     }
     pub fn targets(&self) -> Result<std::collections::BTreeSet<libraline_core::graph::Target>> {
+        let _ = self.flush_expired();
         self.store.targets()
     }
     pub fn poll(&self, ticket: &Ticket) -> Option<Result<Receipt>> {
@@ -110,6 +125,7 @@ impl NoteService {
         self.store.stopped()
     }
     pub fn backup(&self, dir: &Path) -> Result<std::path::PathBuf> {
+        let _ = self.flush_expired();
         self.store.backup(dir)
     }
     pub fn export_markdown(
@@ -117,6 +133,7 @@ impl NoteService {
         id: libraline_core::Id,
         dir: &Path,
     ) -> Result<std::path::PathBuf> {
+        let _ = self.flush_expired();
         self.store.export_markdown(id, dir)
     }
     pub fn restore_backup(file: &Path, dir: &Path) -> Result<std::path::PathBuf> {

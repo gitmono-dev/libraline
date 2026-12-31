@@ -332,7 +332,8 @@ impl Access {
                     && !self.candidates.suppressed.contains(&id)
                     && self.children.get(&id).is_none_or(|child| {
                         let grant = &self.grants[&child.grant];
-                        !child.stale(grant, v)
+                        !self.cross_derived(v, &grant.clips)
+                            && !child.stale(grant, v)
                             && self.restrictions(v, &grant.clips).is_disjoint(&self.frozen)
                     })
             })

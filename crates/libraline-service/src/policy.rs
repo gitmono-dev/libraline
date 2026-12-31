@@ -43,8 +43,11 @@ pub(crate) struct Live {
     pub(crate) previous: std::collections::BTreeSet<Id>,
     checked: Option<u64>,
     shares: std::collections::BTreeSet<Id>,
+    cross: BTreeMap<Id, (Id, Lease)>,
+    pub(crate) pending: BTreeMap<Id, Id>,
+    lease_clock: LeaseClock,
     #[cfg(test)]
-    cross: BTreeMap<Id, Instant>,
+    fail_end: bool,
     peers: BTreeMap<Id, Binding>,
     last: u64,
     #[cfg(test)]
@@ -53,6 +56,13 @@ pub(crate) struct Live {
 impl Live {
     pub(crate) fn freeze(&self, h: &mut History) {
         h.access.candidates.frozen.extend(&self.previous);
+        h.access.frozen.extend(
+            h.access
+                .cross
+                .keys()
+                .copied()
+                .filter(|id| self.cross.get(id).is_none_or(|(_, l)| !l.valid()) || !h.cross_ready),
+        );
         h.access.frozen.extend(
             h.access
                 .shares
@@ -72,6 +82,7 @@ impl Live {
         now()
     }
     fn tick(&mut self) -> u64 {
+        self.expire();
         let t = self.time();
         if t < self.last {
             self.peers.clear()
@@ -156,8 +167,11 @@ impl NoteService {
         let mut live = self.live.lock().unwrap();
         live.peers.clear();
         live.scope = Arc::new(());
-        #[cfg(test)]
-        live.cross.clear();
+        for id in live.cross.keys().copied().collect::<Vec<_>>() {
+            live.stop_cross(id)
+        }
+        drop(live);
+        let _ = self.flush_expired();
     }
     pub fn register_peer(&self) -> Result<Peer> {
         let mut live = self.live.lock().unwrap();
@@ -196,6 +210,7 @@ impl NoteService {
         }
     }
     pub fn preview(&self, p: &Peer, doc: Id, task: Id) -> Result<Preview> {
+        let _ = self.flush_expired();
         let h = self.store.history(None)?;
         let d = h.snapshot.docs.get(&doc).context("请先保存")?;
         let v = &h.versions[&doc];
@@ -245,6 +260,7 @@ impl NoteService {
         })
     }
     pub fn approve(&self, preview: Preview) -> Result<Id> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         let t = live.tick();
         let g = preview.grant;
@@ -294,10 +310,10 @@ impl NoteService {
         Ok(g.id)
     }
     pub fn revoke(&self, id: Id) -> Result<()> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         live.scope = Arc::new(());
-        #[cfg(test)]
-        live.cross.clear();
+
         live.peers.retain(|_, b| b.grant != Some(id));
         let h = self.store.history(None)?;
         let g = h.access.grants.get(&id).context("找不到委派")?;
@@ -390,6 +406,7 @@ impl NoteService {
         p: &Peer,
         submission: libraline_core::collaboration::Submission,
     ) -> Result<Id> {
+        let _ = self.flush_expired();
         use libraline_core::collaboration::Child;
         let mut live = self.live.lock().unwrap();
         let at = live.tick();
@@ -440,7 +457,7 @@ impl NoteService {
             .record_until(g.document, Event::Submit(Box::new(child)), Some(deadline))?;
         self.changed();
         let receipt = self
-            .audit(g.generation, g.actor, &op)?
+            .lookup_receipt(g.generation, g.actor, &op)?
             .context("STORE_UNAVAILABLE")?;
         live.tick();
         ensure!(live.find(p).is_some(), "NOT_FOUND_OR_FORBIDDEN");
@@ -448,6 +465,15 @@ impl NoteService {
     }
     /// Owner-only lookup after a lost response. Never remints an agent lease.
     pub fn audit(
+        &self,
+        generation: Id,
+        actor: Id,
+        op: &str,
+    ) -> Result<Option<libraline_core::collaboration::Child>> {
+        let _ = self.flush_expired();
+        self.lookup_receipt(generation, actor, op)
+    }
+    fn lookup_receipt(
         &self,
         generation: Id,
         actor: Id,
@@ -471,6 +497,7 @@ impl NoteService {
         target_rev: u64,
         summary: String,
     ) -> Result<Id> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         let id = fresh()?;
         let s = libraline_core::memory::Share {
@@ -497,6 +524,7 @@ impl NoteService {
         Ok(id)
     }
     pub fn schedule(&self, doc: Id, change: libraline_core::access::Schedule) -> Result<()> {
+        let _ = self.flush_expired();
         self.store.record(doc, Event::Schedule(change))?;
         self.changed();
         Ok(())
@@ -505,6 +533,7 @@ impl NoteService {
         self.live.lock().unwrap().shares.contains(&id)
     }
     pub fn unshare(&self, doc: Id, id: Id) -> Result<()> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         live.shares.remove(&id);
         live.checked = None;
@@ -513,6 +542,7 @@ impl NoteService {
         Ok(())
     }
     pub fn rebuild_recall(&self) -> Result<()> {
+        let _ = self.flush_expired();
         self.store.rebuild_recall()?;
         self.changed();
         Ok(())
@@ -525,6 +555,7 @@ impl NoteService {
         change: libraline_core::workflow::Change,
         reason: String,
     ) -> Result<libraline_store::journal::History> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         let seq = self.store.record(
             doc,
@@ -537,7 +568,11 @@ impl NoteService {
             }),
         )?;
         self.changed();
-        let h = self.store.history(Some(seq))?;
+        let mut h = self.store.history(None)?;
+        if h.seq != seq {
+            h = self.store.history(Some(seq))?;
+        }
+        live.freeze(&mut h);
         live.peers
             .retain(|_, b| b.grant.is_none_or(|g| !h.access.ended.contains(&g)));
         Ok(h)
@@ -550,6 +585,7 @@ impl NoteService {
         action: libraline_core::review::Action,
         text: String,
     ) -> Result<u64> {
+        let _ = self.flush_expired();
         use libraline_core::review::{Action, Review};
         ensure!(card.allowed(action), "当前状态不允许此操作");
         let live = self.live.lock().unwrap();
@@ -585,7 +621,21 @@ impl NoteService {
             text,
             at: now(),
         };
-        let seq = self.store.record(doc, Event::Review(r))?;
+        let permit = if matches!(
+            action,
+            Action::Accept | Action::Replace | Action::Reply | Action::Changes
+        ) {
+            let h = self.store.history(None)?;
+            let grant = &h.access.grants[&h.access.children[&r.proposal].grant];
+            let leases = live.permits(&h, &grant.clips)?;
+            (!leases.is_empty()).then(|| libraline_store::Permit {
+                deadline: Instant::now() + std::time::Duration::from_secs(1800),
+                connected: Box::new(move || leases.iter().all(Lease::valid)),
+            })
+        } else {
+            None
+        };
+        let seq = self.store.record_until(doc, Event::Review(r), permit)?;
         self.changed();
         Ok(seq)
     }
@@ -594,6 +644,7 @@ impl NoteService {
 impl NoteService {
     /// Owner UI only. No peer operation accepts an owner event.
     pub fn decide(&self, doc: Id, command: libraline_core::memory::OwnerDecision) -> Result<u64> {
+        let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         if matches!(
             command.change,
@@ -633,6 +684,7 @@ struct CrossPreview {
     record: libraline_core::memory::Cross,
     scope: Arc<()>,
     start: Instant,
+    lease: Lease,
 }
 
 #[cfg(test)]
@@ -645,6 +697,7 @@ impl NoteService {
         summary: String,
         previous: Option<Id>,
     ) -> Result<CrossPreview> {
+        let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         let h = self.store.history(None)?;
         let generation = self.identity().generation;
@@ -654,7 +707,7 @@ impl NoteService {
             .get(&decision)
             .and_then(|chain| chain.last())
             .context("决定不存在")?;
-        let issued = now();
+        let (issued, start, epoch) = live.lease_clock.read().context("时钟不可用")?;
         let record = libraline_core::memory::Cross {
             id: fresh()?,
             generation,
@@ -674,6 +727,13 @@ impl NoteService {
         };
         ensure!(h.can_cross(&record, generation), "请核对来源和目标任务");
         Ok(CrossPreview {
+            lease: Lease {
+                clock: live.lease_clock.clone(),
+                epoch,
+                start,
+                expires: record.expires,
+                stopped: Default::default(),
+            },
             sealed: serde_json::to_vec(&record)?,
             record,
             scope: live.scope.clone(),
@@ -681,44 +741,236 @@ impl NoteService {
         })
     }
     fn approve_cross(&self, p: &CrossPreview) -> Result<u64> {
+        let _ = self.flush_expired();
         let mut live = self.live.lock().unwrap();
         ensure!(
             Arc::ptr_eq(&live.scope, &p.scope) && p.sealed == serde_json::to_vec(&p.record)?,
             "预览已关闭或内容改变"
         );
         let x = &p.record;
-        let issued = x.issued;
-        let expires = x.expires;
+        let existing = self.store.history(None)?.access.cross.contains_key(&x.id);
+        let prior = x
+            .previous
+            .map(|id| live.cross.get(&id).map(|(_, l)| l.clone()));
+        let lease = p.lease.clone();
         let seq = self.store.record_until(
             x.source,
             Event::Cross(Box::new(x.clone())),
             Some(libraline_store::Permit {
                 deadline: p.start + std::time::Duration::from_secs(1800),
-                connected: Box::new(move || (issued..expires).contains(&now())),
+                connected: Box::new(move || {
+                    lease.valid()
+                        && prior
+                            .as_ref()
+                            .is_none_or(|previous| previous.as_ref().is_some_and(Lease::valid))
+                }),
             }),
         )?;
-        if let Some(old) = x.previous {
-            live.cross.remove(&old);
+        if existing {
+            return Ok(seq);
         }
-        live.cross.entry(x.id).or_insert(p.start);
+        if let Some(old) = x.previous
+            && let Some((_, lease)) = live.cross.remove(&old)
+        {
+            lease.stop()
+        }
+        live.cross.insert(x.id, (x.source, p.lease.clone()));
         self.changed();
         Ok(seq)
     }
 
     fn selectable_cross(&self, target: Id, task: Id) -> Result<Vec<Clip>> {
+        let _ = self.flush_expired();
         let live = self.live.lock().unwrap();
         let h = self.store.history(None)?;
+        if !h.cross_ready {
+            return Ok(Vec::new());
+        }
         Ok(live
             .cross
             .iter()
-            .filter_map(|(id, start)| {
+            .filter_map(|(id, (_, lease))| {
                 let x = h.cross_current(*id, self.identity().generation)?;
                 (x.target == target
                     && x.task == task
                     && (x.issued..x.expires).contains(&now())
-                    && start.elapsed().as_secs() < 1800)
-                    .then(|| x.clip())
+                    && lease.valid())
+                .then(|| x.clip())
             })
             .collect())
+    }
+}
+
+// mach_continuous_time includes sleep. Never replace it with a wall-clock
+// fallback on unsupported systems.
+#[cfg(target_os = "macos")]
+fn continuous() -> Option<u64> {
+    #[repr(C)]
+    struct Timebase {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut Timebase) -> i32;
+        fn mach_continuous_time() -> u64;
+    }
+    let mut info = Timebase { numer: 0, denom: 0 };
+    // SAFETY: writable repr(C) mach_timebase_info_data_t, no retained pointer.
+    if unsafe { mach_timebase_info(&mut info) } != 0 || info.numer == 0 || info.denom == 0 {
+        return None;
+    }
+    // SAFETY: reads Darwin's continuous counter without arguments.
+    let ticks = unsafe { mach_continuous_time() };
+    u64::try_from(u128::from(ticks) * u128::from(info.numer) / u128::from(info.denom)).ok()
+}
+#[cfg(not(target_os = "macos"))]
+fn continuous() -> Option<u64> {
+    None
+}
+
+#[derive(Default)]
+struct ClockState {
+    last: Option<(u64, u64)>,
+    epoch: u64,
+    #[cfg(test)]
+    sample: Option<Option<(u64, u64)>>,
+}
+#[derive(Default, Clone)]
+struct LeaseClock(Arc<std::sync::Mutex<ClockState>>);
+impl LeaseClock {
+    fn read(&self) -> Option<(u64, u64, u64)> {
+        let mut state = self.0.lock().ok()?;
+        let system = || {
+            Some((
+                u64::try_from(
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .ok()?
+                        .as_nanos(),
+                )
+                .ok()?,
+                continuous()?,
+            ))
+        };
+        #[cfg(test)]
+        let value = state.sample.unwrap_or_else(system);
+        #[cfg(not(test))]
+        let value = system();
+        let bad = match (state.last, value) {
+            (_, None) => true,
+            (Some((a, b)), Some((utc, ticks))) => utc < a || ticks < b,
+            _ => false,
+        };
+        // Retain each independent high-water mark across outages and rollbacks.
+        if let Some((utc, ticks)) = value {
+            let (a, b) = state.last.unwrap_or_default();
+            state.last = Some((a.max(utc), b.max(ticks)));
+        }
+        if bad {
+            state.epoch = state.epoch.saturating_add(1);
+            return None;
+        }
+        let (utc, ticks) = value?;
+        Some((utc / 1_000_000_000, ticks, state.epoch))
+    }
+}
+#[derive(Clone)]
+struct Lease {
+    clock: LeaseClock,
+    epoch: u64,
+    start: u64,
+    expires: u64,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Lease {
+    fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release)
+    }
+    fn valid(&self) -> bool {
+        if !self.clock.read().is_some_and(|(utc, ticks, epoch)| {
+            epoch == self.epoch
+                && utc < self.expires
+                && ticks
+                    .checked_sub(self.start)
+                    .is_some_and(|elapsed| elapsed < 1_800_000_000_000)
+        }) {
+            self.stop()
+        }
+        !self.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+impl Live {
+    fn stop_cross(&mut self, id: Id) {
+        if let Some((source, lease)) = self.cross.remove(&id) {
+            lease.stop();
+            self.pending.insert(id, source);
+        }
+    }
+    fn expire(&mut self) {
+        // A preview can outlive a period with no approved edges.
+        let _ = self.lease_clock.read();
+        let ids = self
+            .cross
+            .iter()
+            .filter_map(|(id, (_, l))| (!l.valid()).then_some(*id))
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.stop_cross(id)
+        }
+    }
+    fn permits(&self, h: &History, clips: &[Clip]) -> Result<Vec<Lease>> {
+        clips
+            .iter()
+            .filter_map(|c| {
+                let (_, x) = h.access.cross.get(&c.block)?;
+                Some(
+                    self.cross
+                        .get(&x.id)
+                        .filter(|(_, l)| {
+                            h.cross_ready
+                                && l.valid()
+                                && h.cross_current(x.id, x.generation).is_some()
+                        })
+                        .map(|(_, l)| l.clone())
+                        .context("跨文档批准失效"),
+                )
+            })
+            .collect()
+    }
+}
+impl NoteService {
+    /// Never wait on the writer under the permission lock during termination.
+    pub fn flush_expired(&self) -> Result<()> {
+        let pending = {
+            let mut live = self.live.lock().unwrap();
+            live.expire();
+            live.pending.clone()
+        };
+        let mut failed = false;
+        for (id, source) in pending {
+            #[cfg(test)]
+            if self.live.lock().unwrap().fail_end {
+                failed = true;
+                continue;
+            }
+            if self.store.record(source, Event::EndCross(id)).is_err() {
+                failed = true;
+                continue;
+            }
+            self.live.lock().unwrap().pending.remove(&id);
+            self.changed();
+        }
+        ensure!(!failed, "已冻结，请重试写入终止记录");
+        Ok(())
+    }
+    pub fn stop_cross(&self, id: Id) -> Result<()> {
+        self.live.lock().unwrap().stop_cross(id);
+        let _ = self.flush_expired();
+        ensure!(
+            !self.live.lock().unwrap().pending.contains_key(&id),
+            "已冻结，请重试写入终止记录"
+        );
+        Ok(())
     }
 }
