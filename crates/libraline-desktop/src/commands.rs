@@ -11,6 +11,7 @@ pub(super) struct Palette {
     pub last: std::cell::Cell<Option<usize>>,
     pub evidence: bool,
     pub diary: bool,
+    split_available: bool,
     pub escape_armed: bool,
     pub index: usize,
     pub query: String,
@@ -118,6 +119,7 @@ impl Palette {
             .iter()
             .copied()
             .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary | Op::PickDay))
+            .filter(|(_, _, op)| self.split_available || !matches!(op, Op::Close | Op::Other))
             .filter(|(_, _, op)| {
                 self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
             })
@@ -209,6 +211,7 @@ impl Desktop {
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
             diary: self.daily.enabled && self.disk.store.is_some(),
+            split_available: self.daily.current.is_none() && self.tabs[self.tab].len() == 2,
             owner,
             anchor,
             evidence: self.repo_evidence,

@@ -570,7 +570,7 @@ impl Render for Desktop {
         let state = session.view(p.id).unwrap();
         let current = state.selection.and_then(|s| d.block(s.focus.block).ok());
         let kind = current.map(|b| &b.content.kind);
-        let split = self.tabs[self.tab].len() == 2;
+        let split = self.daily.current.is_none() && self.tabs[self.tab].len() == 2;
         let compact = !appearance::fits_pair(width);
         let panel_only = compact && self.repository.is_some() && self.field.is_none() && !p.marked;
         if panel_only && self.nav.is_none() && !self.panel_focus.is_focused(w) {

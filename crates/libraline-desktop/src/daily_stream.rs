@@ -251,7 +251,14 @@ impl Desktop {
         days.into_values().rev().collect()
     }
 
-    fn activate_row(&mut self, key: Key, doc: Option<Id>, w: &mut Window, cx: &mut Context<Self>) {
+    fn activate_row(
+        &mut self,
+        key: Key,
+        doc: Option<Id>,
+        row_y: f32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.daily.current.is_none()
             || self.daily.composing
             || self.daily.confirm.is_some()
@@ -285,7 +292,13 @@ impl Desktop {
                 return;
             }
             self.menu = None;
-            self.daily.flow.get_mut().caret = 0.;
+            // An unused date may disappear above this row. Keep the clicked
+            // body under the pointer while layout walks back to the new top.
+            let f = self.daily.flow.get_mut();
+            f.top = Some(key.1);
+            f.offset = -row_y;
+            f.anchor = None;
+            f.caret = 0.;
         }
         self.daily.engaged = true;
         self.daily.flow.get_mut().reading = false;
@@ -509,7 +522,7 @@ impl Desktop {
                 if !conflict {
                     body = body.on_mouse_down(
                         gpui_kit::MouseButton::Left,
-                        cx.listener(move |h, _, w, c| h.activate_row(day, id, w, c)),
+                        cx.listener(move |h, _, w, c| h.activate_row(day, id, y, w, c)),
                     );
                 }
             }

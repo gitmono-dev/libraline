@@ -6817,3 +6817,77 @@ fn daily_links_search_virtual_and_draft(cx: &mut TestAppContext) {
         && h.daily.current.unwrap().1 == target_date()
         && h.workspace.documents().count() == 1));
 }
+
+#[gpui::test]
+fn daily_navigation_click_below_gap(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 30, 3, false);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let gap = day - chrono::Duration::days(70);
+    let target = day - chrono::Duration::days(72);
+    let today = f.doc(cx);
+    let selector = &*format!("daily-{target}").leak();
+    f.daily_open(cx, gap);
+    let before = v.debug_bounds(selector).unwrap().origin;
+    v.simulate_click(before + gpui::point(px(43.), px(10.)), Default::default());
+    f.draw(cx);
+    f.draw(cx);
+    assert!(f.update(
+        cx,
+        |h, w, c| h.active().view.read(c).focus_handle(c).is_focused(w)
+            && !h.daily.flow.borrow().hidden
+    ));
+    assert!(f32::from(v.debug_bounds(selector).unwrap().origin.y - before.y).abs() <= 2.);
+    f.input(cx, "X");
+    let d = f.doc(cx);
+    assert_eq!(d.title, daily::title(target));
+    assert_eq!(d.blocks[0].content.body.plain(), "blXock0 日记24 🙂");
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.workspace.documents().count(), 30);
+        assert_eq!(h.resolve_day(h.daily.key(gap)), Ok(daily::Page::Empty));
+        assert_eq!(
+            h.workspace.documents().find(|d| d.id == today.id),
+            Some(&today)
+        );
+    });
+}
+
+#[gpui::test]
+fn daily_navigation_stream_controls(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 3, 3, false);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.keys(cx, "cmd-d cmd-,");
+    for blank in [false, true] {
+        if blank {
+            f.daily_open(cx, day - chrono::Duration::days(1));
+        }
+        assert!(f.update(cx, |h, _, _| h.daily.current.is_some()
+            && h.tabs[h.tab].len() == 2));
+        f.keys(cx, "cmd-/");
+        assert!(f.update(cx, |h, _, _| {
+            !h.field
+                .as_ref()
+                .unwrap()
+                .palette
+                .as_ref()
+                .unwrap()
+                .entries()
+                .iter()
+                .any(|(_, _, op)| matches!(op, Op::Close | Op::Other))
+        }));
+        f.keys(cx, "escape");
+        assert!(v.debug_bounds("关栏").is_none() && v.debug_bounds("① → ②").is_none());
+        let center = v.debug_bounds("分栏").unwrap().center();
+        v.simulate_click(center, Default::default());
+        f.draw(cx);
+        if blank {
+            assert!(
+                f.update(cx, |h, _, _| matches!(h.daily.confirm, Some((_, true)))
+                    && h.disk.confirm.is_none())
+            );
+            f.keys(cx, "escape");
+        } else {
+            assert!(f.update(cx, |h, _, _| h.daily.current.is_none() && h.side == 1));
+            f.keys(cx, "cmd-,");
+        }
+    }
+}
