@@ -76,6 +76,46 @@ impl<'a> Round<'a> {
         }
         Err(Failure::Unverified)
     }
+    // The helper is deliberately not discovered on PATH. Local acceptance
+    // builds pin a trusted artifact and an isolated synthetic source root.
+    pub(crate) fn facts(&self, args: &[&str]) -> Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::MetadataExt;
+        self.check()?;
+        if !self.selection.is_libra() {
+            return Err(Failure::Unsupported);
+        }
+        let (Some(exe), Some(digest), Some(root)) = (
+            option_env!("LL_FACTS_EXE"),
+            option_env!("LL_FACTS_SHA256"),
+            option_env!("LL_FACTS_FIXTURE"),
+        ) else {
+            return Err(Failure::Unsupported);
+        };
+        let exe = Path::new(exe);
+        if self.selection.root() != Path::new(root)
+            || !exe.is_absolute()
+            || exe.starts_with(root)
+            || exe.canonicalize().as_deref().ok() != Some(exe)
+        {
+            return Err(Failure::Denied);
+        }
+        let mut file = std::fs::File::open(exe).map_err(|_| Failure::Unavailable)?;
+        let m = file.metadata().map_err(|_| Failure::Unavailable)?;
+        if !m.is_file() || m.nlink() != 1 || m.mode() & 0o022 != 0 || m.len() > 256 * 1024 * 1024 {
+            return Err(Failure::Denied);
+        }
+        let mut h = Sha256::new();
+        std::io::copy(&mut file, &mut h).map_err(|_| Failure::Unavailable)?;
+        if format!("{:x}", h.finalize()) != digest {
+            return Err(Failure::Unsupported);
+        }
+        self.run(
+            exe,
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            CALL,
+        )
+    }
     pub(crate) fn git(&self, args: &[OsString]) -> Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         self.check()?;

@@ -37,3 +37,13 @@ python3 -B probe.py
 ### 首轮反馈复验
 
 [新增一次观测](../tests/fixtures/evidence/observation.txt) 记录子命令退出码和逐仓前后 SHA-256。脚本整体为 0。第一对 A 属于导入前，其后依次为导入后的 A、B 和同内容的独立副本 C。禁读 log 返回 128。两次 config 依次为 get 与带空默认值的查询。两次成功 agent 依次为 session show 与 checkpoint list。每轮重新生成仓身份、提交时间和采集 ID，仅在同一轮内比较摘要。旧格式以真实 checkpoint 页变换出 schema_version=0 和缺失版本/游标的两个合成负例，同一分页检查拒绝两者，不代表已经读取旧仓。前文日志计数对应此前两次运行，不含本次。
+
+## LL-39 · redb 限定复测
+
+2026-12-31 UTC。用户另行授权 Libra 上游 RFO-01 仅做 redb 只读入口。LL-34 的安装版调查保留原样。该入口使用 Libra 基线 797ba1a119885517200bae8cd44ebbc300b69fe5、仅 storage-redb、redb 5.0.1、macOS arm64 和协议 v1。它是隔离验收使用的独立 example。常规构建关闭 Libra 读取，不寻找 PATH 或启动常规 Libra。普通 Git 与本地 Note 不依赖该入口。
+
+- F1 仅在编译时一起固定 LL_FACTS_EXE 绝对路径、LL_FACTS_SHA256 程序摘要、LL_FACTS_FIXTURE 隔离合成仓根时启用。本人仍须显式选中该目录。核验原生 repo-rb06、blake3、已终结的同代双库和每次请求回显。未授权用户库、外部对象库与链接工作树不在许可内。
+- F2/F6 两个完整提交 ID 和整体文件变化可用。合成仓由上游原生 redb 初始化器预置，generation 1，基础文件 policy 两版，固定两端 13e6f533834c82a53476b6c46fa48724793647a3790ac9f238a1943788b3200d 和 0657841988601cac8bfdcf48a4c6fe7649677027a53c392db8d4b365288b56b7。核对真实进程返回的有序父、原路径字节、模式和两侧对象 ID。损坏、错仓、错类型及缺库拒绝。支持松散对象，整树最多 100 项变化。行级、pack、工作区状态、历史列表、Change 修订与 Operation 因果都未开放。amend、rebase 和隐藏版测试仅为合成降级检查，不从历史猜测第二版。
+- F5 不接受分页游标，不承诺全集和同步。201 条同秒记录仅在 redb 采集样本验证有序首 100 条。F7 未启用。未实测的用户仓组合保持关闭。
+
+在上述隔离环境内提供 LL_BASE 和 LL_TIP 两个真值，执行 cargo test --locked --offline -p libraline-adapter real_redb_commit_and_diff -- --ignored。该实测与普通工作区全套测试分列。上游候选程序 SHA-256 为 8622b9cc9062f12a8db9ee1db2ae7d6ad2785d5a9c3cea85777176066e4f9407。首轮首屏实测与每次查询前后清单核对详见上游 RFO-01。禁止将本次许可用于真实用户仓。

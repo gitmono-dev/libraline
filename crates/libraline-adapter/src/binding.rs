@@ -158,16 +158,18 @@ impl Selection {
         use libraline_core::{Entropy, System};
         let id = Id::encode(System.bytes().map_err(|_| Failure::Unavailable)?);
         let generation = std::num::NonZeroU64::MIN;
-        let algorithm = crate::reader::Round::start(&self)?.describe()?;
-        if self.libra {
-            return Err(Failure::Unsupported);
-        }
+        let round = crate::reader::Round::start(&self)?;
+        let (provider, algorithm) = if self.libra {
+            crate::libra::identify(&round)?
+        } else {
+            (Provider::Git, round.describe()?)
+        };
         Ok(Bound {
             selection: self,
             binding: Binding {
                 id,
                 generation,
-                provider: Provider::Git,
+                provider,
                 worktree: None,
                 algorithm,
             },
