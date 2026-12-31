@@ -1,0 +1,349 @@
+//! Only typed operations inside this crate can reach the runner.
+use crate::{Failure, Result, binding::Selection};
+use std::{
+    ffi::OsString,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: usize = 2 * 1024 * 1024;
+const CALL: Duration = Duration::from_secs(5);
+const ROUND: Duration = Duration::from_secs(15);
+const PROFILE: &str = r#"
+(version 1)
+(allow default)
+(deny network*)
+(deny file-read-data)
+(allow file-read-data (literal "/") (literal (param "EXE"))
+ (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")
+ (literal "/dev/null") (literal "/dev/urandom")
+ (subpath (param "HOME")) (subpath (param "ROOT")))
+(deny file-write*)
+(allow file-write* (subpath (param "HOME")) (literal "/dev/null"))
+(deny process-exec)
+(allow process-exec (literal (param "EXE")))
+(deny process-fork)
+"#;
+
+pub struct Round<'a> {
+    selection: &'a Selection,
+    deadline: Instant,
+    pages: u8,
+}
+impl<'a> Round<'a> {
+    pub fn start(selection: &'a Selection) -> Result<Self> {
+        selection.check()?;
+        Ok(Self {
+            selection,
+            deadline: Instant::now() + ROUND,
+            pages: 0,
+        })
+    }
+    pub fn check(&self) -> Result<()> {
+        if Instant::now() >= self.deadline {
+            return Err(Failure::Expired);
+        }
+        self.selection.check()
+    }
+    pub fn page(&mut self, count: usize) -> Result<()> {
+        self.check()?;
+        if self.pages >= 10 || count == 0 || count > 100 {
+            return Err(Failure::Incomplete);
+        }
+        self.pages += 1;
+        Ok(())
+    }
+    pub fn describe(&self) -> Result<libraline_core::evidence::Algorithm> {
+        use libraline_core::evidence::Algorithm;
+        let identity = self.git(&[
+            "rev-parse".into(),
+            "--show-toplevel".into(),
+            "--absolute-git-dir".into(),
+            "--show-object-format".into(),
+        ])?;
+        let root = self.selection.root().to_str().ok_or(Failure::Unsupported)?;
+        for (name, algo) in [("sha1", Algorithm::Sha1), ("sha256", Algorithm::Sha256)] {
+            if identity == format!("{root}\n{root}/.git\n{name}\n").as_bytes() {
+                return Ok(algo);
+            }
+        }
+        Err(Failure::Unverified)
+    }
+    pub(crate) fn git(&self, args: &[OsString]) -> Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        self.check()?;
+        if self.selection.is_libra() {
+            return Err(Failure::Unsupported);
+        }
+        let path = Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git");
+        let mut file = std::fs::File::open(path).map_err(|_| Failure::Unavailable)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(|_| Failure::Unavailable)?;
+        if format!("{:x}", hash.finalize())
+            != "5a2701e55d3e440d1dea1ede8a5444eebdcd238fc620f205fe2b7b43269ddc65"
+        {
+            return Err(Failure::Unsupported);
+        }
+        let mut fixed = vec![
+            "--no-pager".into(),
+            "--no-optional-locks".into(),
+            "-c".into(),
+            "core.fsmonitor=false".into(),
+            "-c".into(),
+            "core.hooksPath=/dev/null".into(),
+        ];
+        fixed.extend_from_slice(args);
+        self.run(path, &fixed, CALL)
+    }
+}
+
+fn collect(mut pipe: impl Read, total: Arc<AtomicUsize>) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut bytes = [0; 16384];
+    loop {
+        let n = pipe.read(&mut bytes).map_err(|_| Failure::Unavailable)?;
+        if n == 0 {
+            return Ok(out);
+        }
+        if total.fetch_add(n, Ordering::Relaxed) + n > LIMIT {
+            return Err(Failure::Incomplete);
+        }
+        out.extend_from_slice(&bytes[..n]);
+    }
+}
+
+impl Round<'_> {
+    fn run(&self, exe: &Path, args: &[OsString], limit: Duration) -> Result<Vec<u8>> {
+        if !cfg!(target_os = "macos") {
+            return Err(Failure::Unsupported);
+        }
+        let until = self.deadline.min(Instant::now() + limit.min(CALL));
+        self.check()?;
+        if Path::new("/private/tmp").starts_with(self.selection.root()) {
+            return Err(Failure::Denied);
+        }
+        let scratch = tempfile::Builder::new()
+            .prefix("ll-reader-")
+            .tempdir_in("/private/tmp")
+            .map_err(|_| Failure::Unavailable)?;
+        let home = scratch.path();
+        if home.starts_with(self.selection.root()) {
+            return Err(Failure::Denied);
+        }
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.current_dir(self.selection.root())
+            .env_clear()
+            .env("HOME", home)
+            .env("TMPDIR", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .env("GIT_PAGER", "")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_ATTR_NOSYSTEM", "1");
+        for (name, path) in [
+            ("HOME", home),
+            ("ROOT", self.selection.root()),
+            ("EXE", exe),
+        ] {
+            let mut arg = OsString::from(name);
+            arg.push("=");
+            arg.push(path);
+            cmd.arg("-D").arg(arg);
+        }
+        self.check()?;
+        let mut child = cmd
+            .args(["-p", PROFILE])
+            .arg(exe)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| Failure::Unavailable)?;
+        let total = Arc::new(AtomicUsize::new(0));
+        let stdout = child.stdout.take().ok_or(Failure::Unavailable)?;
+        let stderr = child.stderr.take().ok_or(Failure::Unavailable)?;
+        let a = total.clone();
+        let b = total.clone();
+        let out = thread::spawn(move || collect(stdout, a));
+        let err = thread::spawn(move || collect(stderr, b));
+        let result = loop {
+            if total.load(Ordering::Relaxed) > LIMIT {
+                break Err(Failure::Incomplete);
+            }
+            if Instant::now() >= until {
+                break Err(Failure::Expired);
+            }
+            if let Err(e) = self.selection.check() {
+                break Err(e);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => thread::sleep(Duration::from_millis(5)),
+                Err(_) => break Err(Failure::Unavailable),
+            }
+        };
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let output = out.join();
+        let errors = err.join();
+        let status = result?;
+        let bytes = output.map_err(|_| Failure::Unavailable)??;
+        let diag = errors.map_err(|_| Failure::Unavailable)??;
+        self.check()?;
+        if !status.success() || !diag.is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        Ok(bytes)
+    }
+}
+
+/// Parse a provider's typed envelope. The data type must use named
+/// fields (never Value) so duplicate required fields cannot be hidden.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<T> {
+    ok: bool,
+    command: String,
+    exit_code: i64,
+    data: T,
+}
+pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8], command: &str) -> Result<T> {
+    if bytes.len() > LIMIT {
+        return Err(Failure::Incomplete);
+    }
+    let reply: Envelope<T> = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+    if !reply.ok || reply.command != command || reply.exit_code != 0 {
+        return Err(Failure::Invalid);
+    }
+    Ok(reply.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binding::Scope;
+    use libraline_core::{Id, evidence::Anchor};
+    use std::fs;
+    use std::num::NonZeroU64;
+    #[test]
+    fn typed_envelope_rejects_duplicate_mismatched_and_oversize() {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Data {
+            repo: String,
+        }
+        let s = r#"{"command":"read","ok":true,"exit_code":0,"data":{"repo":"A"}}"#;
+        assert_eq!(decode::<Data>(s.as_bytes(), "read").unwrap().repo, "A");
+        for bad in [
+            s.replace("read", "other"),
+            s.replace("true", "true,\"ok\":true"),
+            s.replace("\"A\"", "\"A\",\"repo\":\"B\""),
+            s.replace("repo", "unknown"),
+            s.replace('0', "1"),
+        ] {
+            assert!(decode::<Data>(bad.as_bytes(), "read").is_err())
+        }
+        assert!(decode::<Data>(&vec![0; LIMIT + 1], "read").is_err())
+    }
+
+    #[test]
+    fn isolated_runner_checks_limits_and_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        fs::create_dir_all(root.join(".git/objects/info")).unwrap();
+        fs::write(root.join("file"), "ok").unwrap();
+        fs::write(base.join("private"), "unrelated").unwrap();
+        let scope = Scope {
+            workspace_generation: Id::encode([1; 12]),
+            task: Anchor {
+                document: Id::encode([2; 12]),
+                block: Id::encode([3; 12]),
+                revision: NonZeroU64::MIN,
+            },
+            request: 1,
+            evidence_version: 0,
+        };
+        let (s, c) = Selection::choose(&root, false, scope).unwrap();
+        // Use a minimal, valid empty Git checkout, no init hooks or shell.
+        fs::create_dir(root.join(".git/refs")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let bound = s.bind().unwrap();
+        let mut other = bound.binding().clone();
+        other.generation = std::num::NonZeroU64::new(2).unwrap();
+        assert_eq!(bound.check_provider(&other), Err(Failure::Changed));
+        let mut r = Round::start(bound.selection()).unwrap();
+        assert_eq!(r.describe(), Ok(libraline_core::evidence::Algorithm::Sha1));
+        assert_eq!(
+            r.run(Path::new("/bin/cat"), &["file".into()], CALL)
+                .unwrap(),
+            b"ok"
+        );
+        assert!(
+            r.run(Path::new("/bin/cat"), &["../private".into()], CALL)
+                .is_err()
+        );
+        assert!(
+            r.run(Path::new("/usr/bin/touch"), &["file2".into()], CALL)
+                .is_err()
+        );
+        assert!(
+            r.run(Path::new("/bin/cat"), &["/private/etc/hosts".into()], CALL)
+                .is_err()
+        );
+        for header in ["include", r#"INCLUDEIf "gitdir:*""#] {
+            fs::write(
+                root.join(".git/config"),
+                format!("[{header}]\n path = /private/etc/hosts\n"),
+            )
+            .unwrap();
+            assert_eq!(r.describe(), Err(Failure::Changed));
+        }
+        fs::remove_file(root.join(".git/config")).unwrap();
+        assert!(!root.join("file2").exists());
+        assert_eq!(
+            r.run(
+                Path::new("/bin/sleep"),
+                &["2".into()],
+                Duration::from_millis(100)
+            ),
+            Err(Failure::Expired)
+        );
+        assert_eq!(
+            r.run(Path::new("/usr/bin/yes"), &[], CALL),
+            Err(Failure::Incomplete)
+        );
+        assert!(r.page(101).is_err());
+        for _ in 0..10 {
+            r.page(100).unwrap();
+        }
+        assert_eq!(r.page(1), Err(Failure::Incomplete));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                c.revoke()
+            });
+            assert_eq!(
+                r.run(Path::new("/bin/sleep"), &["2".into()], CALL),
+                Err(Failure::Denied)
+            );
+        });
+    }
+}

@@ -2,12 +2,14 @@
 pub mod ipc;
 pub mod policy;
 mod query;
+pub mod repository;
 use anyhow::Result;
 use libraline_core::Session;
 use libraline_store::{Identity, Receipt, Request, Store, Ticket, journal::History};
 use std::{collections::BTreeMap, path::Path};
 
 pub struct NoteService {
+    requests: repository::Requests,
     store: Store,
     notifications: std::sync::Mutex<Option<async_channel::Sender<()>>>,
     live: std::sync::Mutex<policy::Live>,
@@ -22,6 +24,7 @@ impl NoteService {
     }
     pub fn create_for(dir: &Path, evidence: bool) -> Result<Self> {
         Ok(Self {
+            requests: Default::default(),
             notifications: Default::default(),
             live: Default::default(),
             store: if evidence {
@@ -42,6 +45,7 @@ impl NoteService {
             }
         }
         let service = Self {
+            requests: Default::default(),
             notifications: Default::default(),
             live: std::sync::Mutex::new(live),
             store,
@@ -165,6 +169,7 @@ impl NoteService {
         fault: std::sync::Arc<std::sync::atomic::AtomicI32>,
     ) -> Result<Self> {
         Ok(Self {
+            requests: Default::default(),
             notifications: Default::default(),
             live: Default::default(),
             store: Store::open_with_fault(dir, fault)?,

@@ -3142,6 +3142,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libraline-adapter"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libraline-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "libraline-core"
 version = "0.1.0"
 dependencies = [
@@ -3210,6 +3222,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "getrandom 0.3.4",
+ "libraline-adapter",
  "libraline-core",
  "libraline-store",
  "rustix",

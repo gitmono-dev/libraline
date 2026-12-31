@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-36 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 05:31:39 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-37 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 05:39:00 UTC |
 
 ## 目标与事实基线
 
@@ -118,13 +118,13 @@
 ### Task LL-37 · 隔离只读请求并绑定仓库身份
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / done
 - 输入基线：LL-34 能力表、LL-36 绑定记录。
 - 改动范围：adapter/lib.rs、reader.rs、binding.rs、service/repository.rs 和相应 Cargo.toml、Cargo.lock。仅建设调用边界，未验收操作默认拒绝。
 - 验收条件
-  - [ ] 本人选仓后核验身份、范围与工作树。迁址重选、同名替换及多工作树各有明确绑定结果。
-  - [ ] 模拟错误 cwd、读中换目录、仓外跳转、缺身份、伪响应、超时、超大输出和撤权竞态。拒绝结果且无残留子进程。
-  - [ ] 无受限运行条件时只保留手填。临时定位配置仅本人可读，退出清理许可，日志不含实参。
+  - [x] 本人选仓后核验身份、范围与工作树。迁址重选、同名替换及多工作树各有明确绑定结果。
+  - [x] 模拟错误 cwd、读中换目录、仓外跳转、缺身份、伪响应、超时、超大输出和撤权竞态。拒绝结果且无残留子进程。
+  - [x] 无受限运行条件时只保留手填。临时定位配置仅本人可读，退出清理许可，日志不含实参。
 - 验证方法：G、T1/T4。用合成提供方和真实探测分别检查读写与网络记录后 R。
 - 回滚：边界失守即停调度并终止进程，清定位配置与许可，核对仓清单和 Note。
 
@@ -282,6 +282,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 05:16:38 UTC | LL-34 · 基线 908c6052b75d | macOS arm64 · 清单 01fff8dc3609f9618df682fd4f7ed813aadd84a13691f679f22e679fefc1c9c4 | 计划 5f6b0ec0 双审通过。T1 探测及封样见 [基线](ll-34-baseline.md)，三仓未改。Libra 源写尝试被拒，相关适配暂禁用。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:22:34 UTC | LL-35 · 基线 63a83ad35bb1 | macOS arm64 · 清单 fec7936452b9336a1751a5386b44bec6851db1137bc51e3eb5162ffd5c3c7d1d | T2 及 G 通过，验证有序两端、非 UTF-8 路径、算法、世代和动态版本别名拒绝。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:31:39 UTC | LL-36 · 基线 fa0908b0b59e | macOS arm64 · 清单 cdfbd4908264fcf3e3b3ea61b65738110bed085da07b3c1994765ff5bd9f92a2 | T3 与 G 通过。含 v4 世代、篡改、恢复与发布中断、磁盘满、双仓重放和桌面开关测试。见 [格式说明](ll-36-format.md)。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 05:39:00 UTC | LL-37 · 基线 e56b5ee6d02f | macOS arm64 · 清单 ea84f16407743e5d247c6422b8126c7d0bd33e61b1a1875f07f689ee69e19d9d | T1、T4 与 G 通过。拒绝配置跳转与仓外读取，固定 Xcode Git 身份，Libra 仍禁用。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 每轮冻结同一隔离副本，保存文件清单与 SHA-256。agy Gemini Neon High 和独立无历史 Codex 只读复核，均明确给出 `VERDICT: PASS` 才通过。任一失败逐项修订后两方重审，超时或空结果不计。评审回执在交付消息记录，保留送审原文。实施时按卡记录提交、命令、实际观察、遗留项和两份结论，最后另做整期双审。评审通过不替代技术验收。
 

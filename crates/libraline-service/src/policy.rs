@@ -202,6 +202,7 @@ impl NoteService {
         live.find(p).is_some_and(|b| b.grant.is_some())
     }
     pub fn lock_access(&self) {
+        self.requests.cancel();
         let mut live = self.live.lock().unwrap();
         live.peers.clear();
         for l in live.starting.values() {

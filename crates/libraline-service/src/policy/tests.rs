@@ -154,6 +154,7 @@ fn crash_during_revoke() -> Result<()> {
     if let Some(path) = std::env::var_os("LL15_CHILD") {
         let fault = Arc::new(AtomicI32::new(0));
         let s = NoteService {
+            requests: Default::default(),
             notifications: Default::default(),
             store: Store::open_with_fault(Path::new(&path), fault.clone())?,
             live: Default::default(),
@@ -1444,6 +1445,7 @@ fn upgraded_acceptance_needs_new_owner_confirmation() -> Result<()> {
     let old = tempdir()?;
     let s = NoteService {
         store: Store::create_v2(old.path())?,
+        requests: Default::default(),
         notifications: Default::default(),
         live: Default::default(),
     };
@@ -2804,6 +2806,7 @@ fn ll32_crash_writer() -> Result<()> {
     let path = Path::new(&path);
     let fault = Arc::new(AtomicI32::new(0));
     let s = NoteService {
+        requests: Default::default(),
         notifications: Default::default(),
         store: Store::open_with_fault(path, fault.clone())?,
         live: Default::default(),
