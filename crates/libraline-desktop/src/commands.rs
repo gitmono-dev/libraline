@@ -20,6 +20,11 @@ const ENTRIES: &[Entry] = &[
     ("提案", "proposal", Op::Proposal),
     ("决定", "decision", Op::Decision),
     ("资料", "source", Op::Source),
+    (
+        "证据",
+        "repo evidence",
+        Op::Evidence(repository::Action::Open),
+    ),
     ("选取本地资料", "excerpt", Op::Excerpt),
     ("普通字号", "body h0", Op::Style(Format::Body)),
     ("代码块", "code block", Op::CodeBlock),
@@ -104,7 +109,9 @@ impl Palette {
         ENTRIES
             .iter()
             .copied()
-            .filter(|(_, _, op)| self.evidence || !matches!(op, Op::UpgradeEvidence))
+            .filter(|(_, _, op)| {
+                self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
+            })
             .filter(|(label, alias, _)| {
                 label.to_ascii_lowercase().contains(&q) || alias.contains(&q)
             })

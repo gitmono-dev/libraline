@@ -3182,6 +3182,7 @@ dependencies = [
  "gpui-pre",
  "gpui-rich",
  "image",
+ "libraline-adapter",
  "libraline-core",
  "libraline-editor",
  "libraline-service",

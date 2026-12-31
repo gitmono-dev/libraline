@@ -5,6 +5,7 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Measurement {
+    refresh: Option<Refresh>,
     opened: Option<Instant>,
     pending: Option<f64>,
     previous: f64,
@@ -13,6 +14,9 @@ pub(super) struct Measurement {
 }
 impl Measurement {
     pub(super) fn changed(&mut self) {
+        if let Some(refresh) = &self.refresh {
+            refresh.state.store(1, std::sync::atomic::Ordering::Release);
+        }
         let time = objc2::MainThreadMarker::new()
             .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
             .filter(|e| e.r#type() == NSEventType::KeyDown)
@@ -217,9 +221,13 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let ime = mode == "--ll22-ime";
+        let ll44 = mode.starts_with("--ll44-");
+        let ime = mode == "--ll22-ime" || mode == "--ll44-ime";
+        if ll44 {
+            anyhow::ensure!(self.repo_evidence, "missing evidence flag");
+        }
         let dir = tempfile::Builder::new().prefix("ll22-fixture-").tempdir()?;
-        let owner = std::sync::Arc::new(NoteService::create(dir.path())?);
+        let owner = std::sync::Arc::new(NoteService::create_for(dir.path(), ll44)?);
         let v = self.active().id;
         let d = self.workspace.session(v)?.doc();
         let doc = d.id;
@@ -257,6 +265,9 @@ impl Desktop {
         let d = self.workspace.session(v)?.doc();
         if let Some(m) = &mut self.measurement {
             m.revision = d.revision;
+            if mode == "--ll44-refresh" {
+                m.refresh = Some(Refresh::start()?);
+            }
         }
         let first = &d.blocks[0];
         self.workspace.update_view(
@@ -302,5 +313,111 @@ impl Desktop {
         }
         .into();
         Ok(())
+    }
+}
+
+struct Refresh {
+    state: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Drop for Refresh {
+    fn drop(&mut self) {
+        self.state.store(2, std::sync::atomic::Ordering::Release);
+    }
+}
+impl Refresh {
+    fn start() -> anyhow::Result<Self> {
+        use libraline_adapter::binding::{Scope, Selection};
+        use libraline_core::evidence::{Anchor, EvidenceRef, Oid, Origin, Target};
+        use std::num::NonZeroU64 as N;
+        use std::sync::atomic::Ordering;
+        let get =
+            |v: Option<&'static str>| v.ok_or_else(|| anyhow::anyhow!("isolated fixture required"));
+        let endpoints = [
+            (
+                true,
+                get(option_env!("LL_FACTS_FIXTURE"))?,
+                get(option_env!("LL_BASE"))?,
+                get(option_env!("LL_TIP"))?,
+            ),
+            (
+                false,
+                get(option_env!("LL_GIT_FIXTURE"))?,
+                get(option_env!("LL_GIT_BASE"))?,
+                get(option_env!("LL_GIT_TIP"))?,
+            ),
+        ];
+        let state = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = state.clone();
+        std::thread::Builder::new()
+            .name("ll44-refresh".into())
+            .spawn(move || {
+                let run = || -> anyhow::Result<()> {
+                    let mut jobs = Vec::new();
+                    for (libra, root, base, tip) in endpoints {
+                        let anchor = Anchor {
+                            document: Id::encode([1; 12]),
+                            block: Id::encode([2; 12]),
+                            revision: N::MIN,
+                        };
+                        let scope = Scope {
+                            workspace_generation: Id::encode([3; 12]),
+                            task: anchor,
+                            request: 1,
+                            evidence_version: 0,
+                        };
+                        let b = Selection::choose(std::path::Path::new(root), libra, scope)?
+                            .0
+                            .bind()?;
+                        let object = |s: &str| Oid::new(b.binding().algorithm, s.to_string());
+                        let reference = EvidenceRef::V1 {
+                            id: Id::encode([4; 12]),
+                            observed_utc_ms: N::MIN,
+                            anchor,
+                            origin: Origin::Observed {
+                                binding: b.binding().clone(),
+                                target: Box::new(Target::ExactDiffV1 {
+                                    base: object(base)?,
+                                    tip: object(tip)?,
+                                    before: None,
+                                    after: None,
+                                }),
+                            },
+                        };
+                        jobs.push((b, reference));
+                    }
+                    let mut ok = [0usize; 2];
+                    let mut failures = 0;
+                    let mut started = 0;
+                    eprintln!("LL44 refresh ready");
+                    for (index, (bound, r)) in jobs.iter().enumerate().cycle() {
+                        let phase = flag.load(Ordering::Acquire);
+                        if phase == 2 {
+                            break;
+                        }
+                        started += 1;
+                        let success = bound.observe(r).is_ok();
+                        if !success {
+                            failures += 1;
+                        }
+                        if success && phase == 1 && flag.load(Ordering::Acquire) == 1 {
+                            ok[index] += 1;
+                        }
+                        eprintln!(
+                            "LL44 read={started} source={index} success={success} phase={phase}"
+                        );
+                        if !success {
+                            break;
+                        }
+                    }
+                    eprintln!(
+                        "LL44 refresh end started={started} overlap={ok:?} failures={failures}"
+                    );
+                    Ok(())
+                };
+                if run().is_err() {
+                    eprintln!("LL44 refresh invalid");
+                }
+            })?;
+        Ok(Self { state })
     }
 }

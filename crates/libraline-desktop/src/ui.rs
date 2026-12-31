@@ -44,12 +44,19 @@ pub fn register(cx: &mut App) {
 }
 impl Desktop {
     pub(super) fn has_active_excerpts(&self) -> bool {
-        self.experimental
-            && self
-                .board
-                .current
-                .as_ref()
-                .is_some_and(|h| h.access.cross.len() != h.access.cross_ended.len())
+        self.repository.is_some()
+            || self.repo_evidence
+                && self
+                    .disk
+                    .store
+                    .as_ref()
+                    .is_some_and(|o| o.has_registered_sources())
+            || self.experimental
+                && self
+                    .board
+                    .current
+                    .as_ref()
+                    .is_some_and(|h| h.access.cross.len() != h.access.cross_ended.len())
     }
 
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -361,6 +368,7 @@ impl Render for Desktop {
         if !self.tabs.iter().flatten().any(|p| p.marked) && self.field.is_none() {
             self.board.flush();
         }
+        self.prune_repository();
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
             return self.daily_view(cx);
@@ -491,35 +499,35 @@ impl Render for Desktop {
             );
         }
 
-        if self.has_active_excerpts()
-            && let Some(h) = &self.board.current
-        {
+        if self.has_active_excerpts() {
             let mut strip = bar()
                 .id("active-excerpts")
                 .overflow_x_scroll()
                 .text_sm()
                 .child(button("锁定全部协作", CrossLock, false, cx))
                 .child("⌃⌘L · 组字时请用快捷键，点击可能提前上屏");
-            for (id, (_, x)) in h
-                .access
-                .cross
-                .iter()
-                .filter(|(id, _)| !h.access.cross_ended.contains_key(id))
-            {
-                let status = if h.access.frozen.contains(id) {
-                    "冻结 · 重试"
-                } else {
-                    "撤回"
-                };
-                strip = strip
-                    .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
-                    .child(format!(
-                        "{} → {} · 任务 {} · 截止 {}",
-                        h.snapshot.docs[&x.source].title,
-                        h.snapshot.docs[&x.target].title,
-                        x.task,
-                        delegation::cutoff(x.expires)
-                    ));
+            if let Some(h) = &self.board.current {
+                for (id, (_, x)) in h
+                    .access
+                    .cross
+                    .iter()
+                    .filter(|(id, _)| !h.access.cross_ended.contains_key(id))
+                {
+                    let status = if h.access.frozen.contains(id) {
+                        "冻结 · 重试"
+                    } else {
+                        "撤回"
+                    };
+                    strip = strip
+                        .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
+                        .child(format!(
+                            "{} → {} · 任务 {} · 截止 {}",
+                            h.snapshot.docs[&x.source].title,
+                            h.snapshot.docs[&x.target].title,
+                            x.task,
+                            delegation::cutoff(x.expires)
+                        ));
+                }
             }
             root = root.child(strip);
         }
@@ -981,6 +989,9 @@ impl Render for Desktop {
         }
         let mut panes = div().flex().flex_1().min_h_0().px_3().gap_2();
         for (i, pane) in self.tabs[self.tab].iter().enumerate() {
+            if self.repository.is_some() && i != self.side {
+                continue;
+            }
             let mut path = bar().text_sm().text_color(rgb(0x547382));
             if let Some(id) = pane.root {
                 path = path
@@ -1046,6 +1057,9 @@ impl Render for Desktop {
                     .relative()
                     .children(overlay),
             )
+        }
+        if let Some(repo) = &self.repository {
+            panes = panes.child(repo.render(cx));
         }
         let state = if self.disk.uncertain.contains(&d.id) {
             "结果待确认"

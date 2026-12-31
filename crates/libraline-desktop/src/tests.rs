@@ -4372,3 +4372,193 @@ fn excerpt_confirm_paused_writer_two_panes(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-shift-z");
     assert_eq!(f.state(cx).1, ["task", "selected\n"]);
 }
+
+#[gpui::test]
+fn ll44_panel_selection_confirmation_and_lock(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "仅计数");
+    f.op(cx, Op::Task);
+    f.op(cx, Op::Evidence(Open));
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Split);
+    let before = f.doc(cx);
+    let state = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.tabs[h.tab]
+                .iter()
+                .map(|p| {
+                    (
+                        p.id,
+                        h.workspace
+                            .session(p.id)
+                            .unwrap()
+                            .view(p.id)
+                            .unwrap()
+                            .selection,
+                        p.y,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let prior = state(cx);
+    let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let seq = store.history(None).unwrap().seq;
+    f.op(cx, Op::Commands { typed_slash: false });
+    f.input(cx, "证据");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.repository.is_some()));
+    f.op(cx, Op::Evidence(Manual));
+    assert_eq!(store.history(None).unwrap().seq, seq);
+    f.op(cx, Op::Evidence(Close));
+    assert_eq!(state(cx), prior);
+    assert_eq!(before, f.doc(cx));
+    f.op(cx, Op::Evidence(Open));
+    f.op(cx, Op::Evidence(Choose(false)));
+    f.op(cx, Op::CrossLock);
+    cx.simulate_path_prompt_response(|_| None);
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.op(cx, Op::Evidence(Open));
+    f.op(cx, Op::Evidence(Choose(false)));
+    f.update(cx, |h, _, _| h.tabs[h.tab][h.side].marked = true);
+    cx.simulate_path_prompt_response(|_| None);
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.update(cx, |h, _, _| h.tabs[h.tab][h.side].marked = false);
+    assert_eq!(store.history(None).unwrap().seq, seq);
+    for (i, action) in [Manual, Detach(0)].into_iter().enumerate() {
+        f.op(cx, Op::Evidence(Open));
+        f.op(cx, Op::Evidence(action));
+        f.op(cx, Op::Evidence(Confirm));
+        f.draw(cx);
+        assert_eq!(store.history(None).unwrap().seq, seq + 1 + i as u64);
+        f.op(cx, Op::Evidence(Close));
+    }
+    assert_eq!(before, f.doc(cx));
+    assert_eq!(prior, state(cx));
+    f.update(cx, |h, _, _| h.repo_evidence = false);
+    f.op(cx, Op::Evidence(Open));
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.input(cx, "A");
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, before.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert!(f.doc(cx).blocks[0].content.body.plain().contains('A'));
+}
+
+#[gpui::test]
+#[ignore = "requires isolated pinned LL-44 builds with Git and redb fixtures"]
+fn ll44_native_readers(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "对照");
+    f.op(cx, Op::Task);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let before = f.doc(cx);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    for (libra, variable, labels) in [
+        (false, "LL_GIT_FIXTURE", vec!["提交", "差异"]),
+        (
+            true,
+            "LL_FACTS_FIXTURE",
+            vec!["提交", "差异", "会话", "检查点"],
+        ),
+    ] {
+        for label in labels {
+            f.op(cx, Op::Evidence(Open));
+            f.op(cx, Op::Evidence(Choose(libra)));
+            cx.simulate_path_prompt_response(|_| {
+                Some(vec![std::env::var_os(variable).unwrap().into()])
+            });
+            f.draw(cx);
+            let index = |cx: &mut TestAppContext, key: &str| {
+                f.update(cx, |h, _, _| {
+                    let panel = h.repository.as_ref().unwrap();
+                    panel
+                        .titles()
+                        .iter()
+                        .position(|t| t.contains(key))
+                        .unwrap_or_else(|| panic!("missing {key}: {}", panel.detail()))
+                })
+            };
+            if label == "检查点" {
+                let i = index(cx, "会话");
+                f.op(cx, Op::Evidence(Review(i)));
+                f.draw(cx);
+            }
+            let i = index(cx, label);
+            f.op(cx, Op::Evidence(Review(i)));
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| {
+                h.repository.as_ref().unwrap().detail().contains("核对时间")
+            }));
+            let seq = owner.history(None).unwrap().seq;
+            f.op(cx, Op::Evidence(Confirm));
+            f.draw(cx);
+            assert_eq!(owner.history(None).unwrap().seq, seq + 1);
+            if label == "会话" {
+                f.op(cx, Op::Evidence(Choose(false)));
+                cx.simulate_path_prompt_response(|_| {
+                    Some(vec![std::env::var_os("LL_GIT_FIXTURE").unwrap().into()])
+                });
+                f.draw(cx);
+                index(cx, "提交");
+            }
+            f.op(cx, Op::Evidence(Verify(0)));
+            f.draw(cx);
+            if label == "会话" {
+                f.update(cx, |h, _, _| {
+                    let panel = h.repository.as_mut().unwrap();
+                    assert!(
+                        panel
+                            .titles()
+                            .iter()
+                            .all(|t| t.starts_with("检查点") && t.contains("所属会话"))
+                    );
+                    panel.simulate_empty_session();
+                    assert!(panel.titles().is_empty());
+                });
+            }
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| {
+                h.repository.as_ref().unwrap().detail().contains("核对时间")
+            }));
+            f.op(cx, Op::Evidence(Detach(0)));
+            f.op(cx, Op::Evidence(Confirm));
+            f.draw(cx);
+            assert_eq!(owner.history(None).unwrap().seq, seq + 2);
+            f.op(cx, Op::Evidence(Close));
+            assert!(f.update(cx, |h, _, _| h.has_active_excerpts()));
+            assert_eq!(f.doc(cx), before);
+        }
+    }
+    f.op(cx, Op::CrossLock);
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+}

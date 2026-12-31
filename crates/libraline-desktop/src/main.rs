@@ -8,6 +8,7 @@ mod links;
 mod measure;
 #[cfg(target_os = "macos")]
 mod native_lock;
+mod repository;
 mod search;
 use disk::{Disk, Intent};
 mod assets;
@@ -45,6 +46,7 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Evidence(repository::Action),
     Daily,
     Resume,
     Schedule,
@@ -148,6 +150,7 @@ struct Field {
 }
 struct Desktop {
     repo_evidence: bool,
+    repository: Option<repository::Panel>,
     experimental: bool,
     #[cfg(target_os = "macos")]
     native_lock: Option<native_lock::Monitor>,
@@ -201,6 +204,7 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             replay: None,
             calendar: calendar::Calendar::new(cx),
+            repository: None,
             repo_evidence: std::env::args_os().skip(1).any(|a| a == "--repo-evidence"),
             experimental: std::env::args_os().skip(1).any(|a| a == "--cross-memory"),
             board: Default::default(),
@@ -234,11 +238,13 @@ impl Desktop {
             weak.update(cx, |h, cx| h.request_exit(w, cx))
                 .unwrap_or(true)
         });
-        if this.experimental {
+        if this.experimental || this.repo_evidence {
             #[cfg(target_os = "macos")]
             {
                 this.native_lock = native_lock::Monitor::install(w, cx);
             }
+        }
+        if this.experimental {
             this.watch_cross(w, cx);
         }
         this.focus(w, cx);
@@ -977,6 +983,7 @@ impl Desktop {
                     self.intent(Intent::Quit, false, w, cx)
                 }
             }
+            Evidence(action) => return self.repository_op(at, action, w, cx),
             Excerpt => return self.choose_excerpt(at, w, cx),
             Rename | Source => {
                 let source = matches!(op, Source).then_some(at);
@@ -1243,11 +1250,13 @@ fn main() {
                     }
                     let mut desktop = desktop;
                     #[cfg(target_os = "macos")]
-                    if let Some(mode @ ("--ll22-load" | "--ll22-ime" | "--ll22-idle")) =
-                        std::env::args_os()
-                            .nth(1)
-                            .as_deref()
-                            .and_then(|a| a.to_str())
+                    if let Some(
+                        mode @ ("--ll22-load" | "--ll22-ime" | "--ll22-idle" | "--ll44-idle"
+                        | "--ll44-ime" | "--ll44-refresh"),
+                    ) = std::env::args_os()
+                        .nth(1)
+                        .as_deref()
+                        .and_then(|a| a.to_str())
                     {
                         desktop.measure(start, cx);
                         desktop

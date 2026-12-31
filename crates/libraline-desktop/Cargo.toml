@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+libraline-adapter = {path="../libraline-adapter"}
 tempfile = "3"
 libraline-service = { path = "../libraline-service" }
 libraline-store = { path = "../libraline-store" }

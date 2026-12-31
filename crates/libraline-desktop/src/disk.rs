@@ -49,6 +49,7 @@ impl Desktop {
             })
     }
     pub(super) fn shutdown_connections(&mut self) {
+        self.repository = None;
         self.delegation = None;
         if let Some(owner) = &self.disk.store {
             owner.lock_access();
@@ -410,7 +411,7 @@ impl Desktop {
     }
 }
 
-fn picker(file: bool, prompt: &'static str) -> gpui_kit::PathPromptOptions {
+pub(super) fn picker(file: bool, prompt: &'static str) -> gpui_kit::PathPromptOptions {
     gpui_kit::PathPromptOptions {
         files: file,
         directories: !file,

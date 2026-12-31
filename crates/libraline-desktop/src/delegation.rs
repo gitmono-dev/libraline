@@ -110,6 +110,7 @@ impl Desktop {
         if matches!(choice, Lock) {
             self.delegation = None;
             let service = self.disk.store.as_ref().context("没有工作区")?;
+            self.repository = None;
             service.lock_access();
             let h = service.history(None)?;
             self.delegation = Some(Panel::Locked(
@@ -338,6 +339,7 @@ impl Desktop {
         let result = if let Op::CrossStop(id) = op {
             owner.stop_cross(id)
         } else {
+            self.repository = None;
             owner.lock_access();
             owner.flush_expired()
         };

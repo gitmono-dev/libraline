@@ -385,3 +385,18 @@ impl crate::NoteService {
         });
     }
 }
+
+impl crate::NoteService {
+    pub fn has_registered_sources(&self) -> bool {
+        !self.requests.1.lock().unwrap().sources.is_empty()
+    }
+    pub fn registered_source(&self, id: Id) -> Option<Arc<Bound>> {
+        self.requests
+            .1
+            .lock()
+            .unwrap()
+            .sources
+            .get(&id)
+            .map(|(b, _)| b.clone())
+    }
+}
