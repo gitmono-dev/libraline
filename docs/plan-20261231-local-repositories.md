@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草，用户决定范围与启用 | 实施中 · LL-46 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:06:56 UTC |
+| Codex 起草，用户决定范围与启用 | 实施中 · LL-47 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:11:35 UTC |
 
 ## 目标与事实基线
 
@@ -93,13 +93,13 @@ U 分操作登记。身份是 Libra 读的共同前置，状态历史、固定�
 ### Task LL-47 · 让两仓交接对照可以重跑
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / blocked
 - 输入基线：LL-46、[原始场景](../tests/fixtures/evidence/case.json)、四期 CSV 与验收口径。
 - 改动范围：crates/libraline-mcp/tests/pairs.rs、同目录 pairs/client.rs、tests/fixtures/local/{prepare.py,score.py}、docs/ll-47-method.md。驱动仅用于测试。使用独立集成测试目标 pairs，与 bridge 平级，不在 bridge.rs 中注册。
 - 验收条件
   - [ ] 从空目录预制合成数据，接入真实服务和签名 stdio 桥。每对创建新接收端，记录两条路径的起止、阶段耗时、显式重填事件及结果。不能硬填正确率或重复次数。
-  - [ ] 故意漏项、串仓、超时、篡改 CSV、缺行或重复行都能检出。无适用 redb 构建时矩阵标缺测，允许单测评分器。
-  - [ ] 能由历史原始 CSV 复算已公布汇总，明确原临时驱动、缺少事件记录及跨构建不可比的限制。
+  - [x] 故意漏项、串仓、超时、篡改 CSV、缺行或重复行都能检出。无适用 redb 构建时矩阵标缺测，允许单测评分器。
+  - [x] 能由历史原始 CSV 复算已公布汇总，明确原临时驱动、缺少事件记录及跨构建不可比的限制。
 - 验证方法：G、T2、T10、R。先用故意失败样本检查分母，再冻结驱动、构造说明和评分摘要。评分器和无 U 自测常规执行。真实读仓用例 ll47_pairs 标记 ignored，仅在 U 就绪且显式传入签名桥和 S 的隔离环境下执行 `cargo test --locked --offline --release -p libraline-mcp --test pairs -- --ignored --exact ll47_pairs`，须恰好执行一例，缺参报错，绝不静默通过。G 的 bridge 目标不含该用例，T10 单独记账。
 - 回滚：评分不一致则封存该次全部结果，修订方法双审后另开完整批次，旧数据不覆盖。
 
@@ -288,6 +288,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 08:47:58 UTC | LL-46–56 计划，基线见页首 | 对读 Roam、模板、四期源码、验收和独立 RFO-01 范围 | 仅规划。未执行五期代码、G、T1–T12 或真实仓试点 | 初稿送审。U、P、实机授权和收益均待验证。 |
 | 2026-12-31 08:56:03 UTC | 计划复审 · 首稿 1f6d0e9a81461a8c891ae07b8f8eed799bbf9de438205652fe9ee70fb3b154f0 | 对照选仓调用链及 Cargo 测试目标 | 增补 LL-48a 跨层绑定，LL-47 独立 pairs 目标，ADR-20 限本次会话 | 首轮隔离 Codex PASS、agy FAIL，修订版重新双审。 |
 | 2026-12-31 10:06:56 UTC | LL-46 · 基线 3b00accb6d92 | macOS arm64 | [矩阵](ll-46-compatibility.md)及封样校验通过，T1 静态对照与 R 完成，U 和 P 待交接。 | 最终双审及验证回执随本卡提交。 |
+| 2026-12-31 10:11:35 UTC | LL-47 · 基线 d6afa7329d9e | macOS arm64 | [评分与驱动](ll-47-method.md) · T2 自测及文件九格通过。正式 U 尚缺，T10 三路联调保留 blocked。 | 最终双审及验证回执随本卡提交。 |
 
 计划、后续各卡及整期分开审查。冻结隔离副本，核对文件清单和计划 SHA-256。无历史 Codex 与本机 agy Gemini Neon High 只读审同一版本，各自明确给出 `VERDICT: PASS` 才通过。任一失败逐条处理并重跑双方，超时、空结果不计。计划回执随交付消息保存，避免修改送审字节。实施时逐卡追加提交、UTC、命令、脱敏实测、失败、恢复与双审记录。代码变化重跑受影响验收，最终候选不得拼接不同路径版本。
 
