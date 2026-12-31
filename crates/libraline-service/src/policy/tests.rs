@@ -2973,6 +2973,33 @@ fn ll36_v4_cross_index_and_termination() -> Result<()> {
     Ok(())
 }
 
+fn git(path: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
+        .env_clear()
+        .env("HOME", path.parent().unwrap())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(path)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 #[test]
 fn ll42_evidence_barriers_and_replay() -> Result<()> {
     use libraline_core::{
@@ -2980,34 +3007,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         evidence::{Algorithm, Anchor, EvidenceRef, Oid, Origin, Target},
         memory::{DecisionChange, OwnerDecision},
     };
-    use std::{num::NonZeroU64, path::Path, process::Command};
-    fn git(path: &Path, args: &[&str]) -> String {
-        let out = Command::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
-            .env_clear()
-            .env("HOME", path.parent().unwrap())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_ALLOW_PROTOCOL", "")
-            .env("PATH", "/usr/bin:/bin")
-            .current_dir(path)
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{:?}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
-
+    use std::num::NonZeroU64;
     let repo = tempdir()?;
     let root = repo.path().canonicalize()?;
     git(&root, &["init", "-q"]);
@@ -3783,5 +3783,104 @@ fn ll42_share_must_pin_target_even_after_detach() -> Result<()> {
     let seq = s.history(None)?.seq;
     s.race_shares(|| s.share_at(doc, &card, b, 1, "已确认".into(), Some(seq)));
     assert_eq!(s.history(None)?.seq, seq + 1);
+    Ok(())
+}
+
+#[test]
+fn ll54_git_service_cost() -> Result<()> {
+    use crate::repository::profile::measure;
+    use libraline_adapter::tool::{Kind, Probe, diagnose};
+    use libraline_core::{
+        access::{EvidenceChange, EvidenceEdit},
+        evidence::{Anchor, EvidenceRef, Oid, Origin, Target},
+        memory::{DecisionChange, OwnerDecision},
+    };
+    use std::num::NonZeroU64;
+
+    let repo = tempdir()?;
+    let root = repo.path().canonicalize()?;
+    git(&root, &["init", "-q"]);
+    let [base, tip] = ["before", "after"].map(|value| {
+        std::fs::write(root.join("policy"), value).unwrap();
+        git(&root, &["add", "policy"]);
+        git(&root, &["commit", "-qm", value]);
+        git(&root, &["rev-parse", "HEAD"])
+    });
+    for sample in 1..=3 {
+        let dir = tempdir()?;
+        let s = NoteService::create_for(dir.path(), true)?;
+        let f = cross_fixture(&s)?;
+        let anchor = Anchor {
+            document: f.source,
+            block: f.k,
+            revision: NonZeroU64::MIN,
+        };
+        let generation = s.identity().generation;
+        let tool = diagnose(Kind::Git, None, &Probe::default().ticket())
+            .tool
+            .expect("supported Git");
+        s.replace_git(Some(tool.clone()))?;
+        let source = s.register_repository(s.choose_git(&root, anchor, 1, tool)?.bind()?)?;
+        let binding = source.binding().clone();
+        let target = Target::ExactDiffV1 {
+            base: Oid::new(binding.algorithm, base.clone())?,
+            tip: Oid::new(binding.algorithm, tip.clone())?,
+            before: None,
+            after: None,
+        };
+        s.edit_evidence(EvidenceEdit {
+            request: fresh()?,
+            generation,
+            anchor,
+            expected: 0,
+            change: EvidenceChange::Attach {
+                project: fresh()?,
+                reference: Box::new(EvidenceRef::V1 {
+                    id: fresh()?,
+                    anchor,
+                    observed_utc_ms: NonZeroU64::MIN,
+                    origin: Origin::Observed {
+                        binding,
+                        target: Box::new(target),
+                    },
+                }),
+            },
+        })?;
+        let h = s.history(None)?;
+        let cmd = OwnerDecision {
+            id: f.decision,
+            generation,
+            previous: Some(h.access.decisions[&f.decision].last().unwrap().version),
+            change: DecisionChange::Confirm {
+                source: f.block,
+                revision: 1,
+                dependencies: [(f.k, 1)].into(),
+                summary: "核验固定版本".into(),
+                scope: "客户端".into(),
+            },
+        };
+        measure(sample, "decision", 1, || {
+            s.decide_at(f.source, cmd, Some(h.seq))
+        })?;
+        let preview = f.preview(&s)?;
+        let x = preview.record.id;
+        measure(sample, "cross", 1, || s.approve_cross(&preview))?;
+        let mut draft = s.handoff(f.target, f.b)?;
+        draft.toggle(draft.options().iter().position(|o| o.block == x).unwrap())?;
+        let out = tempdir()?;
+        let path = measure(sample, "export", 0, || s.export_handoff(&draft, out.path()))?;
+        assert_eq!(std::fs::read_to_string(path)?, draft.markdown());
+        let peer = measure(sample, "pair", 1, || {
+            let p = s.register_peer()?;
+            s.approve(draft.bind(s.preview(&p, f.target, f.b)?)?)?;
+            Ok(p)
+        })?;
+        assert!(s.visible(&peer, x, None).is_some());
+        s.lock_access();
+        assert!(!s.connected(&peer));
+        let denied = tempdir()?;
+        assert!(s.export_handoff(&draft, denied.path()).is_err());
+        assert_eq!(denied.path().read_dir()?.count(), 0);
+    }
     Ok(())
 }

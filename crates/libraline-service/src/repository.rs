@@ -331,6 +331,8 @@ impl crate::NoteService {
                     .context("请重新关联来源")?
                     .0
                     .clone();
+                #[cfg(test)]
+                let started = Instant::now();
                 proofs.push(
                     source
                         .for_request(end)
@@ -340,6 +342,8 @@ impl crate::NoteService {
                             self.invalidate_repository(binding.id)
                         })?,
                 );
+                #[cfg(test)]
+                profile::observed(started.elapsed());
             }
         }
         anyhow::ensure!(Instant::now() < end, "核验已过期");
@@ -518,8 +522,14 @@ impl crate::NoteService {
                         .is_none_or(|p| Instant::now() < p.deadline && (p.connected)())
             }),
         };
-        self.store
-            .record_observed(doc, event, Some(permit), basis, expected, proofs)
+        #[cfg(test)]
+        let started = Instant::now();
+        let result = self
+            .store
+            .record_observed(doc, event, Some(permit), basis, expected, proofs);
+        #[cfg(test)]
+        profile::recorded(started.elapsed());
+        result
     }
 }
 
@@ -639,5 +649,68 @@ impl crate::NoteService {
             .sources
             .get(&id)
             .map(|(b, _)| b.clone())
+    }
+}
+
+// Only synchronous service boundaries are timed. Worker time inside a store
+// call belongs to that call, never to a second, overlapping interval.
+#[cfg(test)]
+pub(crate) mod profile {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Default, Clone, Copy)]
+    struct Costs {
+        reads: usize,
+        observe: Duration,
+        records: usize,
+        record: Duration,
+    }
+    thread_local! {
+        static COSTS: Cell<Option<Costs>> = const { Cell::new(None) };
+    }
+    pub(super) fn observed(elapsed: Duration) {
+        if let Some(mut c) = COSTS.get() {
+            c.reads += 1;
+            c.observe += elapsed;
+            COSTS.set(Some(c));
+        }
+    }
+    pub(super) fn recorded(elapsed: Duration) {
+        if let Some(mut c) = COSTS.get() {
+            c.records += 1;
+            c.record += elapsed;
+            COSTS.set(Some(c));
+        }
+    }
+    pub(crate) fn measure<T>(
+        sample: usize,
+        phase: &str,
+        records: usize,
+        action: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        assert!(COSTS.replace(Some(Costs::default())).is_none());
+        let start = Instant::now();
+        let result = action();
+        let total = start.elapsed();
+        let c = COSTS.take().unwrap();
+        let value = result?;
+        assert_eq!(c.reads, 1, "{phase} must revalidate its one fixed diff");
+        assert_eq!(c.records, records);
+        let other = total
+            .checked_sub(c.observe + c.record)
+            .expect("overlapping intervals");
+        eprintln!(
+            "LL54 service={sample} phase={phase} total_ns={} reads={} observe_ns={} records={} record_ns={} other_ns={}",
+            total.as_nanos(),
+            c.reads,
+            c.observe.as_nanos(),
+            c.records,
+            c.record.as_nanos(),
+            other.as_nanos()
+        );
+        Ok(value)
     }
 }
