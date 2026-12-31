@@ -10,6 +10,7 @@ pub struct Daily {
     pub bound: Option<Id>,
     pub blank: Option<Entity<RichDocumentView>>,
     pub composing: bool,
+    pub engaged: bool,
     pub retained: bool,
     pub form: Option<Op>,
     pub image: Option<Raster>,
@@ -144,6 +145,7 @@ impl Desktop {
         self.calendar.visible = false;
         self.board.task = None;
         self.board.memory = None;
+        self.daily.engaged = false;
         self.daily.current = Some(key);
         Ok(())
     }
@@ -186,6 +188,7 @@ impl Desktop {
                 c.notify();
             }
             if marked {
+                h.daily.engaged = true;
                 return;
             }
             let value = v
@@ -327,6 +330,7 @@ impl Daily {
 
 impl Desktop {
     pub fn blank_prompt(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.daily.engaged = true;
         if matches!(op, Op::Image) {
             let origin = self.daily.blank.clone().ok_or(Error::Stale)?;
             let chosen = cx.prompt_for_paths(disk::picker(true, "选择 PNG 或 JPEG"));

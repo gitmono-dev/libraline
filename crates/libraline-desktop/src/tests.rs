@@ -5843,3 +5843,188 @@ fn daily_draft_conflict_blocks_hidden_commands(cx: &mut TestAppContext) {
         h.workspace.documents().any(|d| d == &original)
     }));
 }
+
+impl Fixture {
+    fn tick(&self, cx: &mut TestAppContext, instant: &str, west: i32) {
+        self.update(cx, |h, w, c| {
+            h.tick_day(
+                instant.parse().unwrap(),
+                &chrono::FixedOffset::west_opt(west * 3600).unwrap(),
+                w,
+                c,
+            )
+        });
+    }
+}
+#[gpui::test]
+fn daily_rollover_calendar(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    // US Eastern offsets at the 2028 spring and autumn civil-day boundaries.
+    for (utc, west, expected) in [
+        ("2027-12-31T23:59:59Z", 0, "2027-12-31"),
+        ("2028-01-01T00:00:00Z", 0, "2028-01-01"),
+        ("2028-02-28T23:59:59Z", 0, "2028-02-28"),
+        ("2028-02-29T00:00:00Z", 0, "2028-02-29"),
+        ("2028-03-03T00:00:00Z", 0, "2028-03-03"),
+        ("2028-03-03T00:00:00Z", 5, "2028-03-02"),
+        ("2028-03-12T05:00:00Z", 5, "2028-03-12"),
+        ("2028-03-13T03:59:59Z", 4, "2028-03-12"),
+        ("2028-03-13T04:00:00Z", 4, "2028-03-13"),
+        ("2028-11-05T04:00:00Z", 4, "2028-11-05"),
+        ("2028-11-06T04:59:59Z", 5, "2028-11-05"),
+        ("2028-11-06T05:00:00Z", 5, "2028-11-06"),
+    ] {
+        f.tick(cx, utc, west);
+        let view = f.update(cx, |h, _, _| {
+            assert_eq!(h.calendar.today.to_string(), expected);
+            assert_eq!(h.daily.current, Some(h.daily.key(h.calendar.today)));
+            assert!(h.pristine());
+            h.daily.blank.clone()
+        });
+        f.tick(cx, utc, west);
+        assert!(f.update(cx, |h, _, _| h.daily.blank == view));
+    }
+}
+
+#[gpui::test]
+fn daily_rollover_target(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.tick(cx, "2028-02-29T23:59:59Z", 0);
+    let view = f.update(cx, |h, _, _| h.daily.blank.clone().unwrap());
+    f.update(cx, |_, w, c| {
+        view.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "ni", Some(2..2), w, c)
+        })
+    });
+    f.tick(cx, "2028-03-01T00:00:01Z", 0);
+    assert!(f.update(cx, |h, _, _| h.daily.composing
+        && h.daily.blank.as_ref() == Some(&view)));
+    f.update(cx, |_, w, c| {
+        view.update(c, |v, c| v.replace_text_in_range(None, "你", w, c))
+    });
+    let original = f.doc(cx);
+    assert_eq!(original.title, "Daily · 2028-02-29");
+    f.keys(cx, "cmd-s");
+    f.tick(cx, "2028-03-04T00:00:00Z", 0);
+    f.settle(cx);
+    assert_eq!(f.doc(cx), original);
+    let day = f.update(cx, |h, _, _| h.calendar.today);
+    f.daily_open(cx, day);
+    f.keys(cx, "/");
+    f.tick(cx, "2028-03-05T00:00:00Z", 0);
+    f.input(cx, "task");
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).title, "Daily · 2028-03-04");
+    f.tick(cx, "2028-03-05T00:00:00Z", 5);
+    assert_eq!(f.doc(cx).title, "Daily · 2028-03-04");
+    f.daily_open(cx, day.succ_opt().unwrap());
+    f.update(cx, |h, _, _| h.daily.engaged = true);
+    f.tick(cx, "2028-03-06T00:00:00Z", 0);
+    cx.update(|c| c.write_to_clipboard(ClipboardItem::new_string("贴入".into())));
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.doc(cx).title, "Daily · 2028-03-05");
+    assert_eq!(f.state(cx).1, ["贴入"]);
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.daily.current.unwrap().1
+        == chrono::Local::now().date_naive()));
+}
+
+#[gpui::test]
+fn daily_rollover_timer_and_workspaces(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.daily.enabled = true;
+        h.start_calendar(w, c);
+    });
+    f.attach(cx, &dir, true);
+    f.tick(cx, "2001-12-31T23:59:59Z", 0);
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    let key = f.update(cx, |h, _, _| {
+        let key = h.daily.current.unwrap();
+        assert_eq!(key.1, chrono::Local::now().date_naive());
+        key
+    });
+    f.input(cx, "工作区甲");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Schedule);
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter");
+    let first = f.doc(cx);
+    let dates = f.update(cx, |h, _, _| {
+        h.disk
+            .store
+            .as_ref()
+            .unwrap()
+            .history(None)
+            .unwrap()
+            .access
+            .dates
+            .clone()
+    });
+    assert_eq!(dates.len(), 1);
+    f.tick(cx, "2028-02-29T23:59:59Z", 0);
+    f.tick(cx, "2028-03-01T00:00:00Z", 0);
+    assert_eq!(f.doc(cx), first);
+    assert_eq!(
+        dates,
+        f.update(cx, |h, _, _| h
+            .disk
+            .store
+            .as_ref()
+            .unwrap()
+            .history(None)
+            .unwrap()
+            .access
+            .dates
+            .clone())
+    );
+    f.attach(cx, &second, true);
+    assert!(f.update(cx, |h, _, _| h.resolve_day(key) == Err(Error::Stale)));
+    f.input(cx, "工作区乙");
+    let next = f.doc(cx);
+    assert_ne!(next.id, first.id);
+    assert_eq!(next.title, first.title);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), first);
+}
+
+#[gpui::test]
+fn daily_rollover_keeps_panels(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    for panel in 0..3 {
+        f.update(cx, |h, w, c| {
+            let d = h.workspace.session(h.active().id).unwrap().doc();
+            let (doc, block) = (d.id, d.blocks[0].id);
+            let key = h.daily.current.unwrap();
+            match panel {
+                0 => h.board.task = Some((doc, block)),
+                1 => h.board.memory = Some(doc),
+                _ => h.calendar.visible = true,
+            }
+            let next = h
+                .calendar
+                .today
+                .succ_opt()
+                .unwrap()
+                .and_hms_opt(0, 0, 1)
+                .unwrap()
+                .and_utc();
+            h.tick_day(next, &chrono::Utc, w, c);
+            assert_eq!(h.daily.current, Some(key));
+            match panel {
+                0 => assert_eq!(h.board.task.take(), Some((doc, block))),
+                1 => assert_eq!(h.board.memory.take(), Some(doc)),
+                _ => assert!(std::mem::take(&mut h.calendar.visible)),
+            }
+            h.open_day(h.daily.key(h.calendar.today), w, c).unwrap();
+            h.focus(w, c);
+        });
+    }
+}

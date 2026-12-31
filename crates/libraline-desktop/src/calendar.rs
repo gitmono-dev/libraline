@@ -44,17 +44,19 @@ impl Desktop {
         self.calendar.enabled = true;
         self.calendar.switched();
         self.focus(w, cx);
-        cx.spawn(async move |weak, cx| {
+        cx.observe_window_activation(w, |h, w, c| {
+            if w.is_window_active() {
+                h.tick_day(Utc::now(), &Local, w, c)
+            }
+        })
+        .detach();
+        cx.spawn_in(w, async move |weak, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(5))
                     .await;
                 if weak
-                    .update(cx, |h, cx| {
-                        if h.calendar.refresh(Utc::now(), &Local) && h.calendar.visible {
-                            cx.notify();
-                        }
-                    })
+                    .update_in(cx, |h, w, c| h.tick_day(Utc::now(), &Local, w, c))
                     .is_err()
                 {
                     break;
@@ -63,6 +65,54 @@ impl Desktop {
         })
         .detach()
     }
+    // Re-evaluate the civil day, including a zone change without a midnight
+    // tick. Never replay elapsed days after suspension.
+    pub fn tick_day(
+        &mut self,
+        now: chrono::DateTime<Utc>,
+        zone: &impl TimeZone,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.calendar.today;
+        if !self.calendar.refresh(now, zone) {
+            return;
+        }
+        if self.daily.current == Some(self.daily.key(previous))
+            && !self.calendar.visible
+            && self.board.task.is_none()
+            && self.board.memory.is_none()
+            && self.repository.is_none()
+            && self.delegation.is_none()
+            && self.daily.blank.is_some()
+            && !self.daily.engaged
+            && !self.daily.composing
+            && !self.daily.retained
+            && self.field.is_none()
+            && self.nav.is_none()
+            && self.menu.is_none()
+            && self.disk.confirm.is_none()
+            && !self.disk.choosing
+            && !self.disk.publishing
+            && self.disk.pending.is_empty()
+            && self.disk.uncertain.is_empty()
+            && self.daily.blank.as_ref().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.query(gpui_rich::gpui::view::ViewState).has_ime_preedit
+                    && v.document().blocks().iter().all(|b| text(b).is_empty())
+            })
+            && self
+                .open_day(self.daily.key(self.calendar.today), w, cx)
+                .is_ok()
+        {
+            self.sync(cx);
+            self.focus(w, cx);
+        }
+        if self.calendar.visible || self.daily.current.is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn today(&mut self) -> Result<()> {
         if self.tabs.iter().flatten().any(|p| p.marked) {
             return Err(Error::Composing);

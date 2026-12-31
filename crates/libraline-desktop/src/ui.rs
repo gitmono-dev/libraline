@@ -182,6 +182,9 @@ impl Desktop {
         }
     }
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.blank.is_some() {
+            self.daily.engaged = true;
+        }
         let k = &e.keystroke;
         let key = k.key.as_str();
         let cmd = k.modifiers.platform;
@@ -568,9 +571,15 @@ impl Render for Desktop {
             .text_sm()
             .child(self.nav_button(cx))
             .when(self.daily.current.is_some(), |s| {
-                s.child(button("今天 · 任务", Daily, false, cx))
-                    .child(button("返回编辑器", Resume, false, cx))
-                    .child(button("打开工作区", OpenWorkspace, false, cx))
+                s.when(
+                    self.daily
+                        .current
+                        .is_some_and(|k| k.1 != self.calendar.today),
+                    |s| s.child(button("回到今天", Diary, true, cx)),
+                )
+                .child(button("今天 · 任务", Daily, false, cx))
+                .child(button("返回编辑器", Resume, false, cx))
+                .child(button("打开工作区", OpenWorkspace, false, cx))
             })
             .when(split && !self.daily.unbound(), |s| {
                 s.child(button(
@@ -840,7 +849,11 @@ impl Render for Desktop {
                         div()
                             .mt_6()
                             .text_sm()
-                            .child("今日还没有记录 · 直接输入，⌘S 保存"),
+                            .child("该日还没有记录 · 直接输入，⌘S 保存"),
+                    )
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|h, _, _, _| h.daily.engaged = true),
                     )
                     .child(RichEditor::new(view).flex_1().w_full());
             } else {
