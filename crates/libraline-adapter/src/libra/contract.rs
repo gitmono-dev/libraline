@@ -226,3 +226,4 @@ fn ll50_head_changes_without_generation_change() {
         assert_eq!(p.check(&a, &a), Err(Failure::Changed));
     }
 }
+mod comparison;
