@@ -1,5 +1,9 @@
 中文 | [English](README.md)
 
+<p align="center">
+  <img src="assets/libra-logo-without-words.svg" width="128" height="128" alt="LibraLine">
+</p>
+
 # LibraLine
 
 LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-tools/libra) 桌面客户端。我们想先验证一个问题。**需求变了，代码还没变，换人或换 Agent 后，接手者能否判断哪些工作仍然有效？**

@@ -23,12 +23,26 @@ mkdir -p "$bundle/Contents/Resources/KaTeX"
 python3 -I crates/libraline-desktop/notices.py "$bundle/Contents/Resources"
 cp LICENSE "$bundle/Contents/Resources/"
 cp LICENSES/KaTeX/*.txt "$bundle/Contents/Resources/KaTeX/"
+icons="$root/LibraLine.iconset"
+mkdir "$icons"
+for size in 16 32 128 256 512; do
+    for scale in 1 2; do
+        suffix=""
+        if [ "$scale" = 2 ]; then suffix="@2x"; fi
+        px=$((size * scale))
+        sips -z "$px" "$px" assets/libra-logo-without-words.png \
+            --out "$icons/icon_${size}x${size}${suffix}.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$bundle/Contents/Resources/LibraLine.icns"
+rm -r "$icons"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>$identifier</string>
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundleExecutable</key><string>libraline-desktop</string>
+<key>CFBundleIconFile</key><string>LibraLine.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>NSHighResolutionCapable</key><true/>

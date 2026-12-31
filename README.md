@@ -1,5 +1,9 @@
 [中文](README.zh-CN.md) | English
 
+<p align="center">
+  <img src="assets/libra-logo-without-words.svg" width="128" height="128" alt="LibraLine">
+</p>
+
 # LibraLine
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
