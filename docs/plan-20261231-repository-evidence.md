@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-37 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 05:39:00 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-38 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 05:50:00 UTC |
 
 ## 目标与事实基线
 
@@ -131,13 +131,13 @@
 ### Task LL-38 · 固定普通 Git 的提交与差异
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / done
 - 输入基线：LL-37、Git B 及其副本。
 - 改动范围：adapter/git.rs 和 Git 测试样本。禁止改索引、写对象或自动切换为 Libra。
 - 验收条件
-  - [ ] 在没有 Libra 时浏览状态、历史、工作树差异，固定两次提交并重新解析两侧内容。覆盖合并、删除、改名、二进制和非 UTF-8 路径。
-  - [ ] 缺对象、浅历史边界、外部 diff、懒取对象、同 SHA 异仓及不支持的算法均不越界，不补抓。
-  - [ ] 切换分支后仍回到旧对象，工作树预览不可固定为已核验提交，无仓模式不受影响。
+  - [x] 在没有 Libra 时浏览状态、历史、工作树差异，固定两次提交并重新解析两侧内容。覆盖合并、删除、改名、二进制和非 UTF-8 路径。
+  - [x] 缺对象、浅历史边界、外部 diff、懒取对象、同 SHA 异仓及不支持的算法均不越界，不补抓。
+  - [x] 切换分支后仍回到旧对象，工作树预览不可固定为已核验提交，无仓模式不受影响。
 - 验证方法：G、T2/T5。用预建真实 Git 仓比对树与 blob，另用固定向量验证未支持算法后 R。
 - 回滚：发现错指或副作用关闭 Git 读取，旧引用标待核验，复查原索引和对象清单。
 
@@ -283,6 +283,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 05:22:34 UTC | LL-35 · 基线 63a83ad35bb1 | macOS arm64 · 清单 fec7936452b9336a1751a5386b44bec6851db1137bc51e3eb5162ffd5c3c7d1d | T2 及 G 通过，验证有序两端、非 UTF-8 路径、算法、世代和动态版本别名拒绝。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:31:39 UTC | LL-36 · 基线 fa0908b0b59e | macOS arm64 · 清单 cdfbd4908264fcf3e3b3ea61b65738110bed085da07b3c1994765ff5bd9f92a2 | T3 与 G 通过。含 v4 世代、篡改、恢复与发布中断、磁盘满、双仓重放和桌面开关测试。见 [格式说明](ll-36-format.md)。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:39:00 UTC | LL-37 · 基线 e56b5ee6d02f | macOS arm64 · 清单 ea84f16407743e5d247c6422b8126c7d0bd33e61b1a1875f07f689ee69e19d9d | T1、T4 与 G 通过。拒绝配置跳转与仓外读取，固定 Xcode Git 身份，Libra 仍禁用。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 05:50:00 UTC | LL-38 · 基线 19d96a0d0452 | macOS arm64 · 清单 cb6a2b0e4effad67a042bf8f41562e0b225917ca61d5036207cbdaa31ef65f7c | T5、T6 相关边界及 G 通过。固定比较重算两端提交和各级树，选段另核对 blob，gitlink 不递归。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 每轮冻结同一隔离副本，保存文件清单与 SHA-256。agy Gemini Neon High 和独立无历史 Codex 只读复核，均明确给出 `VERDICT: PASS` 才通过。任一失败逐项修订后两方重审，超时或空结果不计。评审回执在交付消息记录，保留送审原文。实施时按卡记录提交、命令、实际观察、遗留项和两份结论，最后另做整期双审。评审通过不替代技术验收。
 

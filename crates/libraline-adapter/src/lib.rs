@@ -1,6 +1,7 @@
 //! Local, owner-initiated repository reads. No path or command comes from MCP.
 #![forbid(unsafe_code)]
 pub mod binding;
+pub mod git;
 pub mod reader;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
