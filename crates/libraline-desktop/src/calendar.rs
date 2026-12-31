@@ -5,7 +5,7 @@ use gpui_kit::{
     FocusHandle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb,
 };
 use libraline_core::{access::Schedule, graph::Target, workflow::State};
-use ui::{bar, button};
+use ui::{KeyboardControl, bar, button};
 
 pub struct Calendar {
     pub focus: FocusHandle,
@@ -345,10 +345,14 @@ impl Desktop {
                         .child("暂无任务"),
                 )
             }
-            for (n, item) in items.into_iter().enumerate() {
+            for item in items {
+                let Op::Visit(doc, block, epoch) = item.op else {
+                    continue;
+                };
                 list = list.child(
                     div()
-                        .id((name, n))
+                        .id(format!("agenda-{epoch}-{doc}-{block}"))
+                        .keyboard(format!("{} · {} · {}", name, item.title, item.context))
                         .py_2()
                         .px_3()
                         .rounded_md()

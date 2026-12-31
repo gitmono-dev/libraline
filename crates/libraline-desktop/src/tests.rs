@@ -6891,3 +6891,165 @@ fn daily_navigation_stream_controls(cx: &mut TestAppContext) {
         }
     }
 }
+
+impl Fixture {
+    fn activate_control(&self, cx: &mut TestAppContext, key: &'static str) {
+        let mut v = gpui::VisualTestContext::from_window(self.window, cx);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        v.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        v.simulate_event(gpui::KeyUpEvent { keystroke });
+        self.draw(cx);
+    }
+    fn control(&self, cx: &mut TestAppContext) -> Option<String> {
+        self.update(cx, |_, w, c| {
+            ui::focused_control(w, c).map(|s| s.to_string())
+        })
+    }
+}
+
+#[gpui::test]
+fn controls_keyboard(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "正文");
+    let d = f.doc(cx);
+    for width in [680., 1150., 1745.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(700.)));
+        f.draw(cx);
+        f.keys(cx, "f6");
+        assert_eq!(f.control(cx).as_deref(), Some("文档"));
+        f.keys(cx, "tab");
+        assert_eq!(f.control(cx).as_deref(), Some("查找文档或块"));
+        f.keys(cx, "shift-tab");
+        f.activate_control(cx, "enter");
+        assert!(f.update(cx, |h, w, _| h.nav_focus.is_focused(w)));
+        f.keys(cx, "escape f6 tab");
+        f.activate_control(cx, "space");
+        assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().search.is_some()));
+        f.keys(cx, "escape f6 escape");
+        assert!(f.update(cx, |h, w, c| {
+            h.active().view.read(c).focus_handle(c).is_focused(w)
+        }));
+        assert_eq!(f.doc(cx), d);
+    }
+}
+
+#[gpui::test]
+fn controls_keyboard_agenda(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "唯一任务");
+    f.keys(cx, "cmd-enter");
+    let d = f.doc(cx);
+    for width in [680., 1150., 1745.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(700.)));
+        f.op(cx, Op::Daily);
+        f.keys(cx, "f6");
+        for _ in 0..12 {
+            if f.control(cx).is_some_and(|s| s.contains("唯一任务")) {
+                break;
+            }
+            f.keys(cx, "tab");
+        }
+        assert!(f.control(cx).unwrap().contains("唯一任务"));
+        f.activate_control(cx, "enter");
+        assert!(f.update(cx, |h, w, c| !h.calendar.visible
+            && h.active().view.read(c).focus_handle(c).is_focused(w)));
+        assert_eq!(f.focus_point(cx).block, d.blocks[0].id);
+        assert_eq!(f.doc(cx), d);
+    }
+}
+
+#[gpui::test]
+fn controls_keyboard_protects_input(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "甲");
+    f.keys(cx, "enter");
+    f.input(cx, "乙");
+    f.keys(cx, "tab");
+    assert_eq!(f.doc(cx).blocks[1].depth, 1);
+    f.keys(cx, "f6 tab");
+    assert_eq!(f.control(cx).as_deref(), Some("日历"));
+    f.keys(cx, "escape cmd-/ f6");
+    assert!(f.control(cx).is_none());
+    f.keys(cx, "escape");
+    let d = f.doc(cx);
+    f.update(cx, |h, w, c| {
+        h.active().view.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "ni", Some(2..2), w, c);
+        })
+    });
+    f.draw(cx);
+    f.keys(cx, "f6");
+    assert!(f.control(cx).is_none());
+    assert!(f.update(cx, |h, w, c| h.active().marked
+        && h.active().view.read(c).focus_handle(c).is_focused(w)));
+    assert_eq!(f.doc(cx), d);
+}
+
+#[gpui::test]
+fn controls_keyboard_lock(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "任务");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let peer = owner.register_peer().unwrap();
+    owner
+        .approve(owner.preview(&peer, d.id, d.blocks[0].id).unwrap())
+        .unwrap();
+    f.update(cx, |h, _, _| h.refresh_agenda().unwrap());
+    f.draw(cx);
+    f.keys(cx, "f6");
+    for _ in 0..20 {
+        if f.control(cx).as_deref() == Some("锁定全部协作") {
+            break;
+        }
+        f.keys(cx, "tab");
+    }
+    assert_eq!(f.control(cx).as_deref(), Some("锁定全部协作"));
+    assert!(owner.deliver(&peer, |_, _| ()).is_some());
+    f.keys(cx, "ctrl-cmd-l");
+    assert!(owner.deliver(&peer, |_, _| ()).is_none());
+    assert_eq!(f.doc(cx), d);
+    assert!(f.update(cx, |h, w, c| {
+        h.active().view.read(c).focus_handle(c).is_focused(w)
+    }));
+}
+
+#[gpui::test]
+fn controls_keyboard_layout(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.input(cx, "中 ABC 😀");
+    let d = f.doc(cx);
+    for (width, height) in [(680., 700.), (1150., 760.), (1745., 987.)] {
+        cx.simulate_window_resize(f.window, size(px(width), px(height)));
+        f.draw(cx);
+        let title = v.debug_bounds("page-title-0").unwrap();
+        let pos = f.focus_point(cx);
+        for _ in 0..3 {
+            f.keys(cx, "f6 tab tab tab");
+            assert_eq!(f.control(cx).as_deref(), Some("分栏"));
+            assert_eq!(v.debug_bounds("page-title-0").unwrap(), title);
+            f.activate_control(cx, "enter");
+            assert!(f.update(cx, |h, _, _| h.tabs[h.tab].len() == 2 && h.side == 1));
+            f.keys(cx, "cmd-w");
+            let split = v.debug_bounds("分栏").unwrap().center();
+            v.simulate_click(split, Default::default());
+            f.draw(cx);
+            let close = v.debug_bounds("关栏").unwrap().center();
+            v.simulate_click(close, Default::default());
+            f.draw(cx);
+            v.simulate_click(title.center(), Default::default());
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| h.field.is_some()));
+            f.keys(cx, "escape");
+            assert_eq!(f.focus_point(cx), pos);
+            assert_eq!(f.doc(cx), d);
+        }
+    }
+}

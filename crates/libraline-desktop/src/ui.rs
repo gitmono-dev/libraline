@@ -274,6 +274,38 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        let on_control = focused_control(w, cx).is_some();
+        let enter_controls = key == "f6"
+            && !cmd
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && self.field.is_none()
+            && self.menu.is_none()
+            && !self.disk.choosing
+            && !self.daily.composing
+            && !self.tabs.iter().flatten().any(|p| p.marked);
+        if enter_controls || on_control {
+            if cmd || k.modifiers.control || k.modifiers.alt {
+                cx.stop_propagation();
+                return;
+            }
+            match key {
+                "escape" => self.focus(w, cx),
+                "tab" | "f6" => {
+                    if shift {
+                        w.focus_prev(cx)
+                    } else {
+                        w.focus_next(cx)
+                    }
+                }
+                // GPUI matches a down/up pair on the same control.
+                "enter" | "space" if !e.is_held => return,
+                _ => (),
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.panel_focus.is_focused(w) && !(cmd && matches!(key, "s" | "j")) {
             cx.stop_propagation();
             return;
@@ -508,6 +540,27 @@ impl Desktop {
         }
     }
 }
+// Toolbar navigation is opt-in. Keep Tab for the outliner until F6.
+pub(super) trait KeyboardControl: InteractiveElement {
+    fn keyboard(self, label: impl Into<SharedString>) -> Self {
+        let mut context = gpui_kit::KeyContext::default();
+        context.set("libraline_control", label);
+        self.tab_index(1)
+            .key_context(context)
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
+            .focus(|s| s.bg(rgb(0xc9e6ff)).text_color(rgb(0x123957)).underline())
+    }
+}
+impl<T: InteractiveElement> KeyboardControl for T {}
+
+pub(super) fn focused_control(w: &Window, cx: &App) -> Option<SharedString> {
+    w.focused(cx).filter(|h| h.tab_index == 1 && h.tab_stop)?;
+    w.context_stack()
+        .iter()
+        .rev()
+        .find_map(|c| c.get("libraline_control").cloned())
+}
+
 pub(super) fn button(
     label: impl Into<SharedString>,
     op: Op,
@@ -515,7 +568,7 @@ pub(super) fn button(
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
     let label = label.into();
-    let control = div().id(label.clone());
+    let control = div().id(label.clone()).keyboard(label.clone());
     #[cfg(test)]
     let control = control.debug_selector(|| match op {
         Op::CrossStop(_) => "stop-excerpt".into(),
@@ -528,6 +581,7 @@ pub(super) fn button(
         .px_2()
         .py_1()
         .cursor_pointer()
+        .when(active, |s| s.underline())
         .bg(rgb(if active { 0xddeeea } else { 0xf2f5f7 }))
         .text_color(rgb(if active { 0x146955 } else { 0x415465 }))
         .text_sm()
@@ -562,7 +616,7 @@ impl Render for Desktop {
         let width = window_width - if dock { appearance::RAIL } else { 0. };
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
-            return self.shell(self.daily_view(width, cx), dock, cx);
+            return self.shell(self.daily_view(width, cx), dock, w, cx);
         }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
@@ -573,7 +627,11 @@ impl Render for Desktop {
         let split = self.daily.current.is_none() && self.tabs[self.tab].len() == 2;
         let compact = !appearance::fits_pair(width);
         let panel_only = compact && self.repository.is_some() && self.field.is_none() && !p.marked;
-        if panel_only && self.nav.is_none() && !self.panel_focus.is_focused(w) {
+        if panel_only
+            && focused_control(w, cx).is_none()
+            && self.nav.is_none()
+            && !self.panel_focus.is_focused(w)
+        {
             w.focus(&self.panel_focus, cx);
         } else if !panel_only && self.nav.is_none() && self.panel_focus.is_focused(w) {
             self.focus(w, cx);
@@ -634,6 +692,7 @@ impl Render for Desktop {
             .child(
                 div()
                     .id("find-note")
+                    .keyboard("查找文档或块")
                     .flex_none()
                     .w(px(if width >= 640. { 200. } else { 76. }))
                     .h(px(30.))
@@ -651,7 +710,7 @@ impl Render for Desktop {
                         "查找"
                     }),
             )
-            .child(button("＋", New, false, cx))
+            .child(button("新建", New, false, cx))
             .child(button(
                 if split { "关栏" } else { "分栏" },
                 if split { Close } else { Split },
@@ -928,7 +987,7 @@ impl Render for Desktop {
                     }))
                     .child(button("保存", Save, false, cx)),
             );
-            return self.shell(self.with_commands(root, false, w, cx), dock, cx);
+            return self.shell(self.with_commands(root, false, w, cx), dock, w, cx);
         }
         if let Some(collaboration::Confirmation {
             intent: collaboration::Intent::Share(card, target, (rev, _), preview),
@@ -1283,6 +1342,7 @@ impl Render for Desktop {
             let inset = appearance::inset(if single { width } else { 0. });
             let heading = div()
                 .id(("page-title", i))
+                .keyboard(format!("第 {} 栏 · 重命名", i + 1))
                 .flex_none()
                 .max_h(px(90.))
                 .mt(px(if single { 36. } else { 12. }))
@@ -1369,7 +1429,7 @@ impl Render for Desktop {
         let hint = if p.marked {
             "正在组合输入"
         } else if self.status.is_empty() {
-            "输入 / 查看命令"
+            "输入 / 查看命令 · F6 选择按钮"
         } else {
             self.status.as_str()
         };
@@ -1408,7 +1468,12 @@ impl Render for Desktop {
                 .child(format!("{} 块", d.blocks.len()))
                 .child(button(state, Save, session.dirty(), cx)),
         );
-        self.shell(self.with_commands(root, split && !compact, w, cx), dock, cx)
+        self.shell(
+            self.with_commands(root, split && !compact, w, cx),
+            dock,
+            w,
+            cx,
+        )
     }
 }
 impl Desktop {
@@ -1507,6 +1572,7 @@ impl Desktop {
                             .px_3()
                             .h(px(34.))
                             .cursor_pointer()
+                            .when(selected, |s| s.border_l_2().border_color(rgb(0x146955)))
                             .bg(rgb(if selected { 0xe5f3f0 } else { 0xffffff }))
                             .hover(|s| s.bg(rgb(0xf0f5f7)))
                             .child(div().flex_1().min_w_0().truncate().child(label))
@@ -2047,6 +2113,7 @@ impl Desktop {
     pub(super) fn nav_button(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("nav-toggle")
+            .keyboard("文档")
             .flex_none()
             .text_sm()
             .text_color(rgb(0x415465))
@@ -2057,7 +2124,34 @@ impl Desktop {
             .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
             .child("☰  文档")
     }
-    fn shell(&self, body: gpui_kit::Div, dock: bool, cx: &Context<Self>) -> gpui_kit::Div {
+    fn shell(
+        &self,
+        body: gpui_kit::Div,
+        dock: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        // A focused action can be inside a scrolled strip. Echo its name in
+        // the viewport without changing text layout or scroll position.
+        let body = body.when_some(focused_control(w, cx), |body, label| {
+            body.child(
+                div()
+                    .absolute()
+                    .left(px(20.))
+                    .right(px(20.))
+                    .bottom(px(48.))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x182026))
+                    .text_color(rgb(0xffffff))
+                    .text_sm()
+                    .truncate()
+                    .child(format!(
+                        "焦点  {label}    ·    Tab 切换    ↵ 执行    Esc 返回"
+                    )),
+            )
+        });
         let Some(cursor) = self.nav else { return body };
         let mut list = div()
             .id("notes")

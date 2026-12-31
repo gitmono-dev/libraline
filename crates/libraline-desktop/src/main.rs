@@ -674,6 +674,9 @@ impl Desktop {
         self.status.clear();
         if matches!(op, Op::CrossStop(_) | Op::CrossLock) {
             self.emergency_stop(op);
+            if ui::focused_control(w, cx).is_some() {
+                self.focus(w, cx);
+            }
             cx.notify();
             return;
         }

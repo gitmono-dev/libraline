@@ -572,7 +572,11 @@ impl Desktop {
             hidden = true;
         }
         f.hidden = hidden;
-        if !locked && hidden && !self.calendar.focus.is_focused(w) {
+        if !locked
+            && hidden
+            && ui::focused_control(w, cx).is_none()
+            && !self.calendar.focus.is_focused(w)
+        {
             w.focus(&self.calendar.focus, cx);
         }
         stack = stack.child(
