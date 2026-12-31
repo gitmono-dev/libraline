@@ -160,6 +160,7 @@ impl NoteService {
     }
     pub fn export_handoff(&self, draft: &Handoff, dir: &Path) -> Result<PathBuf> {
         let _ = self.flush_expired();
+        let end = libraline_adapter::reader::request_deadline();
         let g = &draft.preview.grant;
         let bytes = draft.markdown();
         let path = dir.join(format!("handoff-{}.md", g.task));
@@ -170,11 +171,7 @@ impl NoteService {
             basis.is_empty() || initial.seq == draft.preview.evidence_seq,
             "请重新核对证据"
         );
-        let proofs = self.resolve_sources(
-            &initial,
-            &basis,
-            Instant::now() + std::time::Duration::from_secs(15),
-        )?;
+        let proofs = self.resolve_sources(&initial, &basis, end)?;
         #[cfg(test)]
         if !basis.is_empty() {
             self.verification_barrier()?;
@@ -189,7 +186,9 @@ impl NoteService {
                 );
                 live.check_handoff(h, g, &draft.scope, &bytes)?;
                 ensure!(
-                    basis == h.required(g.document, &event)? && proofs.iter().all(|p| p.live()),
+                    (basis.is_empty() || Instant::now() < end)
+                        && basis == h.required(g.document, &event)?
+                        && proofs.iter().all(|p| p.live()),
                     "证据已失效"
                 );
                 let mut file = tempfile::NamedTempFile::new_in(dir)?;
@@ -197,7 +196,9 @@ impl NoteService {
                 file.as_file().sync_all()?;
                 live.check_handoff(h, g, &draft.scope, &bytes)?;
                 ensure!(
-                    basis == h.required(g.document, &event)? && proofs.iter().all(|p| p.live()),
+                    (basis.is_empty() || Instant::now() < end)
+                        && basis == h.required(g.document, &event)?
+                        && proofs.iter().all(|p| p.live()),
                     "证据已失效"
                 );
                 file.persist_noclobber(&path)

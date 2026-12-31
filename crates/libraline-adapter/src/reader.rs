@@ -32,6 +32,11 @@ const PROFILE: &str = r#"
 (deny process-fork)
 "#;
 
+/// One absolute limit per owner action. Child rounds can only shorten it.
+pub fn request_deadline() -> Instant {
+    Instant::now() + ROUND
+}
+
 pub struct Round<'a> {
     selection: &'a Selection,
     deadline: Instant,
@@ -42,7 +47,9 @@ impl<'a> Round<'a> {
         selection.check()?;
         Ok(Self {
             selection,
-            deadline: Instant::now() + ROUND,
+            deadline: selection
+                .deadline
+                .map_or_else(request_deadline, |end| end.min(request_deadline())),
             pages: 0,
         })
     }
@@ -257,6 +264,9 @@ fn execute(
         .stderr(Stdio::piped());
     #[cfg(test)]
     let spawn_start = Instant::now();
+    if Instant::now() >= until {
+        return Err(Failure::Expired);
+    }
     let mut child = match ticket {
         Some(t) => t.spawn(&mut cmd).map_err(|e| {
             if e == Failure::Denied {
@@ -302,6 +312,9 @@ fn execute(
     let bytes = output.map_err(|_| Failure::Unavailable)??;
     let diag = errors.map_err(|_| Failure::Unavailable)??;
     check()?;
+    if Instant::now() >= until {
+        return Err(Failure::Expired);
+    }
     if !status.success() || !diag.is_empty() {
         return Err(Failure::Unavailable);
     }
@@ -355,6 +368,53 @@ mod tests {
             assert!(decode::<Data>(bad.as_bytes(), "read").is_err())
         }
         assert!(decode::<Data>(&vec![0; LIMIT + 1], "read").is_err())
+    }
+
+    #[test]
+    fn ll53_rounds_share_an_absolute_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".git/objects/info")).unwrap();
+        fs::create_dir(root.join(".git/refs")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let scope = Scope {
+            workspace_generation: Id::encode([1; 12]),
+            task: Anchor {
+                document: Id::encode([2; 12]),
+                block: Id::encode([3; 12]),
+                revision: NonZeroU64::MIN,
+            },
+            request: 1,
+            evidence_version: 0,
+        };
+        let choose = || Selection::choose(&root, false, scope).unwrap().0;
+        assert!(matches!(
+            choose().bind_until(Instant::now()),
+            Err(Failure::Expired)
+        ));
+        let end = Instant::now() + Duration::from_secs(4);
+        let bound = choose().bind_until(end).unwrap();
+        assert_eq!(bound.registration_deadline(), end);
+        let page = bound.for_request(end);
+        let first = Round::start(page.selection()).unwrap();
+        assert_eq!(first.deadline, end);
+        let panel = crate::tool::Probe::default();
+        let nested = page
+            .for_review(panel.ticket())
+            .for_request(request_deadline());
+        assert_eq!(
+            Round::start(nested.selection()).unwrap().deadline,
+            first.deadline
+        );
+        // Exhaust the shared budget between queries without a 15s sleep.
+        let expired = nested.for_request(Instant::now());
+        assert!(matches!(expired.git_snapshot(20), Err(Failure::Expired)));
+        assert!(matches!(
+            expired.for_request(request_deadline()).git_snapshot(20),
+            Err(Failure::Expired)
+        ));
+        // The registered source is not a request view.
+        assert!(Round::start(bound.selection()).unwrap().deadline > end);
     }
 
     #[test]

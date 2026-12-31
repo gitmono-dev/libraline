@@ -10,10 +10,7 @@ use std::{path::Path, sync::Mutex};
 pub(crate) struct Requests(Mutex<Option<(Scope, Cancel)>>, Mutex<Registry>);
 use libraline_adapter::{binding::Bound, tool::Verified};
 use libraline_core::{Id, access::Event};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 #[derive(Default)]
 struct Registry {
     sources: std::collections::BTreeMap<Id, (Arc<Bound>, Cancel)>,
@@ -181,6 +178,9 @@ impl crate::NoteService {
     }
     /// The service retains the selected capability only until lock or replacement.
     pub fn replace_git(&self, next: Option<Verified>) -> Result<()> {
+        self.replace_git_until(next, libraline_adapter::reader::request_deadline())
+    }
+    pub fn replace_git_until(&self, next: Option<Verified>, end: Instant) -> Result<()> {
         if !self.evidence_enabled || self.schema() != 4 || self.stopped() {
             return Err(Failure::Denied);
         }
@@ -190,6 +190,9 @@ impl crate::NoteService {
         let stale = {
             let mut pending = self.requests.0.lock().unwrap();
             let mut registry = self.requests.1.lock().unwrap();
+            if Instant::now() >= end {
+                return Err(Failure::Expired);
+            }
             if let Some(previous) = registry.git.take() {
                 if next.as_ref().is_some_and(|t| t.same_generation(&previous)) {
                     registry.git = Some(previous);
@@ -264,6 +267,16 @@ impl crate::NoteService {
             self.invalidate_repository(source.binding().id)
         })
     }
+    pub fn publish_in_time(&self, source: &Bound, end: Instant) -> bool {
+        if self.recheck_repository(source).is_err() {
+            return false;
+        }
+        if Instant::now() >= end {
+            self.invalidate_repository(source.binding().id);
+            return false;
+        }
+        true
+    }
     pub fn invalidate_repository(&self, id: Id) {
         {
             let mut registry = self.requests.1.lock().unwrap();
@@ -318,12 +331,18 @@ impl crate::NoteService {
                     .context("请重新关联来源")?
                     .0
                     .clone();
-                proofs.push(source.observe(reference).inspect_err(|_| {
-                    self.check_selected_git();
-                    self.invalidate_repository(binding.id)
-                })?);
+                proofs.push(
+                    source
+                        .for_request(end)
+                        .observe(reference)
+                        .inspect_err(|_| {
+                            self.check_selected_git();
+                            self.invalidate_repository(binding.id)
+                        })?,
+                );
             }
         }
+        anyhow::ensure!(Instant::now() < end, "核验已过期");
         Ok(proofs)
     }
     pub fn register_repository(&self, source: Bound) -> Result<Arc<Bound>> {
@@ -340,6 +359,9 @@ impl crate::NoteService {
                     check(self, *scope, h)?;
                     source.selection().check()?;
                     let mut registry = self.requests.1.lock().unwrap();
+                    if Instant::now() >= source.registration_deadline() {
+                        return Err(Failure::Expired);
+                    }
                     registry
                         .sources
                         .insert(source.binding().id, (source.clone(), c.clone()));
@@ -361,6 +383,14 @@ impl crate::NoteService {
         edit: libraline_core::access::EvidenceEdit,
         ticket: libraline_adapter::tool::Ticket,
     ) -> anyhow::Result<u64> {
+        self.confirm_evidence_until(edit, ticket, libraline_adapter::reader::request_deadline())
+    }
+    pub fn confirm_evidence_until(
+        &self,
+        edit: libraline_core::access::EvidenceEdit,
+        ticket: libraline_adapter::tool::Ticket,
+        end: Instant,
+    ) -> anyhow::Result<u64> {
         use libraline_core::{access::EvidenceChange, evidence::Target};
         anyhow::ensure!(
             self.evidence_enabled
@@ -370,7 +400,7 @@ impl crate::NoteService {
         );
         ticket.check()?;
         let doc = edit.anchor.document;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = end.min(libraline_adapter::reader::request_deadline());
         let mut grant = None;
         if let EvidenceChange::Attach { reference, .. } = &edit.change
             && let Some(binding) = reference.binding()
@@ -380,7 +410,7 @@ impl crate::NoteService {
                 source.selection().scope().task == edit.anchor && reference.anchor() == edit.anchor,
                 "任务已变化"
             );
-            let review = source.for_review(ticket.clone());
+            let review = source.for_request(deadline).for_review(ticket.clone());
             let target = reference.resolve_in(source.binding())?;
             let result = match target {
                 Target::Session(_) | Target::Checkpoint { .. } => {
@@ -420,7 +450,7 @@ impl crate::NoteService {
         let pause = self.requests.1.lock().unwrap().pause.take();
         if let Some(p) = pause {
             p.0.send(())?;
-            p.1.recv_timeout(Duration::from_secs(12))?;
+            p.1.recv_timeout(std::time::Duration::from_secs(12))?;
         }
         Ok(())
     }
@@ -456,6 +486,7 @@ impl crate::NoteService {
         previous: Option<libraline_store::Permit>,
         expected: Option<u64>,
     ) -> anyhow::Result<u64> {
+        let end = libraline_adapter::reader::request_deadline();
         let h = self.store.history(None)?;
         let basis = h.required(doc, &event)?;
         if matches!(event, Event::Approve(_) | Event::Share(_)) && !basis.is_empty() {
@@ -472,8 +503,7 @@ impl crate::NoteService {
                 .store
                 .record_observed(doc, event, previous, basis, expected, vec![]);
         }
-        let start = Instant::now();
-        let end = start + Duration::from_secs(15);
+
         let epoch = Arc::downgrade(&self.requests.1.lock().unwrap().epoch);
         let proofs = self.resolve_sources(&h, &basis, end)?;
         #[cfg(test)]
@@ -540,7 +570,13 @@ fn ll37_cancel_and_replay_cannot_publish() -> anyhow::Result<()> {
     .tool
     .unwrap();
     s.replace_git(Some(tool.clone()))?;
-    let pending = s.choose_git(&root, anchor, 2, tool.clone())?;
+    std::fs::create_dir(root.join(".git/refs"))?;
+    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    let late = s.register_repository(s.choose_git(&root, anchor, 2, tool.clone())?.bind()?)?;
+    assert!(!s.publish_in_time(&late, Instant::now()));
+    assert!(s.registered_source(late.binding().id).is_none());
+    assert!(tool.active());
+    let pending = s.choose_git(&root, anchor, 3, tool.clone())?;
     s.lock_access();
     assert!(pending.check().is_err());
     assert!(!tool.active() && s.selected_git().is_none());
@@ -564,7 +600,7 @@ impl crate::NoteService {
         std::thread::scope(|scope| {
             let job = scope.spawn(f);
             waiting
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("verification barrier");
             interrupt();
             resume.send(()).unwrap();
@@ -581,7 +617,9 @@ impl crate::NoteService {
         self.requests.1.lock().unwrap().pause = Some((signal, paused));
         std::thread::scope(|scope| {
             let job = scope.spawn(&f);
-            waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+            waiting
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
             f().unwrap();
             resume.send(()).unwrap();
             assert!(job.join().unwrap().is_err());

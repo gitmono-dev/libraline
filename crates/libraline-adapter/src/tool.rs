@@ -235,6 +235,14 @@ fn verify(path: &Path, digest: &str, until: Instant, ticket: &Ticket) -> Result<
 }
 
 pub fn diagnose(kind: Kind, selected: Option<&Path>, ticket: &Ticket) -> Diagnostic {
+    diagnose_until(kind, selected, ticket, crate::reader::request_deadline())
+}
+pub fn diagnose_until(
+    kind: Kind,
+    selected: Option<&Path>,
+    ticket: &Ticket,
+    end: Instant,
+) -> Diagnostic {
     let paths = std::env::var_os("PATH").unwrap_or_default();
     let known = match kind {
         Kind::Git => vec![CLT, XCODE],
@@ -251,7 +259,7 @@ pub fn diagnose(kind: Kind, selected: Option<&Path>, ticket: &Ticket) -> Diagnos
             .map(|p| p.join(name)),
     );
     let mut status = Status::Missing;
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = end.min(Instant::now() + Duration::from_secs(5));
     let choices = selected
         .map(|p| vec![p.to_owned()])
         .unwrap_or_else(|| candidates.collect());

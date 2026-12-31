@@ -3203,6 +3203,13 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
                     let old = s.selected_git().unwrap();
                     let pending = s.choose_git(&root, anchor, 3, old.clone())?;
                     let next = verified_git();
+                    assert_eq!(
+                        s.replace_git_until(Some(next.clone()), std::time::Instant::now()),
+                        Err(libraline_adapter::Failure::Expired)
+                    );
+                    assert!(
+                        old.active() && proof.live() && s.connected(&p) && pending.check().is_ok()
+                    );
                     s.replace_git(Some(next.clone()))?;
                     assert!(!old.active() && !proof.live() && pending.check().is_err());
                     assert!(s.choose_git(&root, anchor, 4, old).is_err());

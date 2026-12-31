@@ -6,6 +6,7 @@ use libraline_core::{
     evidence::{Anchor, Binding, Provider},
 };
 use std::os::unix::fs::MetadataExt;
+use std::time::Instant;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -99,6 +100,7 @@ pub struct Scope {
 pub struct Selection {
     root: PathBuf,
     layout: Layout,
+    pub(crate) deadline: Option<Instant>,
     pub(crate) review: Option<crate::tool::Ticket>,
     libra: bool,
     scope: Scope,
@@ -152,6 +154,7 @@ impl Selection {
             Self {
                 root: path.to_owned(),
                 layout,
+                deadline: None,
                 review: None,
                 libra,
                 scope,
@@ -168,6 +171,9 @@ impl Selection {
         self.scope
     }
     pub fn check(&self) -> Result<()> {
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Failure::Expired);
+        }
         if let Some(token) = &self.review {
             token.check().map_err(|_| Failure::Cancelled)?;
         }
@@ -189,6 +195,11 @@ impl Selection {
         self.libra
     }
     pub fn bind(self) -> Result<Bound> {
+        self.bind_until(crate::reader::request_deadline())
+    }
+    pub fn bind_until(mut self, end: Instant) -> Result<Bound> {
+        let end = end.min(crate::reader::request_deadline());
+        self.deadline = Some(end);
         use libraline_core::{Entropy, System};
         let id = Id::encode(System.bytes().map_err(|_| Failure::Unavailable)?);
         let generation = std::num::NonZeroU64::MIN;
@@ -198,7 +209,10 @@ impl Selection {
         } else {
             (Provider::Git, round.describe()?)
         };
+        round.check()?;
+        self.deadline = None;
         Ok(Bound {
+            registration_deadline: end,
             selection: self,
             binding: Binding {
                 id,
@@ -213,6 +227,7 @@ impl Selection {
 /// Scoped registration created only after provider identification. Never
 /// match a previously recorded Git binding on a path or commit alone.
 pub struct Bound {
+    registration_deadline: Instant,
     selection: Selection,
     binding: Binding,
 }
@@ -220,8 +235,18 @@ impl Bound {
     /// Only the review stops when the panel closes. The owner's registered
     /// binding and all of its peers continue to share the original lifetime.
     pub fn for_review(&self, ticket: crate::tool::Ticket) -> Self {
+        let mut view = self.for_request(crate::reader::request_deadline());
+        view.selection.review = Some(ticket);
+        view
+    }
+    pub fn registration_deadline(&self) -> Instant {
+        self.registration_deadline
+    }
+    /// A transient read view. Never reset a parent action's clock.
+    pub fn for_request(&self, end: Instant) -> Self {
         let s = &self.selection;
         Self {
+            registration_deadline: self.registration_deadline,
             binding: self.binding.clone(),
             selection: Selection {
                 root: s.root.clone(),
@@ -230,7 +255,12 @@ impl Bound {
                 scope: s.scope,
                 tool: s.tool.clone(),
                 valid: s.valid.clone(),
-                review: Some(ticket),
+                deadline: Some(
+                    s.deadline
+                        .unwrap_or_else(crate::reader::request_deadline)
+                        .min(end),
+                ),
+                review: s.review.clone(),
             },
         }
     }

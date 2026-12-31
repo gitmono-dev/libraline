@@ -4595,6 +4595,24 @@ fn ll48_skip_diagnostics_keeps_note(cx: &mut TestAppContext) {
             h.repository.as_ref().unwrap().diagnostic_ticket()
         })
     };
+    {
+        use libraline_adapter::tool::{Kind, diagnose};
+        let current = diagnose(Kind::Git, None, &ticket(cx));
+        let original = current.tool.clone().unwrap();
+        let delayed = diagnose(Kind::Git, None, &ticket(cx));
+        f.update(cx, |h, _, _| {
+            let panel = h.repository.as_mut().unwrap();
+            panel.finish_diagnostic(
+                Kind::Git,
+                Some(current),
+                libraline_adapter::reader::request_deadline(),
+            );
+            panel.finish_diagnostic(Kind::Git, Some(delayed), std::time::Instant::now());
+            assert!(panel.detail().contains("超时"));
+            let selected = h.disk.store.as_ref().unwrap().selected_git().unwrap();
+            assert!(original.active() && selected.same_generation(&original));
+        });
+    }
     let closed = ticket(cx);
     f.op(cx, Op::Evidence(Close));
     f.op(cx, Op::Evidence(Open));

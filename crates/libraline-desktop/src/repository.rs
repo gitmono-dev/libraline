@@ -392,6 +392,43 @@ impl Panel {
             }
         }
     }
+    pub(super) fn finish_diagnostic(
+        &mut self,
+        kind: ToolKind,
+        result: Option<tool::Diagnostic>,
+        end: std::time::Instant,
+    ) {
+        self.busy = false;
+        if std::time::Instant::now() >= end {
+            self.detail = "工具检测超时，请重试。".into();
+            return;
+        }
+        let Some(result) = result else {
+            self.detail = "已取消，保留原选择。".into();
+            return;
+        };
+        if kind == ToolKind::Git {
+            if self
+                .owner
+                .replace_git_until(result.tool.clone(), end)
+                .is_err()
+            {
+                self.detail = "工具选择已过期。".into();
+                return;
+            }
+            self.page = None;
+        }
+        if std::time::Instant::now() >= end {
+            self.tools[usize::from(kind == ToolKind::Libra)] = None;
+            self.detail = "工具检测超时，请重试。".into();
+            return;
+        }
+        let slot = &mut self.tools[usize::from(kind == ToolKind::Libra)];
+        if let Some(old) = slot.replace(result).and_then(|d| d.tool) {
+            old.revoke()
+        }
+        self.detail = "诊断完成，未读取仓库。".into();
+    }
     fn valid(&self, h: &Desktop) -> bool {
         h.repo_evidence
             && !h.tabs.iter().flatten().any(|p| p.marked)
@@ -576,6 +613,7 @@ impl Desktop {
             }
             Diagnose(kind, manual) => {
                 let ticket = r.probe.ticket();
+                let automatic = (!manual).then(libraline_adapter::reader::request_deadline);
                 let picker = manual.then(|| {
                     cx.prompt_for_paths(disk::picker(true, "选择已安装程序 · 仅检查受信任版本"))
                 });
@@ -590,6 +628,7 @@ impl Desktop {
                             .and_then(|v| v.into_iter().next()),
                         None => None,
                     };
+                    let end = automatic.unwrap_or_else(libraline_adapter::reader::request_deadline);
                     let active = weak
                         .update_in(cx, |h, _, _| {
                             h.prune_repository();
@@ -604,31 +643,16 @@ impl Desktop {
                     } else {
                         Some(
                             cx.background_executor()
-                                .spawn(async move { tool::diagnose(kind, selected.as_deref(),&ticket) })
+                                .spawn(async move {
+                                    tool::diagnose_until(kind, selected.as_deref(), &ticket, end)
+                                })
                                 .await,
                         )
                     };
                     let _ = weak.update_in(cx, |h, _, cx| {
                         h.prune_repository();
                         if let Some(r) = h.repository.as_mut().filter(|r| r.token == token) {
-                            r.busy = false;
-                            if let Some(result) = result {
-                                if kind == ToolKind::Git {
-                                    r.page = None;
-                                    if owner.replace_git(result.tool.clone()).is_err() {
-                                        r.detail = "工具选择已过期。".into();
-                                        cx.notify();
-                                        return;
-                                    }
-                                }
-                                let slot = &mut r.tools[usize::from(kind == ToolKind::Libra)];
-                                if let Some(old) = slot.replace(result).and_then(|d| d.tool) {
-                                    old.revoke()
-                                }
-                                r.detail = "诊断完成，未读取仓库。".into();
-                            } else {
-                                r.detail = "已取消，保留原选择。".into()
-                            }
+                            r.finish_diagnostic(kind, result, end);
                             cx.notify()
                         }
                     });
@@ -653,6 +677,7 @@ impl Desktop {
                 r.confirm = Some(EvidenceChange::Detach(item.id()));
             }
             Confirm => {
+                let end = libraline_adapter::reader::request_deadline();
                 let ticket = r.probe.ticket();
                 let change = r.confirm.take().ok_or(Error::Stale)?;
                 let edit = EvidenceEdit {
@@ -666,7 +691,7 @@ impl Desktop {
                 cx.spawn_in(w, async move |weak, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { owner.confirm_evidence(edit, ticket) })
+                        .spawn(async move { owner.confirm_evidence_until(edit, ticket, end) })
                         .await;
                     let _ = weak.update_in(cx, |h, _, cx| {
                         h.prune_repository();
@@ -692,14 +717,18 @@ impl Desktop {
                 let ticket = r.probe.ticket();
                 cx.spawn_in(w,async move|weak,cx|{
                     let path=picker.await.ok().and_then(|v|v.ok()).flatten().and_then(|v|v.into_iter().next());
+                    let end=libraline_adapter::reader::request_deadline();
                     let diagnostic=if !libra&&path.is_some()&&owner.selected_git().is_none(){
-                        Some(cx.background_executor().spawn(async move{tool::diagnose(ToolKind::Git,None,&ticket)}).await)
+                        Some(cx.background_executor().spawn(async move{tool::diagnose_until(ToolKind::Git,None,&ticket,end)}).await)
                     }else{None};
                     let choice=weak.update_in(cx,|h,_,cx|{
                         h.prune_repository();
                         let r=h.repository.as_mut().filter(|r|r.token==token)?;
+                        if std::time::Instant::now()>=end{r.busy=false;r.detail="读取超时，请重选".into();cx.notify();return None}
                         if let Some(d)=diagnostic{
-                            let _=owner.replace_git(d.tool.clone());
+                            if owner.replace_git_until(d.tool.clone(),end).is_err() || std::time::Instant::now()>=end {
+                                r.busy=false;r.detail="工具选择已过期。".into();cx.notify();return None
+                            }
                             r.tools[0]=Some(d);
                         }
                         let selection=path.and_then(|p|if libra{
@@ -713,8 +742,8 @@ impl Desktop {
                     }).ok().flatten();
                     let Some(choice)=choice else{return};
                     let result=cx.background_executor().spawn(async move{
-                        let source=choice.bind()?;
-                        let list=page(&source)?;
+                        let source=choice.bind_until(end)?;
+                        let list=page(&source.for_request(end))?;
                         Ok::<_,anyhow::Error>((source,list))
                     }).await;
                     owner.check_selected_git();
@@ -722,7 +751,7 @@ impl Desktop {
                         h.prune_repository();
                         if let Some(r)=h.repository.as_mut().filter(|r|r.token==token){
                             r.busy=false;
-                            if let Ok((source,list))=result && owner.register_repository(source).is_ok(){
+                            if let Ok((source,list))=result && let Ok(bound)=owner.register_repository(source) && owner.publish_in_time(&bound,end){
                                 r.pending=None;r.page=Some(list);r.detail="选择一项核对。列表为本次读取，不能证明完整历史。".into()
                             }else{r.detail=if libra{"来源不可用或未通过只读检查。Libra 仅支持获准的 redb 测试包。可在任务中手填。"}else{"Git 状态未知。仓库已变化、超限或只读检查未通过，请重选或手填。"}.into()}
                             cx.notify()
@@ -751,7 +780,8 @@ impl Desktop {
                     r.detail = "没有本次会话读取许可。请重新选仓并建立新关联。".into();
                     return Ok(());
                 };
-                let review = source.for_review(r.probe.ticket());
+                let end = libraline_adapter::reader::request_deadline();
+                let review = source.for_request(end).for_review(r.probe.ticket());
                 r.busy = true;
                 cx.spawn_in(w, async move |weak, cx| {
                     let result = cx
@@ -775,7 +805,7 @@ impl Desktop {
                             r.owner.check_selected_git();
                             r.busy = false;
                             if let Ok((detail, children)) = result
-                                && r.owner.recheck_repository(&source).is_ok()
+                                && r.owner.publish_in_time(&source, end)
                             {
                                 r.detail = detail;
                                 r.set_children(&item, children);

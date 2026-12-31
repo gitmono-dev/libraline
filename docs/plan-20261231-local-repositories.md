@@ -299,6 +299,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 10:55:31 UTC | LL-54 · 基线 16322e550409 | macOS arm64 | [Git 成本分解](ll-54-profile.md)。cargo test --release -p libraline-adapter ll54_git_fixed_cost 通过 1 项。每次 7 个进程，未优化。缺 U 等正式输入，T10 与双仓分段未测。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:57:51 UTC | LL-55 · 基线 5813e3f40548 | macOS arm64 | [桌面分项](ll-55-desktop.md)。四组开关的 GPUI 定向用例及旧合成接口四例通过。五期隔离测量包获准按键，锁屏未发送。真实 U、P 与 T11 原生保留待验证。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 11:00:56 UTC | LL-56 · 基线 f5d85286b92f | macOS arm64 | [支持范围与三项决定](ll-56-acceptance.md)。仅交付现有独立部分和缺口，未发布。真实仓、正式接入、原生输入、完整观察和三路对照待补。 | 最终双审及验证回执随本卡提交。 |
+| 2026-12-31 11:05:54 UTC | LL-48a、49、53 整体复核修订 · 基线 87164b7 | macOS arm64 | 前两轮均为 Codex FAIL、agy PASS。第二轮补上独立诊断排队时间及回调前、换工具锁内的时限检查，ll48_skip_diagnostics_keeps_note 和 ll42_evidence_barriers_and_replay 各通过 1 项。修正一次选择、核对或多引用验证在多轮读取中重置时限的问题。cargo test 按名运行 ll53_rounds_share_an_absolute_deadline、ll37_cancel_and_replay_cannot_publish、ll49_git_only，各通过 1 项。 | 修订版双审与 G 见提交回执，真实验收缺口不变。 |
 
 计划、后续各卡及整期分开审查。冻结隔离副本，核对文件清单和计划 SHA-256。无历史 Codex 与本机 agy Gemini Neon High 只读审同一版本，各自明确给出 `VERDICT: PASS` 才通过。任一失败逐条处理并重跑双方，超时、空结果不计。计划回执随交付消息保存，避免修改送审字节。实施时逐卡追加提交、UTC、命令、脱敏实测、失败、恢复与双审记录。代码变化重跑受影响验收，最终候选不得拼接不同路径版本。
 
