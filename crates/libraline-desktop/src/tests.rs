@@ -1663,6 +1663,36 @@ fn disk_inflight_timeout(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.attach(cx, &dir, true);
+    // Exercise receipt recovery with a real multi-megabyte PNG in the same
+    // frozen request, rather than just a large decoded, compressible bitmap.
+    let mut seed = 1u32;
+    let pixels = image::RgbImage::from_fn(1024, 1024, |_, _| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let [_, r, g, b] = seed.to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = bytes.into_inner();
+    assert!(bytes.len() > 2 * 1024 * 1024);
+    let image = Raster::decode(bytes.clone()).unwrap();
+    let key = image.key.clone();
+    f.update(cx, |h, w, cx| {
+        let view = h.active().id;
+        let selection = h
+            .workspace
+            .session(view)
+            .unwrap()
+            .view(view)
+            .unwrap()
+            .selection
+            .unwrap();
+        h.stage_image(selection, image, "验收".into(), cx).unwrap();
+        h.focus(w, cx);
+    });
+    f.keys(cx, "enter right");
     f.input(cx, "已提交批次");
     f.keys(cx, "cmd-d");
     let old = f.doc(cx);
@@ -1709,6 +1739,13 @@ fn disk_inflight_timeout(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-s");
     f.settle(cx);
     assert!(!f.dirty(cx));
+    let expected = f.doc(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), expected);
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.assets.borrow().images[&key].bytes, bytes)
+    });
 }
 
 impl Fixture {
@@ -3685,4 +3722,52 @@ fn calendar_observes_body_commits_without_an_open_board(cx: &mut TestAppContext)
     });
     f.settle(cx);
     assert_eq!(f.update(cx, groups), [0, 1, 0]);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn stale_replay_during_marked_input(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = f.update(cx, |h, w, cx| {
+        h.measure(std::time::Instant::now(), cx);
+        h.prepare_replay("--ll22-ime", w, cx).unwrap();
+        h.disk.path.clone()
+    });
+    f.draw(cx);
+    let original = f.state(cx);
+    assert_eq!(original.1.len(), 1000);
+    assert_eq!(original.1[0], "记录 0001 • 摘要新");
+    f.update(cx, |h, w, cx| {
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        })
+    });
+    cx.run_until_parked();
+    f.update(cx, |h, w, cx| {
+        assert_eq!(h.side, 0);
+        assert!(h.active().marked);
+        let queued = &h.board.queued.as_ref().unwrap().access.children;
+        assert_eq!(queued.len(), 1);
+        assert!(queued.values().all(|c| c.stale_at_commit));
+        h.active().view.update(cx, |v, cx| {
+            assert!(v.focus_handle(cx).is_focused(w));
+            assert!(v.marked_text_range(w, cx).is_some());
+            v.replace_text_in_range(None, "你好", w, cx);
+        })
+    });
+    f.draw(cx);
+    let mut committed = original.1.clone();
+    committed[0].push_str("你好");
+    assert_eq!(f.state(cx).1, committed);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.state(cx), (1, original.1));
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.state(cx), (1, committed));
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("ll22-fixture-")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

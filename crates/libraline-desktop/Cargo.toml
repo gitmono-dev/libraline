@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+tempfile = "3"
 libraline-service = { path = "../libraline-service" }
 libraline-store = { path = "../libraline-store" }
 anyhow = "1"
@@ -22,7 +23,6 @@ ratex-layout = { version = "=0.1.16", default-features = false }
 [dev-dependencies]
 libraline-service = { path = "../libraline-service", features = ["test-support"] }
 libraline-store = { path = "../libraline-store", features = ["test-support"] }
-tempfile = "3"
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"], default-features = false }
 
 [dependencies.image]

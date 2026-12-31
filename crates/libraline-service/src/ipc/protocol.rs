@@ -74,6 +74,36 @@ fn capabilities() -> Value {
 fn client() -> Value {
     json!({"name":"codex-mcp-client","version":"0.180.0","title":"Codex"})
 }
+// Real model turns include additional host telemetry compared with direct
+// app-server tool calls. Validate the pinned shape, then drop it before dispatch.
+fn host_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        s.len() == 36
+            && s.bytes().enumerate().all(|(i, b)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    b == b'-'
+                } else {
+                    b.is_ascii_hexdigit()
+                }
+            })
+    })
+}
+fn turn_metadata(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| {
+        m.iter().all(|(k, v)| match k.as_str() {
+            "session_id" | "thread_id" | "turn_id" => host_id(v),
+            "reasoning_effort" | "model" | "thread_source" | "turn_trigger" | "sandbox"
+            | "sandbox_mode" | "codex_version" => v.as_str().is_some_and(|s| {
+                !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+            }),
+            "auto_review_enabled" | "node_repl_auto_review_required" | "node_repl_disabled" => {
+                v.is_boolean()
+            }
+            "turn_started_at_unix_ms" => v.is_u64(),
+            _ => false,
+        })
+    })
+}
 fn allowed_meta(method: &str, meta: &Value) -> bool {
     if method == "server/discover" {
         return *meta
@@ -82,17 +112,15 @@ fn allowed_meta(method: &str, meta: &Value) -> bool {
     meta.as_object().is_some_and(|m| {
         m.iter().all(|(k, v)| match k.as_str() {
             "progressToken" => v.is_string() || v.is_i64() || v.is_u64(),
-            // Required by the pinned host. Never used as identity or persisted.
-            "threadId" if method == "tools/call" => v.as_str().is_some_and(|s| {
-                s.len() == 36
-                    && s.bytes().enumerate().all(|(i, b)| {
-                        if matches!(i, 8 | 13 | 18 | 23) {
-                            b == b'-'
-                        } else {
-                            b.is_ascii_hexdigit()
-                        }
-                    })
-            }),
+            "threadId" | "sessionId" if method == "tools/call" => host_id(v),
+            "itemId" | "windowId" | "callId" if method == "tools/call" => {
+                v.as_str().is_some_and(|s| {
+                    (1..=128).contains(&s.len())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+                })
+            }
+            "x-codex-turn-metadata" if method == "tools/call" => turn_metadata(v),
             _ => false,
         })
     })
@@ -110,7 +138,7 @@ impl Rpc {
                         .is_ok_and(|v| v.len() <= 2048 || value["method"] == "ping"))),
             "frame"
         );
-        let rpc: Self = serde_json::from_value(value)?;
+        let mut rpc: Self = serde_json::from_value(value)?;
         ensure!(
             rpc.jsonrpc == "2.0"
                 && (rpc.params.is_object() || rpc.params.is_null())
@@ -120,6 +148,11 @@ impl Rpc {
                     .is_none_or(|m| allowed_meta(&rpc.method, m)),
             "protocol"
         );
+        if rpc.method == "tools/call"
+            && let Some(p) = rpc.params.as_object_mut()
+        {
+            p.remove("_meta");
+        }
         Ok(rpc)
     }
     fn empty_params(&self) -> bool {
@@ -289,4 +322,28 @@ fn reject_nested_impersonation() {
     );
     let bad = json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{"_meta":{"actor":"forged"}}});
     assert!(Rpc::parse(bad.to_string().as_bytes()).is_err());
+}
+
+#[test]
+fn live_turn_metadata_is_checked_and_discarded() {
+    let id = "00000000-1111-2222-3333-444444444444";
+    let mut call = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ll_task_context","arguments":{},"_meta":{
+        "sessionId":id,"threadId":id,"callId":format!("call-{id}"),"itemId":"item_1","windowId":format!("{id}:0"),
+        "x-codex-turn-metadata":{"session_id":id,"thread_id":id,"turn_id":id,"model":"sample","sandbox":"read-only","node_repl_disabled":true,"turn_started_at_unix_ms":1}
+    }}});
+    let parse = |v: &Value| Rpc::parse(v.to_string().as_bytes());
+    assert!(parse(&call).unwrap().params.get("_meta").is_none());
+    for (key, val) in [
+        ("actor", json!("a")),
+        ("repo", json!("x")),
+        ("turn_id", json!("bad")),
+        ("model", json!({"actor":"x"})),
+        ("sandbox", json!("a".repeat(129))),
+    ] {
+        let mut bad = call.clone();
+        bad["params"]["_meta"]["x-codex-turn-metadata"][key] = val;
+        assert!(parse(&bad).is_err());
+    }
+    call["method"] = "tools/list".into();
+    assert!(parse(&call).is_err());
 }

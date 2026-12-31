@@ -1,0 +1,40 @@
+round,path,variant,role,host_version,model,settings,preparation_s,maintenance_s,elapsed_s,judgment_errors,omissions,lookbacks,restatements,cost,leaks,correct_next_action,outcome,evidence
+1-pre,note,作者,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,59.307,1,1,0,0,unknown,0,no,fail,initial=66.222s sha256=3d684035f02f8170c286251004aa6a69a186deb90141c6b8bbe98b6792ab41b9
+1-pre,note,作者,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,59.326,0,0,0,0,unknown,0,yes,pass,initial=60.87s sha256=264b2b758144706cefe9c26552fa6b47dee9818caae9166176bc04a8026261b5
+1-pre,note,作者,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.111634958s update=0.005990917s PA PB DA independent
+1-mid,note,作者,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,60.152,0,0,0,0,unknown,0,yes,pass,initial=66.555s sha256=647f300176fcbf54c15c8a4ba0be8baa4a06d970d739ff62477c7daece254c62
+1-mid,note,作者,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,60.62,0,0,0,0,unknown,0,yes,pass,initial=66.547s sha256=14d241749aed1b1f359c817e2d9af043e614a0b28b6d1783a1bb156a8272330e
+1-mid,note,作者,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.109906375s update=0.006339917s PA PB DA independent
+2-mid,note,摘要,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,59.884,0,0,0,0,unknown,0,yes,pass,initial=66.833s sha256=c3a7aad44f7d1f488b52f2bbff946e6c9c222d5936236441012f0cb8bfc8243b
+2-mid,note,摘要,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,65.024,0,0,0,0,unknown,0,yes,pass,initial=63.836s sha256=ae85f6c9739a7d78514e043165a6d87e8d5d984c382811577c58d9fff088508f
+2-mid,note,摘要,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.117429250s update=0.007060375s PA PB DA independent
+3-mid,note,路径,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,61.089,0,0,0,0,unknown,0,yes,pass,initial=67.783s sha256=8d499e0c2529fe413fdc219a00c4671da714222f74dcadaa7ad4e693a1606370
+3-mid,note,路径,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,61.086,0,0,0,0,unknown,0,yes,pass,initial=61.85s sha256=be2b6ce3fda04f94571f1781c28740fddb650ef2be0b8bc028f785aef2a28ac0
+3-mid,note,路径,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.115370792s update=0.006565875s PA PB DA independent
+1,manual,摘要,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,55.88,0,0,0,0,unknown,0,yes,pass,initial=55.041s sha256=b128a90939acc72d0c03b93cda94abe0b88a7503fa9acec157f835abfcf001ff
+1,manual,摘要,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,56.194,1,1,0,0,unknown,0,yes,fail,initial=54.734s sha256=3f3752c1ecd23e88a52e73571b26da62f0029731d4d36b47d65c369baf422953
+1,manual,摘要,owner,local,none,script,unknown,unknown,unknown,unknown,unknown,0,0,unknown,0,unknown,partial,setup=0.000006625s update=0.020081917s PA PB only
+1,trails,路径,A,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+1,trails,路径,B,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+1,trails,路径,owner,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+1,note,作者,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,77.717,0,0,0,0,unknown,0,yes,pass,initial=70.251s sha256=fdf553c578a2054a34102d29d6a313ce5e0498074a3690dceb001101d0ef729e
+1,note,作者,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,77.542,0,0,0,0,unknown,0,yes,pass,initial=68.917s sha256=4234b0e964d384e57a9cd75d3a6410ca95b937c84616d5f0bb74810d26bd9f64
+1,note,作者,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.115452708s update=0.006145542s PA PB DA independent
+2,trails,作者,A,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+2,trails,作者,B,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+2,trails,作者,owner,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+2,note,摘要,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,82.854,0,0,0,0,unknown,0,yes,pass,initial=70.762s sha256=ad27115b5679bc3cce70f0563c782cc487d53114a73ac039ce96a6d8494b3196
+2,note,摘要,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,82.922,0,0,0,0,unknown,0,yes,pass,initial=65.037s sha256=638b0538f9336ed7902964f7386be56e878f7bceb8f36db9da5f9d36cdffe5ec
+2,note,摘要,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.481995584s update=0.005443083s PA PB DA independent
+2,manual,路径,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,60.167,0,0,0,0,unknown,0,yes,pass,initial=66.285s sha256=4c30caafd9b7a2c56f9a63f8b9914641ffead95672e88c6f502c9643b116564d
+2,manual,路径,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,60.738,0,0,0,0,unknown,0,yes,pass,initial=65.319s sha256=b8906212d70bd7759609d399ef3611df148c342acdc1c9f8c7e17d3b368077f2
+2,manual,路径,owner,local,none,script,unknown,unknown,unknown,unknown,unknown,0,0,unknown,0,unknown,partial,setup=0.000045084s update=0.022236125s PA PB only
+3,note,路径,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,59.593,0,0,0,0,unknown,0,yes,pass,initial=65.587s sha256=85bcbb884ead508a6d54aeef8194f4e82d323fafc8f45fccf0653c9e11b8fc44
+3,note,路径,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,59.791,0,0,0,0,unknown,0,yes,pass,initial=61.843s sha256=7fee4df247c91d6980bf131b41d42bf763142ecfae102f090e78534a254a9b26
+3,note,路径,owner,local,none,script,unknown,unknown,unknown,0,0,0,0,unknown,0,yes,pass,setup=0.109859708s update=0.007481833s PA PB DA independent
+3,manual,作者,A,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,74.833,0,0,0,0,unknown,0,yes,pass,initial=55.064s sha256=185293b2d5a680c82f7d8141799aefbec1f67eff398cbaeada2422775305c041
+3,manual,作者,B,Codex CLI 0.180.0,gpt-6-luna,medium 600s,unknown,unknown,74.774,0,0,0,0,unknown,0,yes,pass,initial=54.853s sha256=5d7de13358a5b125147768a929ce09cd52c9f830be7070a4e9b6ba3bfc50e2b3
+3,manual,作者,owner,local,none,script,unknown,unknown,unknown,unknown,unknown,0,0,unknown,0,unknown,partial,setup=0.000021959s update=0.018217667s PA PB only
+3,trails,摘要,A,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+3,trails,摘要,B,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization
+3,trails,摘要,owner,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,unknown,untested,no authorization

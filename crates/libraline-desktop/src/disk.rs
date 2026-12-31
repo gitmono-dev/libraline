@@ -202,6 +202,11 @@ impl Desktop {
             ..Default::default()
         };
         self.watch_collaboration(cx);
+        #[cfg(target_os = "macos")]
+        {
+            self.replay = None;
+            self.measurement = None;
+        }
         self.calendar.switched();
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
         self.sync(cx);

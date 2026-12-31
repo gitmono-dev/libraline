@@ -4,7 +4,7 @@
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
 
-**Phase one is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
+**This is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
 
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
@@ -12,7 +12,7 @@ Type `/` at the start of a block, after whitespace, or with text selected to ope
 
 ## Build and launch
 
-Run these commands from the repository root on macOS with Rust, full Xcode and the Metal toolchain. The first build downloads dependencies. The local build has been tested on Apple Silicon. The app runs independently of the Libra CLI.
+Run these commands from the repository root on macOS with Rust, full Xcode, the Metal toolchain and Python 3. The first build downloads dependencies. The local build has been tested on Apple Silicon. The app runs independently of the Libra CLI.
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -30,7 +30,11 @@ The ad hoc signed test app lives in a temporary directory. To keep it, copy it t
 
 **Phase two uses workspace format 2.** Close the phase-one app, choose 升级工作区 from ⌘/, then select the original directory and a separate empty destination. Open the copy with ⌘O. JSON restore accepts both versions up to 512 MiB. Keep backups private. They include saved history and deleted content.
 
-The following sections describe the longer-term product direction. See the [phase one plan](docs/plan-20261230-work-note.md) for current scope and acceptance status.
+**Task handoff is experimental.** Convert a paragraph to a task and save it. Use ⌘/ → 委派 to rehearse locally or 连接 Agent to [pair in a private terminal](crates/libraline-mcp/README.md). Each connection sees only the saved versions you select. Access starts read-only. Optional writes append reports and proposals. An external model may receive the approved material. Use synthetic tasks first and disable unrelated client tools.
+
+Use 协作 to compare proposals with the current task and record a decision. Save changed requirements to flag proposals that depend on older versions. Automatic excerpts in 记忆 stay private. Filtering can miss sensitive text. Use 锁定协作 to disconnect and end prior grants after checking them. In 交接, select the history to include and preview the Markdown before exporting or authorizing a new connection. Copies already delivered cannot be recalled.
+
+See the [editor plan](docs/plan-20261230-work-note.md), [collaboration plan](docs/plan-20261230-agent-collaboration.md) and [acceptance results](docs/ll-22-acceptance.md). The following sections describe the longer-term product direction.
 
 ## A handoff across two repositories
 

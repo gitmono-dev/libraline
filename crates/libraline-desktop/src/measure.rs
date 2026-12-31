@@ -1,4 +1,4 @@
-//! Explicit, in-memory LL-10 workload. Never inspect key values or emit user text.
+//! Opt-in LL-10 and synthetic LL-22 workloads. Never inspect key values or emit user text.
 use super::*;
 use objc2_app_kit::{NSApplication, NSEventType};
 use std::time::Instant;
@@ -8,6 +8,7 @@ pub(super) struct Measurement {
     opened: Option<Instant>,
     pending: Option<f64>,
     previous: f64,
+    revision: u64,
     samples: Vec<u64>,
 }
 impl Measurement {
@@ -69,12 +70,53 @@ impl Desktop {
             .unwrap();
         self.measurement = Some(Measurement {
             opened: Some(start),
+            revision: rev,
             ..Default::default()
         });
         self.status = "千块测量 · 在首行末尾逐键输入 abcdefghij 共十轮".into();
         self.sync(cx);
     }
     pub(super) fn measure_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = &self.replay
+            && r.ime
+        {
+            let p = self.active();
+            let d = self.workspace.session(p.id).unwrap().doc();
+            let both = self.tabs[self.tab].iter().all(|pane| {
+                pane.map.revision == d.revision
+                    && pane
+                        .map
+                        .changes(pane.view.read(cx), d, None)
+                        .is_ok_and(|ops| ops.is_empty())
+            });
+            let text = d
+                .blocks
+                .first()
+                .map(|b| b.content.body.plain())
+                .unwrap_or_default();
+            let state = match text.as_str() {
+                "记录 0001 • 摘要新" => "base",
+                "记录 0001 • 摘要新你好" => "commit",
+                _ => "other",
+            };
+            let stale = self
+                .board
+                .queued
+                .as_ref()
+                .or(self.board.current.as_ref())
+                .is_some_and(|h| h.access.children.values().any(|c| c.stale_at_commit));
+            let now = (
+                d.revision,
+                p.marked,
+                stale,
+                both,
+                p.view.read(cx).focus_handle(cx).is_focused(w),
+                state,
+            );
+            if r.last.replace(Some(now)) != Some(now) {
+                eprintln!("LL22 ime (revision,marked,stale,both,focus,state)={now:?}");
+            }
+        }
         let Some(m) = &mut self.measurement else {
             return;
         };
@@ -97,7 +139,7 @@ impl Desktop {
                 let d = h.workspace.session(id).unwrap().doc();
                 if !elapsed.is_finite()
                     || elapsed < 0.
-                    || d.revision != 2 + n as u64
+                    || d.revision != m.revision + n as u64
                     || d.blocks.len() != 1000
                     || d.blocks[0].content.body.plain()
                         != format!("记录 0001 • 摘要{}", &"abcdefghij".repeat(10)[..n])
@@ -107,6 +149,11 @@ impl Desktop {
                     h.measurement = None;
                     cx.notify();
                     return;
+                }
+                if let Some(replay) = &mut h.replay
+                    && n % 5 == 1
+                {
+                    replay.post(cx);
                 }
                 m.samples.push((elapsed * 1_000_000.).round() as u64);
                 if n == 100 {
@@ -119,5 +166,140 @@ impl Desktop {
                 }
             });
         });
+    }
+}
+
+// The fixture always starts from the embedded thousand rows in a fresh
+// directory. Its local producer cannot be pointed at an existing workspace.
+use libraline_core::collaboration::{Propose, Submission};
+use libraline_service::{NoteService, policy::Peer};
+use std::sync::Weak;
+type Observation = (u64, bool, bool, bool, bool, &'static str);
+pub(super) struct Replay {
+    owner: Weak<NoteService>,
+    peer: Peer,
+    template: Propose,
+    sent: usize,
+    ime: bool,
+    load: bool,
+    last: std::cell::Cell<Option<Observation>>,
+}
+impl Replay {
+    pub fn input(&mut self, marked: bool, cx: &mut Context<Desktop>) {
+        if self.ime && marked && self.sent == 0 {
+            self.post(cx);
+        }
+    }
+    fn post(&mut self, cx: &mut Context<Desktop>) {
+        if !self.load && !self.ime {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        self.sent += 1;
+        let n = self.sent;
+        let peer = self.peer.clone();
+        let mut proposal = self.template.clone();
+        proposal.op_id.push_str(&n.to_string());
+        cx.background_executor()
+            .spawn(async move {
+                let result = owner.contribute(&peer, Submission::Propose(proposal));
+                eprintln!("LL22 replay={n} committed={}", result.is_ok());
+            })
+            .detach();
+    }
+}
+impl Desktop {
+    pub(super) fn prepare_replay(
+        &mut self,
+        mode: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let ime = mode == "--ll22-ime";
+        let dir = tempfile::Builder::new().prefix("ll22-fixture-").tempdir()?;
+        let owner = std::sync::Arc::new(NoteService::create(dir.path())?);
+        let v = self.active().id;
+        let d = self.workspace.session(v)?.doc();
+        let doc = d.id;
+        let task = d.blocks[usize::from(!ime)].id;
+        self.workspace.edit(
+            v,
+            d.revision,
+            vec![Edit::SetKind(task, Kind::Task { done: false })],
+        )?;
+        let save = |workspace: &mut Workspace| -> anyhow::Result<()> {
+            let s = workspace.session(v)?;
+            let receipt = owner
+                .submit(owner.prepare(s, Default::default())?)?
+                .recv_blocking()??;
+            workspace.acknowledge(doc, s.saved_revision(), receipt.revision)?;
+            Ok(())
+        };
+        save(&mut self.workspace)?;
+        let peer = owner.register_peer()?;
+        let mut preview = owner.preview(&peer, doc, task)?;
+        preview.toggle_write();
+        let vector = preview.grant().vector();
+        let grant = owner.approve(preview)?;
+        if ime {
+            let d = self.workspace.session(v)?.doc();
+            let end = d.block(task)?.content.body.len();
+            self.workspace.edit(
+                v,
+                d.revision,
+                vec![Edit::Replace(task, end..end, "新".into())],
+            )?;
+            save(&mut self.workspace)?;
+            self.measurement = None;
+        }
+        let d = self.workspace.session(v)?.doc();
+        if let Some(m) = &mut self.measurement {
+            m.revision = d.revision;
+        }
+        let first = &d.blocks[0];
+        self.workspace.update_view(
+            v,
+            d.revision,
+            Some(Selection::caret(Point::new(
+                first.id,
+                first.content.body.len(),
+            ))),
+            None,
+            Default::default(),
+        )?;
+        self.disk.path = dir.keep();
+        self.disk.store = Some(owner.clone());
+        self.watch_collaboration(cx);
+        self.sync(cx);
+        self.run(Op::Split, w, cx)?;
+        self.side = 0;
+        self.sync(cx);
+        self.focus(w, cx);
+        self.replay = Some(Replay {
+            owner: std::sync::Arc::downgrade(&owner),
+            peer,
+            template: Propose {
+                block_id: task,
+                expected_rev: vector[0].1,
+                suggestion: "复核原要求".into(),
+                next_step: "核对".into(),
+                op_id: format!("{grant}.sample"),
+                read_set: vector.clone(),
+                dependency_vector: vector,
+            },
+            sent: 0,
+            ime,
+            load: mode == "--ll22-load",
+            last: Default::default(),
+        });
+        self.status = if ime {
+            "临时验收 · 输入 nihao 选择你好，撤销再重做"
+        } else {
+            "临时验收 · 输入 abcdefghij 十轮"
+        }
+        .into();
+        Ok(())
     }
 }

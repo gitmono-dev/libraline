@@ -28,3 +28,9 @@ LL-16 固定 Codex CLI 0.180.0、协议 2025-06-18。服务默认关闭。桥仅
 ## LL-21 · 受限交接
 
 经 /交接 配对的新连接，使用 ll_task_context 返回的 handoff_markdown 读取主人预览过的 Markdown。它与手工导出的文件正文逐字节相同。旧稿内的版本只供比较，不能替代当前任务版本和新的 dependency_vector。旧连接、操作命名空间和游标均不可沿用。连接需允许追加才可提交新稿。
+
+## LL-22 · 实际客户端
+
+安装包内的桥位于 `LibraLine.app/Contents/MacOS/libraline-mcp`。私密终端的 host 与客户端的 serve 应使用同一构建。每次连接使用新的目录。Codex CLI 0.180.0 模型回合另带调用、会话、窗口和回合元数据。服务校验已知键和类型后丢弃这些字段，全程以配对连接为准。未知字段会导致断连。交接历史位于 handoff_markdown，本连接的提案和问题列表不代表旧会话。过期的提问依据仍可能关联未解决的问题。
+
+`cargo test --locked --offline -p libraline-mcp frozen_handoff_scenarios` 用三组封存样本复验四种独立变化，使用本地桥，不访问模型。线上回合与离线探针的区别见[验收记录](../../docs/ll-22-acceptance.md)。

@@ -808,6 +808,8 @@ fn handoff_is_the_same_literal_markdown_for_new_peer_and_no_clobber_file() {
         "过期",
         "未决问题",
         "缓存如何处理",
+        "问题仍然开放",
+        "本人尚未批准，不能直接采用或执行",
         "新要求",
         "测试建议",
         "下一步",
@@ -815,7 +817,7 @@ fn handoff_is_the_same_literal_markdown_for_new_peer_and_no_clobber_file() {
         "r1",
         "r2",
     ] {
-        assert!(expected.contains(text))
+        assert!(expected.contains(text), "missing {text}")
     }
     for text in ["CANARY", b.as_str(), s.doc.as_str(), old.as_str()] {
         assert!(!expected.contains(text))
@@ -860,3 +862,5 @@ fn handoff_is_the_same_literal_markdown_for_new_peer_and_no_clobber_file() {
     assert!(owner.export_handoff(&draft, empty.path()).is_err());
     assert_eq!(empty.path().read_dir().unwrap().count(), 0);
 }
+
+mod scenarios;

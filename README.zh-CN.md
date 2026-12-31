@@ -4,7 +4,7 @@
 
 LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-tools/libra) 桌面客户端。我们想先验证一个问题。**需求变了，代码还没变，换人或换 Agent 后，接手者能否判断哪些工作仍然有效？**
 
-**第一阶段提供 macOS 本地测试版。** [桌面编辑器](crates/libraline-desktop/README.md)支持层级块、富文本、双向引用、工作区搜索和左右分栏。两栏实时共享一份草稿和撤销历史。请先使用测试数据，并手动保存。
+**当前为 macOS 本地测试版。** [桌面编辑器](crates/libraline-desktop/README.md)支持层级块、富文本、双向引用、工作区搜索和左右分栏。两栏实时共享一份草稿和撤销历史。请先使用测试数据，并手动保存。
 
 在块首、空白后或选中文字时输入 `/` 打开命令菜单，输入 `h2` 或“任务”筛选，回车执行，Esc 取消。按 ⌘/ 可随时调用菜单，连按 `//` 输入一个斜杠。
 
@@ -12,7 +12,7 @@ LibraLine 是面向跨仓库开发的独立 [Libra](https://github.com/libra-too
 
 ## 构建和启动
 
-在安装 Rust、完整 Xcode 和 Metal 工具链的 macOS 上，从仓库根目录运行以下命令。初次构建需要下载依赖。已在 Apple Silicon 上构建，应用运行时无需安装 Libra。
+在安装 Rust、完整 Xcode、Metal 工具链和 Python 3的 macOS 上，从仓库根目录运行以下命令。初次构建需要下载依赖。已在 Apple Silicon 上构建，应用运行时无需安装 Libra。
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -30,7 +30,11 @@ open "$bundle"
 
 **第二阶段使用工作区格式 2。** 关闭一期程序，按 ⌘/ 选择“升级工作区”，依次选原目录和另一个空目录。按 ⌘O 打开副本。JSON 恢复兼容两版，文件上限 512 MiB。备份含历史及已删除内容，请妥善保管。
 
-下面是长期产品方向。当前可用范围和实机验收进度见[第一阶段计划](docs/plan-20261230-work-note.md)。
+**任务交接仍处于实验阶段。** 将一段文字转为任务并保存。用 ⌘/ 搜索“委派”做本地预览，或选择“连接 Agent”按[私密终端配对步骤](crates/libraline-mcp/README.md)连接。仅发送已保存、逐项批准的版本。默认只读，勾选追加后 Agent 也只可提交记录或建议。连接外部模型时，获准材料可能离开本机。请先用合成样本，禁用客户端其他工具。
+
+用“协作”对照提案与当前任务，记录决定。修改要求并保存后，依赖旧版的提案需重评。“记忆”中的自动摘录仅供自己查看，过滤规则可能漏掉敏感信息。用“锁定协作”关闭连接，核对并结束旧授权，再用“交接”选择历史并预览 Markdown，导出或为接手者单独授权。已交付的副本无法撤回。
+
+详见[编辑计划](docs/plan-20261230-work-note.md)、[协作计划](docs/plan-20261230-agent-collaboration.md)和[验收记录](docs/ll-22-acceptance.md)。下文介绍长期方向。
 
 ## 一次跨仓交接
 

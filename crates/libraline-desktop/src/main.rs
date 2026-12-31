@@ -137,6 +137,8 @@ struct Desktop {
     delegation: Option<delegation::Panel>,
     #[cfg(target_os = "macos")]
     measurement: Option<measure::Measurement>,
+    #[cfg(target_os = "macos")]
+    replay: Option<measure::Replay>,
     menu: Option<links::Menu>,
     returns: Vec<links::Return>,
     disk: Disk,
@@ -175,6 +177,8 @@ impl Desktop {
         let mut this = Self {
             #[cfg(target_os = "macos")]
             measurement: None,
+            #[cfg(target_os = "macos")]
+            replay: None,
             calendar: calendar::Calendar::new(cx),
             board: Default::default(),
             delegation: None,
@@ -328,6 +332,10 @@ impl Desktop {
                     this.status = format!("未接受输入 · {e}");
                     this.sync(cx)
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(replay) = &mut this.replay {
+                replay.input(marked, cx);
             }
             #[cfg(debug_assertions)]
             if this.probe
@@ -1166,6 +1174,19 @@ fn main() {
                         return desktop;
                     }
                     let mut desktop = desktop;
+                    #[cfg(target_os = "macos")]
+                    if let Some(mode @ ("--ll22-load" | "--ll22-ime" | "--ll22-idle")) =
+                        std::env::args_os()
+                            .nth(1)
+                            .as_deref()
+                            .and_then(|a| a.to_str())
+                    {
+                        desktop.measure(start, cx);
+                        desktop
+                            .prepare_replay(mode, w, cx)
+                            .expect("isolated LL22 fixture");
+                        return desktop;
+                    }
                     #[cfg(debug_assertions)]
                     if desktop.probe {
                         return desktop;

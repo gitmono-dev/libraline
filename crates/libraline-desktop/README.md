@@ -2,7 +2,7 @@
 
 使用 GPUI Kit 和 gpui-rich。当前仅用于测试数据，须手动保存。一个工作区对应一个 Roam Graph，一个文档对应一个页面。
 
-在安装完整 Xcode 和 Metal 工具链的 macOS 上，从仓库根目录执行以下命令。初次构建会下载 Cargo 依赖。
+在安装完整 Xcode、Metal 工具链和 Python 3的 macOS 上，从仓库根目录执行以下命令。初次构建会下载 Cargo 依赖。
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -40,7 +40,7 @@ cargo run --locked -p libraline-desktop
 
 `cargo test --locked --offline -p libraline-desktop` 使用 GPUI 测试窗口重放键盘、选区、组合输入回调和两栏同步。测试窗口不验证实际输入法。
 
-用 `sh crates/libraline-desktop/package-mac.sh` 生成临时签名的调试包。将输出的路径赋给 `bundle`，执行 `"$bundle/Contents/MacOS/libraline-desktop" --ll05-ime`。这个专用入口会在终端输出测试内容，只用于临时样本。普通启动和 Release 不注入事件。
+用 `sh crates/libraline-desktop/package-mac.sh` 生成临时签名的调试包。将输出的路径赋给 `bundle`，执行 `"$bundle/Contents/MacOS/libraline-desktop" --ll05-ime`。这个专用入口会在终端输出测试内容，只用于临时样本。普通启动不注入事件。Release 不含这个调试入口。
 
 1. 左右栏初始均为 P 和 Q，左栏光标在 Q 前。在 macOS 中文输入法中逐键输入 nihao。
 2. 首次组合时由右栏尝试旧修订、删除 Q 和把 P 改为 P2。检查终端记录拒绝前两项、保留焦点及组合范围。按 Esc 取消，⌘S 输出检查点，应仅有 P2 和 Q。
@@ -131,3 +131,14 @@ LL-16 增加 /连接 Agent，经独立终端、桌面核对与逐项批准绑定
 在已保存的未完成任务上使用 `/交接`。先结束原委派，勾选要交付的同文档资料、批准摘要、答复和本任务历史。核对右侧 Markdown，尤其是标为过期的旧提案、待决问题和下一步。已确认的决定可单独选择。预览中的文本视为外部资料，请检查敏感信息。
 
 可直接导出到所选目录的 handoff-任务ID.md，不覆盖已有文件。已导出的副本无法收回。也可从同一预览连接接手者，默认 30 分钟只读，需要追加时先勾选。连接前按私密终端提示配对，核对后再次确认。相关版本、分享或工作区授权变化后请重新预览。
+
+## 二期打包和验收
+
+普通启动先显示今天。按 Esc 回到编辑器。保存任务后用 ⌘/ → 安排日期设置本地日期，留空取消，确认即持久化。用 ⌘/ → 今天查看今日安排、待办和进行中。每个任务只显示一次，点击回原块。日期变更不会修改正文或使提案过期。日历未向 Agent 开放。
+
+运行 `CARGO_NET_OFFLINE=true sh crates/libraline-desktop/package-mac.sh release`，得到本机签名的测试包路径。两份可执行文件位于 Contents/MacOS。Contents/Resources 包括项目许可、字体声明、Cargo 依赖许可清单和本地可用的许可文件。删除 App 前逐份保存文档，保留工作区和备份目录。
+
+下列专用参数只用于[隔离验收](../../docs/ll-22-acceptance.md)。每次使用新的临时工作区，不能用来写日常笔记。测试结束退出程序后移除测试专用临时目录。三个入口均不需要外部模型，不自动打开历史文档。只通过同一进程的 NoteService 对内置样本做回放。
+
+- `--ll22-idle` 和 `--ll22-load` 打开同一个千块样本并分栏。在首行末尾依次键入 abcdefghij 共十轮。后者从第一个样本起每五键发起一条后台提案，共 20 条。检查所有输入与修订、下一帧时间及提交结果。
+- `--ll22-ime` 先更新已授权任务，再在首次组合输入时交付按旧版发出的提案。逐键输入 nihao 并选择“你好”，跨栏撤销和重做。检查组合未中断、提案标旧、焦点和两栏文本。终端只显示合成样本是否匹配及状态，不输出原文。
