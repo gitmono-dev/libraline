@@ -10,6 +10,8 @@ LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-to
 
 **This is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
 
+**Writing preview.** Open the document list with ⇧⌘B. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. It does not create a journal page for each date. See [UI comparison and outstanding checks](docs/ll-65-ui-acceptance.md).
+
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
 **Today** opens on the local date with no workspace selected. Choose 打开工作区 or 新建工作区, or press Esc to write. On a saved task, use ⌘/ → 安排日期 to set a local date (YYYY-MM-DD) or clear it. Press Return to save the date immediately. Use ⌘/ → 今天 to see today’s tasks and unfinished work once each. Click a row to jump to its original block. Dates stay local and are included in workspace backups.
@@ -28,7 +30,7 @@ open "$bundle"
 The ad hoc signed test app lives in a temporary directory. To keep it, copy it to your Applications folder in Finder. To uninstall, remove just the app and keep the workspace directories. For a debug session, run `cargo run --locked -p libraline-desktop`.
 
 1. **Create or open a workspace.** A workspace corresponds to a Roam graph. Create as many as needed in separate directories and open one at a time. Press ⌘/ and choose 新工作区 or press ⌘S on the initial draft and select a directory. Press ⌘O to reopen a directory. Its `workspace.redb` stores documents, blocks, references and local images.
-2. **Edit and save.** Use ⌘N for a document, ⌘R to rename it, ⌘D to split, ⌘J to switch panes and ⌘F to search. Press ⌘S in each edited document and wait for its dot to disappear before closing.
+2. **Edit and save.** Use ⌘N for a document, ⌘R to rename it, ⌘D to split, ⌘J to switch panes and ⌘F to search. Press ⌘S in each edited document and wait for the footer to show 已保存 before closing.
 3. **Export a readable copy.** Save the current document and press ⌘⇧M. Choose a destination for `LibraLine-<document ID>/note.md` and its relative images. References show a label or ID and omit the target content.
 4. **Back up and restore.** After saving all documents, press ⌘⇧S and choose a directory for the unencrypted `workspace.json`. Press ⌘⇧O, select the backup and choose an empty directory. Press ⌘O to open the restored workspace. IDs and revisions are preserved. The copies evolve independently. Exports refuse to overwrite existing files.
 
