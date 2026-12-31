@@ -18,11 +18,11 @@ impl NoteService {
         Ok(Self {
             notifications: Default::default(),
             live: Default::default(),
-            store: Store::create_v2(dir)?,
+            store: Store::create_v3(dir)?,
         })
     }
     pub fn open(dir: &Path) -> Result<Self> {
-        let store = Store::open_v2(dir)?;
+        let store = Store::open_v3(dir)?;
         let mut live = policy::Live::default();
         live.previous
             .extend(store.history(None)?.snapshot.owners.keys());
@@ -106,10 +106,10 @@ impl NoteService {
         self.store.export_markdown(id, dir)
     }
     pub fn restore_backup(file: &Path, dir: &Path) -> Result<std::path::PathBuf> {
-        Store::restore_v2(file, dir)
+        Store::restore_v3(file, dir)
     }
     pub fn upgrade(source: &Path, dir: &Path) -> Result<std::path::PathBuf> {
-        Store::upgrade_v1(source, dir)
+        Store::upgrade_v3(source, dir)
     }
     #[cfg(feature = "test-support")]
     pub fn pause(&self) -> impl Drop + use<> {

@@ -424,7 +424,7 @@ impl Desktop {
         let session = self.workspace.session(self.active().id).unwrap();
         let id = session.doc().id;
         let prompt = match op {
-            Op::Upgrade => "选择一期工作区目录，保留原件",
+            Op::Upgrade => "选择一期或二期工作区目录，保留原件",
             Op::Restore => "选择工作区 JSON 备份",
             Op::Export if store.is_some() && !session.dirty() => "导出当前已保存文档到此目录",
             Op::Backup if store.is_some() && self.dirty_tab().is_none() => {

@@ -1,4 +1,4 @@
-//! Schema 2. Immutable body transactions are authoritative; document,
+//! Schemas 2 and 3. Immutable body transactions are authoritative; document,
 //! version, order, reference, ownership and receipt tables are caches.
 use super::*;
 use libraline_core::access::{Access, Event};
@@ -142,7 +142,9 @@ pub(super) fn append(
     let seq = prior.seq.checked_add(1).context("事务序号溢出")?;
     r.tx_seq = Some(seq);
     let entry = Entry {
-        schema: 2,
+        schema: get::<Meta>(tx, META, "workspace")?
+            .context("缺少工作区")?
+            .schema,
         seq,
         previous: prior.hash,
         millis: std::time::SystemTime::now()
@@ -229,7 +231,10 @@ pub(super) fn record(
 ) -> Result<u64> {
     let tx = db.begin_write()?;
     let m = get::<Meta>(&tx, META, "workspace")?.context("缺少工作区")?;
-    ensure!(m.schema == 2 && m.identity == identity, "世代错误");
+    ensure!(
+        matches!(m.schema, 2 | 3) && m.identity == identity,
+        "世代错误"
+    );
     let prior = get::<Tail>(&tx, META, TAIL)?.context("日志缺失")?;
     let mut h = History::replay(&db.begin_read()?, None)?;
     if let Event::Submit(c) = &mut event {
@@ -300,7 +305,7 @@ pub(super) fn record(
         )?;
     }
     let entry = Entry {
-        schema: 2,
+        schema: m.schema,
         seq: h.seq,
         previous: prior.hash,
         millis: std::time::SystemTime::now()
@@ -544,7 +549,7 @@ impl History {
     fn replay(tx: &ReadTransaction, at: Option<u64>) -> Result<Self> {
         let meta = tx.open_table(META)?;
         let m: Meta = decode(meta.get("workspace")?.context("缺元信息")?.value())?;
-        ensure!(m.schema == 2, "需要 v2");
+        ensure!(matches!(m.schema, 2 | 3), "需要 v2 或 v3");
         let tail: Tail = decode(meta.get(TAIL)?.context("缺日志尾")?.value())?;
         let limit = at.unwrap_or(tail.seq);
         ensure!(limit <= tail.seq, "尚无此事务");
@@ -564,6 +569,8 @@ impl History {
             );
             end = last;
         }
+        let mut new_generation = true;
+        let mut previous_schema = 2;
         let mut ranges = inherited.into_iter().peekable();
         let log = tx.open_table(LOG)?;
         ensure!(
@@ -576,7 +583,8 @@ impl History {
                 .context("日志中断")?;
             let entry: Entry = decode(bytes.value())?;
             ensure!(
-                entry.schema == 2
+                (previous_schema..=m.schema).contains(&entry.schema)
+                    && (entry.schema == m.schema || ranges.peek().is_some())
                     && entry.seq == seq
                     && entry.previous == hash
                     && entry.actor
@@ -587,6 +595,11 @@ impl History {
                             .unwrap_or_else(|| "local-owner".into()),
                 "日志顺序不符"
             );
+            if entry.schema != previous_schema && seq > 1 {
+                ensure!(new_generation, "同一世代不可切换格式");
+            }
+            previous_schema = entry.schema;
+            new_generation = false;
             hash = digest(bytes.value());
             let mut identity = m.identity;
             if let Some(&(_, generation)) = ranges.peek() {
@@ -600,6 +613,7 @@ impl History {
                 _ => bail!("事务类型或世代无效"),
             }
             if ranges.next_if(|(last, _)| *last == seq).is_some() {
+                new_generation = true;
                 // Restoration preserves history, never an active delegation.
                 state
                     .access

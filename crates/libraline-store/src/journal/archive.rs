@@ -69,7 +69,11 @@ struct Payload {
 
 impl Backup {
     pub(crate) fn capture(store: &Store) -> Result<Self> {
-        let tx = store.database()?.begin_read()?;
+        Self::capture_db(store.database()?)
+    }
+    pub(crate) fn capture_db(db: &Database) -> Result<Self> {
+        let m = metadata(db)?;
+        let tx = db.begin_read()?;
         let h = History::replay(&tx, None)?;
         let meta = tx.open_table(META)?;
         let log = tx.open_table(LOG)?;
@@ -78,7 +82,7 @@ impl Backup {
             entries.push(decode(row?.1.value())?);
         }
         let payload = Payload {
-            identity: store.identity(),
+            identity: m.identity,
             origin: decode(meta.get("origin")?.context("缺基线")?.value())?,
             inherited: decode(meta.get("inherited")?.context("缺世代")?.value())?,
             tail: decode(meta.get(TAIL)?.context("缺日志尾")?.value())?,
@@ -92,17 +96,20 @@ impl Backup {
                 .collect(),
         };
         Ok(Self {
-            format: 2,
-            schema: 2,
+            format: m.schema,
+            schema: m.schema,
             rich: 1,
             sha256: digest(&encode(&payload)?),
             payload,
         })
     }
 
-    pub(crate) fn install(self, db: &Database) -> Result<Identity> {
+    pub(crate) fn install(self, db: &Database, target: u32) -> Result<Identity> {
         ensure!(
-            (self.format, self.schema, self.rich) == (2, 2, 1),
+            matches!(self.schema, 2 | 3)
+                && self.schema <= target
+                && self.format == self.schema
+                && self.rich == 1,
             "未知备份版本"
         );
         let mut p = self.payload;
@@ -115,7 +122,7 @@ impl Backup {
         super::super::init(
             db,
             &Meta {
-                schema: 2,
+                schema: self.schema,
                 rich: 1,
                 identity: p.identity,
             },
@@ -155,7 +162,7 @@ impl Backup {
             META,
             "workspace",
             &Meta {
-                schema: 2,
+                schema: target,
                 rich: 1,
                 identity: id,
             },

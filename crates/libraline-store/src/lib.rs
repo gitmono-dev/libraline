@@ -51,7 +51,7 @@ struct Meta {
 impl Meta {
     fn check(self) -> Result<Identity> {
         ensure!(
-            matches!(self.schema, 1 | 2),
+            matches!(self.schema, 1..=3),
             "不支持的工作区版本 {}",
             self.schema
         );
@@ -514,7 +514,7 @@ fn save(
         revision: d.revision,
         hash,
     };
-    if meta.schema == 2 {
+    if meta.schema >= 2 {
         journal::append(db, &tx, q, &mut r)?;
     }
     put(&tx, RECEIPTS, q.id.as_str(), &r)?;
@@ -538,7 +538,7 @@ fn init(db: &Database, meta: &Meta, snap: &Snapshot) -> Result<()> {
         tx.open_table(table)?;
     }
     put(&tx, META, "workspace", meta)?;
-    if meta.schema == 2 {
+    if meta.schema >= 2 {
         journal::init(&tx, snap)?;
     }
     for (id, owner) in &snap.owners {
@@ -675,6 +675,9 @@ impl Store {
     pub fn create_v2(dir: &Path) -> Result<Self> {
         Self::create_as(dir, fresh()?, &Snapshot::default(), 2)
     }
+    pub fn create_v3(dir: &Path) -> Result<Self> {
+        Self::create_as(dir, fresh()?, &Snapshot::default(), 3)
+    }
     fn create_from(dir: &Path, workspace: Id, snap: &Snapshot) -> Result<Self> {
         Self::create_as(dir, workspace, snap, 1)
     }
@@ -707,6 +710,10 @@ impl Store {
         let lock = exclusive(dir)?;
         Self::start(Self::checked_open(dir, None, 2)?, lock)
     }
+    pub fn open_v3(dir: &Path) -> Result<Self> {
+        let lock = exclusive(dir)?;
+        Self::start(Self::checked_open(dir, None, 3)?, lock)
+    }
     pub fn schema(&self) -> u32 {
         self.schema
     }
@@ -722,11 +729,11 @@ impl Store {
             .open(tmp.path())
             .context("redb 文件版本不兼容或损坏")?;
         let meta = journal::metadata(&check)?;
-        if meta.schema == 1 && schema == 2 {
-            bail!("一期工作区，请用 /升级工作区 将副本写入空目录");
+        if meta.schema < schema {
+            bail!("旧版工作区，请用 /升级工作区 将副本写入空目录");
         }
         ensure!(meta.schema == schema, "工作区版本不符");
-        if schema == 2 {
+        if schema >= 2 {
             journal::rebuild(&check)?;
         }
         let identity = read(&check)?.0;
@@ -734,7 +741,7 @@ impl Store {
         drop(check);
         let db = Database::open(path)?;
         ensure!(journal::metadata(&db)? == meta, "工作区已变更");
-        if schema == 2 {
+        if schema >= 2 {
             journal::rebuild(&db)?;
         }
         Ok(db)

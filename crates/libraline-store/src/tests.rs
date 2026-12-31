@@ -870,6 +870,7 @@ fn upgrade_copies_and_restore_generations() -> Result<()> {
     Store::upgrade_v1(source.path(), target.path())?;
     assert_eq!(before, hash()?);
     assert_eq!(Store::open(source.path())?.snapshot()?, expected);
+    verify_v3_copy(source.path(), &json, a.id, 1)?;
     let from_file = tempdir()?;
     Store::restore_v2(&json, from_file.path())?;
     for dir in [target.path(), from_file.path()] {
@@ -909,6 +910,8 @@ fn upgrade_copies_and_restore_generations() -> Result<()> {
         let twice = Store::open_v2(twice.path())?;
         assert_eq!(twice.history(Some(1))?.snapshot, s.snapshot()?);
         assert_eq!(twice.history(None)?.snapshot, restored.snapshot()?);
+        drop(s);
+        verify_v3_copy(dir, &file, a.id, 2)?;
         let mut bad: serde_json::Value = decode(&fs::read(&file)?)?;
         bad["sha256"] = "bad".into();
         let empty = tempdir()?;
@@ -918,6 +921,102 @@ fn upgrade_copies_and_restore_generations() -> Result<()> {
             assert_eq!(fs::read(&file)?, data);
             assert!(fs::read_dir(empty.path())?.next().is_none());
         }
+    }
+    Ok(())
+}
+
+fn verify_v3_copy(dir: &Path, json: &Path, doc: Id, schema: u32) -> Result<()> {
+    let out = tempdir()?;
+    let old = if schema == 1 {
+        Store::open(dir)?
+    } else {
+        Store::open_v2(dir)?
+    };
+    let expected = old.snapshot()?;
+    let id = old.identity();
+    let md = fs::read(old.export_markdown(doc, out.path())?)?;
+    let history = if schema == 2 {
+        Some(old.history(None)?)
+    } else {
+        None
+    };
+    let raw = |s: &Store| -> Result<Vec<Vec<u8>>> {
+        let tx = s.database()?.begin_read()?;
+        let table = tx.open_table(TableDefinition::<&str, &[u8]>::new("ll_journal"))?;
+        table
+            .iter()?
+            .map(|item| Ok(item?.1.value().to_vec()))
+            .collect()
+    };
+    let prefix = if schema == 2 { raw(&old)? } else { vec![] };
+    let upgraded = tempdir()?;
+    assert!(Store::upgrade_v3(dir, upgraded.path()).is_err());
+    drop(old);
+    let before = fs::read(dir.join(FILE))?;
+    Store::upgrade_v3(dir, upgraded.path())?;
+    assert_eq!(before, fs::read(dir.join(FILE))?);
+    let restored = tempdir()?;
+    Store::restore_v3(json, restored.path())?;
+    for target in [upgraded.path(), restored.path()] {
+        assert!(Store::open_v2(target).is_err());
+        assert!(Store::open(target).is_err());
+        assert!(Store::upgrade_v3(dir, target).is_err());
+        let s = Store::open_v3(target)?;
+        assert_eq!(s.identity().workspace, id.workspace);
+        assert_ne!(s.identity().generation, id.generation);
+        assert_eq!(s.snapshot()?, expected);
+        assert_eq!(raw(&s)?, prefix);
+        if let Some(h) = &history {
+            assert_eq!(s.history(None)?.versions, h.versions);
+        }
+        assert_eq!(fs::read(s.export_markdown(doc, tempdir()?.path())?)?, md);
+        let mut w = s.snapshot()?.hydrate()?;
+        let v = w.open(doc)?;
+        w.edit(
+            v,
+            expected.docs[&doc].revision,
+            vec![libraline_core::Edit::Rename("第三代".into())],
+        )?;
+        s.submit(Request::from_session(s.identity(), w.session(v)?)?)?
+            .recv_blocking()??;
+        let file = s.backup(target)?;
+        let dest = tempdir()?;
+        assert!(Store::restore_v2(&file, dest.path()).is_err());
+        Store::restore_v3(&file, dest.path())?;
+        let reopened = Store::open_v3(dest.path())?;
+        assert_eq!(raw(&reopened)?, raw(&s)?);
+        assert_eq!(
+            reopened.history(Some(prefix.len() as u64))?.snapshot,
+            expected
+        );
+        assert_eq!(reopened.snapshot()?, s.snapshot()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn v3_empty_and_failed_imports() -> Result<()> {
+    for create in [Store::create, Store::create_v2] {
+        let d = tempdir()?;
+        let dest = tempdir()?;
+        let source = create(d.path())?;
+        let f = source.backup(d.path())?;
+        drop(source);
+        Store::upgrade_v3(d.path(), dest.path())?;
+        assert_eq!(Store::open_v3(dest.path())?.schema(), 3);
+        let restored = tempdir()?;
+        Store::restore_v3(&f, restored.path())?;
+        assert_eq!(Store::open_v3(restored.path())?.committed_sequence()?, 0);
+        let failed = tempdir()?;
+        for data in [b"{".as_slice(), br#"{"format":99}"#] {
+            fs::write(&f, data)?;
+            assert!(Store::restore_v3(&f, failed.path()).is_err());
+            assert!(fs::read_dir(failed.path())?.next().is_none());
+        }
+        fs::write(d.path().join(FILE), b"broken")?;
+        assert!(Store::upgrade_v3(d.path(), failed.path()).is_err());
+        assert_eq!(fs::read(d.path().join(FILE))?, b"broken");
+        assert!(fs::read_dir(failed.path())?.next().is_none());
     }
     Ok(())
 }

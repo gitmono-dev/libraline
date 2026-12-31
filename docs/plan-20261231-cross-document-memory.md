@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-23 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 01:49:20 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-24 双审通过，开发中 | libraline @ `8f06d5d2be4b727198a23445e8e9e96a7f3576a29e06830939d27269c70fa465` | 2026-12-31 01:55:20 UTC |
 
 ## 目标与事实基线
 
@@ -108,12 +108,12 @@ LL-23 先封存三组等价样本与答案。每组有源文档 A 的任务 a、
 
 ### Task LL-24 · 创建可回退的 v3 工作区
 
-- 类型与负责人　迁移 · Codex / pending
+- 类型与负责人　迁移 · Codex / done
 - 输入基线　LL-23，v1/v2 空库、含历史库与两版 JSON。
 - 改动范围　store 的 lib.rs、exchange.rs、journal.rs、journal/archive.rs，service/lib.rs，desktop/disk.rs。不得原地转换。
 - 验收条件
-  - [ ] 新建 v3，副本升级保留旧正文、图片、修订、日期、决定、撤销和已完成历史。新世代不携带活动连接。旧决定仅供核对，沿用 ADR-14 的重新确认要求。
-  - [ ] 旧程序拒开 v3；损坏、源库占用、输出非空或磁盘满时原件摘要不变，无半迁移工作区。
+  - [x] 新建 v3，副本升级保留旧正文、图片、修订、日期、决定、撤销和已完成历史。新世代不携带活动连接。旧决定仅供核对，沿用 ADR-14 的重新确认要求。
+  - [x] 旧程序拒开 v3；损坏、源库占用、输出非空或磁盘满时原件摘要不变，无半迁移工作区。
 - 验证方法　T2，旧版只在隔离副本打开，分别比较 Markdown、事件前缀、块身份和版本。
 - 回滚　关闭新入口并隔离目标目录，验证旧二进制仍可打开原库。
 
@@ -257,6 +257,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 01:25:10 UTC | 计划 R1 · 8f06d5d | 120 项清单 bf0ce35adc596a13c3efcc004c56cc7dbe942b0dc31ad1c39ab347128fbf74db | 隔离 Codex PASS，agy Gemini Neon High FAIL | 顺延 ADR 编号，恢复唯一标题约束，限定会话期限并明确解锁后写终止，统一升级和恢复重新确认，补齐三检查点计分。整版复审。 |
 | 2026-12-31 01:27:28 UTC | 计划 R2 · 8f06d5d | 120 项清单 a160f878d14e23ba63c8d3d55ce90ef61d08a78ff4c19098ea8916370c1e45b8 | 受审计划 SHA-256 787fa071c92c41fc0f552e9c72687572a68375092a1befc9a6f092714f2b8d8b，首轮五项已复核 | 本机 agy Gemini Neon High 与隔离 Codex 独立双 PASS。仅登记状态与审查记录，未开工。 |
 | 2026-12-31 01:49:20 UTC | LL-23 · 基线 294c169141a0 | macOS arm64 · 清单 5eff56596b3c70238a4010215a4bcae1f123218c7bdd7879edb83afd17a9507f | 核对二期 8f06d5d 与 LL-22，四项校验通过，SHA256SUMS 摘要 6c732d181b283d8f274bf7e320d8a4d2616ba399eeb6255d50bba66d112f57fa。三组六份摘要与真值相符，27 回合待测。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 01:55:20 UTC | LL-24 · 基线 cc25e91978c4 | macOS arm64 · 清单 e3f43165252b11efdcee0b37ffa4b073025a0a7097c27bcb81e3775f0a829d60 | 定向三测、fmt、Clippy、Debug 196 与 Release 194 通过。二期隔离读程序创建 v2，升级后原库摘要相同，旧程序拒开 v3 并重开原库。验证 Markdown、事件字节、JSON、占用与模拟磁盘满。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 ## 里程碑结论
 

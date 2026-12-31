@@ -58,13 +58,21 @@ fn empty(p: &Path) -> Result<()> {
 }
 const MAX_JSON: u64 = 512 * 1024 * 1024;
 
-fn publish(dir: &Path, build: impl FnOnce(&Database) -> Result<Identity>) -> Result<PathBuf> {
+fn publish(
+    dir: &Path,
+    schema: u32,
+    build: impl FnOnce(&Database) -> Result<Identity>,
+) -> Result<PathBuf> {
     empty(dir)?;
     let stage = tempfile::tempdir_in(dir.parent().context("需要上级目录")?)?;
     let source = stage.path().join(FILE);
     let id = build(&Database::create(&source)?)?;
     {
-        let check = Store::open_v2(stage.path())?;
+        let check = if schema == 3 {
+            Store::open_v3(stage.path())?
+        } else {
+            Store::open_v2(stage.path())?
+        };
         ensure!(
             check.identity() == id && check.history(None)?.snapshot == check.snapshot()?,
             "恢复验证失败"
@@ -76,7 +84,7 @@ fn publish(dir: &Path, build: impl FnOnce(&Database) -> Result<Identity>) -> Res
     renameat_with(CWD, source, CWD, &path, RenameFlags::NOREPLACE)?;
     Ok(path)
 }
-fn baseline(db: &Database, workspace: Id, snap: Snapshot) -> Result<Identity> {
+fn baseline(db: &Database, schema: u32, workspace: Id, snap: Snapshot) -> Result<Identity> {
     let identity = Identity {
         workspace,
         generation: fresh()?,
@@ -84,7 +92,7 @@ fn baseline(db: &Database, workspace: Id, snap: Snapshot) -> Result<Identity> {
     init(
         db,
         &Meta {
-            schema: 2,
+            schema,
             rich: 1,
             identity,
         },
@@ -97,6 +105,12 @@ fn baseline(db: &Database, workspace: Id, snap: Snapshot) -> Result<Identity> {
 
 impl Store {
     pub fn upgrade_v1(source: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::upgrade_copy(source, dir, 2)
+    }
+    pub fn upgrade_v3(source: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::upgrade_copy(source, dir, 3)
+    }
+    fn upgrade_copy(source: &Path, dir: &Path, schema: u32) -> Result<PathBuf> {
         directory(source)?;
         empty(dir)?;
         let path = source.join(FILE);
@@ -111,15 +125,26 @@ impl Store {
         let copy = Database::builder()
             .set_check_integrity_on_open(true)
             .open(tmp.path())
-            .context("一期工作区损坏")?;
-        ensure!(
-            journal::metadata(&copy)?.schema == 1,
-            "只支持升级一期工作区"
-        );
-        let (id, snap) = read(&copy)?;
-        publish(dir, |db| baseline(db, id.workspace, snap))
+            .context("原工作区损坏")?;
+        match journal::metadata(&copy)?.schema {
+            1 => {
+                let (id, snap) = read(&copy)?;
+                publish(dir, schema, |db| baseline(db, schema, id.workspace, snap))
+            }
+            2 if schema == 3 => {
+                let archive = journal::archive::Backup::capture_db(&copy)?;
+                publish(dir, schema, |db| archive.install(db, schema))
+            }
+            _ => bail!("请选择旧版工作区"),
+        }
     }
     pub fn restore_v2(file: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::restore_as(file, dir, 2)
+    }
+    pub fn restore_v3(file: &Path, dir: &Path) -> Result<PathBuf> {
+        Self::restore_as(file, dir, 3)
+    }
+    fn restore_as(file: &Path, dir: &Path, schema: u32) -> Result<PathBuf> {
         use std::io::Read;
         empty(dir)?;
         let info = fs::symlink_metadata(file)?;
@@ -139,11 +164,13 @@ impl Store {
         match decode::<Version>(&bytes)?.format {
             1 => {
                 let a: Archive = decode(&bytes)?;
-                publish(dir, |db| baseline(db, a.workspace, a.unpack()?))
+                publish(dir, schema, |db| {
+                    baseline(db, schema, a.workspace, a.unpack()?)
+                })
             }
-            2 => {
+            2 | 3 => {
                 let a: journal::archive::Backup = decode(&bytes)?;
-                publish(dir, |db| a.install(db))
+                publish(dir, schema, |db| a.install(db, schema))
             }
             _ => bail!("未知备份版本"),
         }
@@ -151,7 +178,7 @@ impl Store {
     pub fn backup(&self, dir: &Path) -> Result<PathBuf> {
         directory(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        if self.schema == 2 {
+        if self.schema >= 2 {
             serde_json::to_writer(&mut file, &journal::archive::Backup::capture(self)?)?;
         } else {
             let snap = self.snapshot()?;
@@ -292,7 +319,7 @@ impl Store {
 #[test]
 fn failed_stage_never_publishes() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let result = publish(dir.path(), |_| {
+    let result = publish(dir.path(), 3, |_| {
         Err(std::io::Error::from_raw_os_error(28).into())
     });
     assert!(result.is_err());
