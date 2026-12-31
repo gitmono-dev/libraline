@@ -166,7 +166,7 @@ struct Desktop {
     experimental: bool,
     #[cfg(target_os = "macos")]
     native_lock: Option<native_lock::Monitor>,
-    family: &'static str,
+    font: appearance::WritingFont,
     nav: Option<usize>,
     panel_focus: gpui_kit::FocusHandle,
     nav_focus: gpui_kit::FocusHandle,
@@ -221,7 +221,7 @@ impl Desktop {
             native_lock: None,
             #[cfg(target_os = "macos")]
             replay: None,
-            family: appearance::family(cx),
+            font: appearance::WritingFont::select(&cx.text_system().all_font_names()),
             nav: None,
             panel_focus: cx.focus_handle(),
             nav_focus: cx.focus_handle(),
@@ -318,15 +318,14 @@ impl Desktop {
         let view = self.field.as_ref().map_or(&self.active().view, |f| &f.view);
         w.focus(&view.read(cx).focus_handle(cx), cx)
     }
-    fn pane(&mut self, doc: Id, w: &mut Window, cx: &mut Context<Self>) -> Result<Pane> {
-        let id = self.workspace.open(doc)?;
-        let mut map = Projection::default();
-        map.assets = self.assets.clone();
-        let session = self.workspace.session(id)?;
-        map.family = Some(self.family);
-        let initial = map.build(session.doc(), session.view(id)?, None);
-        let family = self.family;
-        let view = cx.new(move |cx| {
+    // Virtual days and bound documents must shape their first line identically.
+    fn writing_editor(
+        &self,
+        initial: Document,
+        cx: &mut Context<Self>,
+    ) -> Entity<RichDocumentView> {
+        let font = self.font;
+        cx.new(move |cx| {
             let mut sheet = gpui_rich::model::style::StyleSheet::default();
             let normal = sheet
                 .styles
@@ -334,21 +333,32 @@ impl Desktop {
                 .unwrap();
             normal.text = InlineStyle::default()
                 .with_font_size(10.5)
-                .with_font_family(family);
+                .with_font_family(font.family);
             let config = ViewConfig::default()
                 .with_policy(InteractionPolicy::editable())
                 .with_open_external_links(false)
                 .with_style_override(Some(sheet));
-            RichDocumentView::new_with_config(initial, config, cx).with_theme_customizer(
-                |theme, _| {
+            RichDocumentView::new_with_config(initial, config, cx)
+                .with_font_resolver(move |run, _| {
+                    font.resolve(&run.font_family, run.weight.0, run.italic)
+                })
+                .with_theme_customizer(|theme, _| {
                     *theme = RichTheme::light();
                     theme.canvas.muted_text = gpui_kit::transparent_black();
                     theme.canvas.surface_background = gpui_kit::rgb(0xffffff).into();
                     theme.canvas.text = gpui_kit::rgb(appearance::INK).into();
                     theme.canvas.caret_color = gpui_kit::rgb(appearance::INK).into();
-                },
-            )
-        });
+                })
+        })
+    }
+    fn pane(&mut self, doc: Id, w: &mut Window, cx: &mut Context<Self>) -> Result<Pane> {
+        let id = self.workspace.open(doc)?;
+        let mut map = Projection::default();
+        map.assets = self.assets.clone();
+        let session = self.workspace.session(id)?;
+        map.family = Some(self.font.family);
+        let initial = map.build(session.doc(), session.view(id)?, None);
+        let view = self.writing_editor(initial, cx);
         view.update(cx, |v, cx| {
             v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)
         });

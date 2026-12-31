@@ -30,7 +30,7 @@ for size in 16 32 128 256 512; do
         suffix=""
         if [ "$scale" = 2 ]; then suffix="@2x"; fi
         px=$((size * scale))
-        sips -z "$px" "$px" assets/libra-logo-without-words.png \
+        sips -z "$px" "$px" assets/libraline-macos.png \
             --out "$icons/icon_${size}x${size}${suffix}.png" >/dev/null
     done
 done

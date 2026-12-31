@@ -730,7 +730,7 @@ impl Render for Desktop {
             .when(panel_only, |s| s.track_focus(&self.panel_focus))
             .bg(rgb(0xffffff))
             .text_color(rgb(appearance::INK))
-            .font_family(self.family)
+            .font_family(self.font.family)
             .capture_key_down(cx.listener(Self::key))
             .capture_action(
                 cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, w, cx| {

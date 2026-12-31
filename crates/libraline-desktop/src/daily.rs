@@ -196,7 +196,7 @@ impl Desktop {
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
         doc.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
         let block = doc.add_paragraph(InlineContent::empty(), Default::default());
-        let view = editor(doc, cx);
+        let view = self.writing_editor(doc, cx);
         view.update(cx, |v, c| {
             v.dispatch_command(
                 RichCommand::SetSelection(Some(Box::new(DocumentSelection::caret(

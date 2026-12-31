@@ -279,7 +279,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .bg(rgb(0xffffff))
-            .font_family(self.family)
+            .font_family(self.font.family)
             .text_color(rgb(appearance::INK))
             .track_focus(&self.calendar.focus)
             .capture_key_down(cx.listener(Self::key))

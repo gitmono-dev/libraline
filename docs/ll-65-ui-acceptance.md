@@ -2,7 +2,7 @@
 
 2026-12-31 UTC。[验收计划](plan-20261231-roam-ui-alignment.md) · [原版基线](ll-57-ui-baseline.md) · [桌面操作](../crates/libraline-desktop/README.md)
 
-**原生微信输入已复测，整体验收仍待验证。** 最新范围见文末。 源码包含候选界面，直接从当前源码构建即可看到。保留原有安装，不切换分发默认版本，不发布。这里只对照计划中已测的 Roam 样式和本地交互约定。「今天」仍是任务视图，不会生成每日写作页。第五阶段的正式只读产物与真实仓试点继续[待验证](ll-56-acceptance.md)。
+**原生微信输入与三宽键盘焦点已复测。整体启用仍待验证。** 最新范围见文末。 源码包含候选界面，直接从当前源码构建即可看到。保留原有安装，不切换分发默认版本，不发布。这里只对照计划中已测的 Roam 样式和本地交互约定。「今天」仍是任务视图，不会生成每日写作页。第五阶段的正式只读产物与真实仓试点继续[待验证](ll-56-acceptance.md)。
 
 ## 冻结点与命令
 
@@ -108,3 +108,21 @@ LL-57 至 LL-64 的提交依次为 155a41a、ccf4208、e7c9588、76f59d5、ac057
 原生窄窗、常规和宽窗均已在合成库取得正文焦点。日记模式下在常规宽度实测 F6 → 文档、Tab → 日历、Esc → 正文，发送 ⌘D、⌘J、⌘W 后焦点在普通编辑器，未逐步记录栏数。该模式比默认编辑页多出日历，不能照搬默认界面的 Tab 次数。尝试定向鼠标事件未观察到分栏状态改变，未计成功。锁屏前未完成三宽原生焦点全路径。键鼠三轮仍以已有 GPUI 矩阵为准。未切换默认分发版本，不发布。
 
 锁屏后在未插桩源码副本、临时 HOME 及离线 Cargo 下再跑 cargo test --locked -p libraline-desktop，155 通过，1 忽略。五项 controls_keyboard 系列和 39 项 daily_ 用例均通过，后者包括 38 项 tests::daily_ 和 1 项 daily_stream::tests::daily_stream_batches。cargo test --locked --workspace 合计 346 通过，7 忽略，0 失败，忽略清单同上，不重复统计恢复测试子进程。评审结论和冻结清单摘要随提交保存。
+
+## 原生焦点与图标复测 · 2027-01-01 UTC+7
+
+本节更新锁屏待验项。复测使用 [LL-74](ll-74-daily-acceptance.md) 的 C 测量包，临时 HOME、禁网、拒绝读写用户仓。用隔离的合成库，不带 Daily 开关。按键只投给本次测试进程，逐事件核验解锁、前台活动 PID、可执行路径、包标识及输入源。三宽测试期间为微信拼音。
+
+- 680 × 700、1151 × 760、1745 × 988 三个原生内容区各记录到相同的 53 个状态。Esc 从任务首页进入编辑器。F6、Tab、Shift Tab、回车打开文档列表，Esc 返回。F6、Tab、空格打开查找，Esc 返回。F6 后 Esc 也能回正文。
+- 各宽度连续三轮，F6、Tab 三次、回车均进入双栏且右栏有焦点。⌘W 后恢复左栏，⌘R 打开改名字段，Esc 回正文。分栏及关闭最差 6 步，改名取消 2 步。单栏末尾另测 F6、Tab 十四次、Esc，依次经过文档、查找、新建、分栏、命令、标题、保存状态，循环两次，最终焦点在正文。
+- 另带 Daily 开关做原生窗口操作。此前仅定向发送滚轮未见偏移，本轮用桌面工具滚动已跨日往返。日记页点击分栏时未确认变成双栏。Esc 回普通编辑器后，鼠标点分栏，系统窗口标题从 1 栏变为 2 栏。后续工具超时，日志共记录三次进入右栏、两次关栏，不计作三次完整鼠标往返。三宽三轮鼠标对照仍按 GPUI 测试计。仅对上述路径给出结论，不外推所有弹层和所有按钮。
+
+### macOS 包
+
+原先直接缩放透明底标志。改为从用户提供的蓝色天平生成独立的浅色圆角底板图标 `assets/libraline-macos.png`，局部线条和比例与原稿有差异。原 PNG、SVG 和 README 标志未替换。打包脚本为本地原型和 Release 生成同一套图标，不依赖运行时网络。
+
+未插桩 Release 由 package-mac.sh 生成，codesign --verify --deep --strict 通过。主程序 SHA-256 为 7111cbe3460370cb9e852a49a50a58197f2de88cbdd8a112148792040ccc7f35，MCP 为 96baa1a7a1dcd5efd2a210139671e2d10b73cf3e9ab52c3366a75562c6dc491e，LibraLine.icns 为 1740b52624e2193e2a4608db50ff6d2c217555316e2e6d19f1237a71bdfb49f2。用 iconutil 从签名包反解出 10 个规格，目视检查 64 和 128 像素的图标，蓝色天平与浅色底板可区分。隔离启动成功，两次读取 Dock 均超时，未核实系统实际合成及缓存显示。未替换用户已有安装。
+
+### 本轮回归
+
+在临时副本运行 `cargo fmt --all --check`、`cargo clippy --locked -p libraline-desktop --all-targets -- -D warnings`、`cargo test --locked -p libraline-desktop` 和 `cargo test --locked --workspace`。格式和 Clippy 通过，桌面 157 通过、1 忽略，其中 daily_ 40 项通过。工作区 348 通过、7 忽略，均无失败，沿用上文去重与忽略口径。新增 writing_font_only_shortcuts_installed_body_faces 和 daily_draft_keeps_body_style_on_first_input。图标替换不涉及编辑状态或 redb 格式。以提交中的哈希和双审回执为准，保留上文限制，不发布。

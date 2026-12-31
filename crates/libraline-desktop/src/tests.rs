@@ -7053,3 +7053,44 @@ fn controls_keyboard_layout(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[test]
+fn writing_font_only_shortcuts_installed_body_faces() {
+    use appearance::WritingFont;
+    let fallback = WritingFont::select(&[]);
+    assert_eq!(fallback.family, "PingFang SC");
+    assert!(fallback.resolve("PingFang SC", 400, false).is_none());
+    let local = WritingFont::select(&["PingFang SC".into()]);
+    assert_eq!(local.family, "PingFang SC");
+    let preferred = WritingFont::select(&["PingFang SC".into(), "Inter".into()]);
+    assert_eq!(preferred.family, "Inter");
+    for selected in [local, preferred] {
+        for other in ["Menlo", "monospace", ".SystemUIFont", ""] {
+            assert!(selected.resolve(other, 400, false).is_none());
+        }
+        for (weight, italic) in [(400, false), (700, true)] {
+            let font = selected.resolve(selected.family, weight, italic).unwrap();
+            assert_eq!(font.family.as_ref(), selected.family);
+            assert_eq!(font.weight.0, f32::from(weight));
+            assert_eq!(font.style == gpui_kit::FontStyle::Italic, italic);
+            assert!(font.fallbacks.is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn daily_draft_keeps_body_style_on_first_input(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let style = |h: &mut Desktop, _: &mut Window, c: &mut Context<Desktop>| {
+        let view = h.daily.blank.as_ref().unwrap_or(&h.active().view);
+        let sheet = view.read(c).effective_stylesheet();
+        let normal = &sheet.styles[&gpui_rich::model::style::StyleId::NORMAL].text;
+        assert_eq!(normal.font_family.as_deref(), Some(h.font.family));
+        assert_eq!(normal.font_size_pt, Some(10.5));
+        normal.clone()
+    };
+    let before = f.update(cx, style);
+    f.input(cx, "今日 A 😀");
+    assert!(f.update(cx, |h, _, _| h.daily.bound.is_some()));
+    assert_eq!(before, f.update(cx, style));
+}
