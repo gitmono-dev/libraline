@@ -9,7 +9,14 @@ pub struct Commit {
     pub parents: Vec<Oid>,
     pub subject: String,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum Head {
+    Unborn(Vec<u8>),
+    Branch(Vec<u8>, Oid),
+    Detached(Oid),
+}
 pub struct Snapshot {
+    pub head: Head,
     pub commits: Vec<Commit>,
     pub more: bool,
     pub shallow: bool,
@@ -245,6 +252,77 @@ fn diff(round: &Round<'_>, params: &[&str], paths: &[&RepoPath]) -> Result<Vec<u
     args.extend(paths.iter().map(|p| OsString::from_vec(p.bytes().to_vec())));
     round.git(&args)
 }
+// Only parse the leading headers. Raw paths in subsequent records must
+// never be interpreted as headers, including the second path of a rename.
+fn worktree(round: &Round<'_>, algo: Algorithm) -> Result<(Head, Vec<u8>)> {
+    let raw = plain(
+        round,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--no-renames",
+            "-z",
+            "--ignore-submodules=all",
+            "--untracked-files=normal",
+        ],
+    )?;
+    let mut remaining = raw.as_slice();
+    let mut header = |prefix: &[u8]| -> Result<&[u8]> {
+        let end = remaining
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or(Failure::Invalid)?;
+        let line = remaining[..end]
+            .strip_prefix(prefix)
+            .filter(|v| !v.is_empty())
+            .ok_or(Failure::Invalid)?;
+        remaining = &remaining[end + 1..];
+        Ok(line)
+    };
+    let id = header(b"# branch.oid ")?;
+    let name = header(b"# branch.head ")?;
+    let head = if id == b"(initial)" {
+        let mut symbolic = b"refs/heads/".to_vec();
+        symbolic.extend(name);
+        let mut line = symbolic.clone();
+        line.push(b'\n');
+        if plain(round, &["symbolic-ref", "HEAD"])? != line
+            || !round
+                .git(&[
+                    "for-each-ref".into(),
+                    "--count=1".into(),
+                    "--format=%(objectname)".into(),
+                    "--".into(),
+                    OsString::from_vec(symbolic),
+                ])?
+                .is_empty()
+        {
+            return Err(Failure::Unverified);
+        }
+        Head::Unborn(name.to_vec())
+    } else {
+        let full = plain(round, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        let commit = oid(algo, id)?;
+        if full == b"HEAD\n" && name == b"(detached)" {
+            Head::Detached(commit)
+        } else if full == [b"refs/heads/".as_slice(), name, b"\n"].concat() {
+            Head::Branch(name.to_vec(), commit)
+        } else {
+            return Err(Failure::Unverified);
+        }
+    };
+    while remaining.starts_with(b"# ") {
+        let n = remaining
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or(Failure::Invalid)?;
+        remaining = &remaining[n + 1..];
+    }
+    Ok((head, remaining.to_vec()))
+}
+
 impl Bound {
     fn git_round(&self) -> Result<Round<'_>> {
         let round = Round::start(self.selection())?;
@@ -256,16 +334,8 @@ impl Bound {
     pub fn git_snapshot(&self, count: usize) -> Result<Snapshot> {
         let mut r = self.git_round()?;
         r.page(count)?;
-        let status = plain(
-            &r,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--ignore-submodules=all",
-                "--untracked-files=normal",
-            ],
-        )?;
+        let algo = self.binding().algorithm;
+        let (head, status) = worktree(&r, algo)?;
         let unstaged = diff(&r, &[], &[])?;
         let staged = diff(&r, &["--cached"], &[])?;
         let shallow = match plain(&r, &["rev-parse", "--is-shallow-repository"])?.as_slice() {
@@ -273,6 +343,22 @@ impl Bound {
             b"false\n" => false,
             _ => return Err(Failure::Invalid),
         };
+        if matches!(head, Head::Unborn(_)) {
+            let (after, observed) = worktree(&r, algo)?;
+            if after != head || observed != status {
+                return Err(Failure::Changed);
+            }
+            r.check()?;
+            return Ok(Snapshot {
+                head,
+                commits: vec![],
+                more: false,
+                shallow,
+                status,
+                unstaged,
+                staged,
+            });
+        }
         let rows = plain(
             &r,
             &[
@@ -296,7 +382,6 @@ impl Bound {
             return Err(Failure::Invalid);
         }
         let mut commits = vec![];
-        let algo = self.binding().algorithm;
         for row in fields.as_chunks::<3>().0.iter().take(count) {
             let parents = if row[1].is_empty() {
                 vec![]
@@ -312,8 +397,18 @@ impl Bound {
                 subject: String::from_utf8_lossy(row[2]).into_owned(),
             });
         }
+        let (after, observed) = worktree(&r, algo)?;
+        let expected = match &head {
+            Head::Branch(_, id) | Head::Detached(id) => id,
+            Head::Unborn(_) => return Err(Failure::Changed),
+        };
+        if after != head || observed != status || commits.first().is_none_or(|c| &c.oid != expected)
+        {
+            return Err(Failure::Changed);
+        }
         r.check()?;
         Ok(Snapshot {
+            head,
             commits,
             more: fields.len() / 3 > count,
             shallow,
@@ -417,6 +512,44 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn ll49_unborn_staged_and_detached() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git(&root, &["init", "-b", "main"]);
+        let probe = crate::tool::Probe::default();
+        let tool = crate::tool::diagnose(crate::tool::Kind::Git, None, &probe.ticket())
+            .tool
+            .unwrap();
+        let b = Selection::choose_git(&root, scope(), tool)
+            .unwrap()
+            .0
+            .bind()
+            .unwrap();
+        let broken = root.join(".git/refs/heads/main");
+        fs::write(&broken, "invalid\n").unwrap();
+        assert!(b.git_snapshot(20).is_err());
+        fs::remove_file(broken).unwrap();
+        let initial = b.git_snapshot(20).unwrap();
+        assert!(initial.commits.is_empty() && initial.status.is_empty());
+        assert_eq!(initial.head, Head::Unborn(b"main".to_vec()));
+        fs::write(root.join("a"), "first").unwrap();
+        assert!(!b.git_snapshot(20).unwrap().status.is_empty());
+        git(&root, &["add", "a"]);
+        fs::write(root.join("a"), "second").unwrap();
+        let dirty = b.git_snapshot(20).unwrap();
+        assert!(!dirty.staged.is_empty() && !dirty.unstaged.is_empty());
+        git(&root, &["commit", "-m", "one"]);
+        let current = b.git_snapshot(20).unwrap();
+        let id = current.commits[0].oid.clone();
+        assert_eq!(current.head, Head::Branch(b"main".to_vec(), id.clone()));
+        git(&root, &["checkout", "--detach", "HEAD"]);
+        assert_eq!(b.git_snapshot(20).unwrap().head, Head::Detached(id));
+        fs::write(root.join("a"), "line\n".repeat(500_000)).unwrap();
+        assert!(b.git_snapshot(20).is_err());
+        assert!(!root.join(".libra").exists());
+    }
+
     #[test]
     fn git_fixed_merge_binary_and_raw_paths() {
         let dir = tempfile::tempdir().unwrap();

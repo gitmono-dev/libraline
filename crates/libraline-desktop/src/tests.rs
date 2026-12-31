@@ -4609,3 +4609,104 @@ fn ll48_skip_diagnostics_keeps_note(cx: &mut TestAppContext) {
     f.input(cx, "继续编辑");
     assert!(f.dirty(cx));
 }
+
+#[gpui::test]
+fn ll49_git_only(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "仅计数");
+    f.op(cx, Op::Task);
+    f.op(cx, Op::Evidence(Open));
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let before = f.doc(cx);
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let o =
+            std::process::Command::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git")
+                .env_clear()
+                .env("HOME", dir.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "user.name=Synthetic",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main", "--template="]);
+    std::fs::create_dir_all(root.join(".git/objects/info")).unwrap();
+    f.op(cx, Op::Evidence(Open));
+    f.op(cx, Op::Evidence(Later));
+    for initial in [true, false] {
+        f.op(cx, Op::Evidence(Choose(false)));
+        cx.simulate_path_prompt_response(|_| Some(vec![root.clone()]));
+        f.draw(cx);
+        let summary = f.update(cx, |h, _, _| {
+            h.repository
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .unwrap()
+                .to_owned()
+        });
+        assert!(summary.contains("分支 main"));
+        if initial {
+            assert!(summary.contains("尚无提交"));
+            git(&["commit", "--allow-empty", "-m", "first"]);
+            git(&["commit", "--allow-empty", "-m", "second"]);
+        } else {
+            assert!(summary.contains(&git(&["rev-parse", "HEAD"])));
+            f.op(cx, Op::Evidence(Review(0)));
+            f.draw(cx);
+            f.op(cx, Op::Evidence(Confirm));
+            f.draw(cx);
+            f.op(cx, Op::Evidence(Verify(0)));
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| {
+                h.repository.as_ref().unwrap().detail().contains("核对时间")
+            }));
+        }
+    }
+    f.op(cx, Op::CrossLock);
+    f.op(cx, Op::Evidence(Open));
+    f.op(cx, Op::Evidence(Verify(0)));
+    assert!(f.update(cx, |h, _, _| {
+        h.repository
+            .as_ref()
+            .unwrap()
+            .detail()
+            .contains("没有本次会话")
+    }));
+    assert!(!root.join(".libra").exists());
+    assert_eq!(before, f.doc(cx));
+}
+
+#[test]
+fn ll49_status_paths() {
+    let status = repository::git_status(b"? -x\nnew\0? \xff\0").unwrap();
+    assert!(status.contains("-x\\nnew") && status.contains("原始字节") && status.contains("\\xff"));
+    assert!(repository::git_status(b"? truncated").is_err());
+    assert!(repository::git_status(b"unknown\0").is_err());
+}

@@ -46,11 +46,69 @@ fn now() -> N {
     .unwrap_or(N::MIN)
 }
 fn preview(text: &[u8]) -> String {
-    let mut s = String::from_utf8_lossy(&text[..text.len().min(4096)]).replace('\0', " · ");
+    let bytes = &text[..text.len().min(4096)];
+    let mut s = match std::str::from_utf8(bytes) {
+        Ok(value) => value
+            .chars()
+            .map(|c| match c {
+                '\0' => " · ".into(),
+                '\n' => "\n".into(),
+                '\\' => "\\\\".into(),
+                c if c.is_control()
+                    || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') =>
+                {
+                    c.escape_default().to_string()
+                }
+                c => c.to_string(),
+            })
+            .collect(),
+        Err(_) => format!("原始字节 · {}", bytes.escape_ascii()),
+    };
     if text.len() > 4096 {
         s.push_str("…（截断）");
     }
     s
+}
+pub(super) fn git_status(bytes: &[u8]) -> Read<String> {
+    if bytes.is_empty() {
+        return Ok("未发现变更".into());
+    }
+    let mut lines = Vec::new();
+    let records = bytes
+        .strip_suffix(&[0])
+        .ok_or_else(|| anyhow::anyhow!("状态不完整"))?;
+    for record in records.split(|x| *x == 0) {
+        if lines.len() >= 100 {
+            lines.push("…（只列前 100 项）".into());
+            break;
+        }
+        let (kind, path) = if let Some(path) = record.strip_prefix(b"? ") {
+            ("未跟踪".to_owned(), path)
+        } else {
+            let (n, conflict) = match record.first() {
+                Some(b'1') => (9, false),
+                Some(b'u') => (11, true),
+                _ => anyhow::bail!("未知状态"),
+            };
+            let parts = record.splitn(n, |b| *b == b' ').collect::<Vec<_>>();
+            anyhow::ensure!(parts.len() == n && parts[1].len() == 2, "未知状态");
+            let xy = parts[1];
+            let label = if conflict {
+                "冲突"
+            } else {
+                match (xy[0] == b'.', xy[1] == b'.') {
+                    (true, false) => "未暂存",
+                    (false, true) => "已暂存",
+                    (false, false) => "已暂存及未暂存",
+                    _ => "其他变化",
+                }
+            };
+            (format!("{label} {}", xy.escape_ascii()), parts[n - 1])
+        };
+        anyhow::ensure!(!path.is_empty(), "无路径");
+        lines.push(format!("{kind} · {}", preview(path).replace('\n', "\\n")));
+    }
+    Ok(lines.join("\n"))
 }
 fn label(r: &EvidenceRef) -> String {
     let EvidenceRef::V1 { origin, .. } = r;
@@ -121,12 +179,19 @@ fn page(source: &Bound) -> Read<Page> {
             .into()
     } else {
         let data = source.git_snapshot(20)?;
+        let head = match data.head {
+            git::Head::Unborn(name) => format!("分支 {} · 尚无提交", preview(&name)),
+            git::Head::Branch(name, id) => format!("分支 {} · HEAD {}", preview(&name), id.hex()),
+            git::Head::Detached(id) => format!("游离 HEAD {}", id.hex()),
+        };
+        let mut limited = data.more;
         for c in data.commits {
+            limited |= c.parents.len() > 8;
             add(
                 Target::Commit { oid: c.oid.clone() },
-                c.subject.chars().take(80).collect(),
+                preview(c.subject.as_bytes()).chars().take(80).collect(),
             )?;
-            for base in c.parents.into_iter().take(8) {
+            for (n, base) in c.parents.into_iter().take(8).enumerate() {
                 add(
                     Target::ExactDiffV1 {
                         base,
@@ -134,17 +199,35 @@ fn page(source: &Bound) -> Read<Page> {
                         before: None,
                         after: None,
                     },
-                    "与父提交比较".into(),
+                    format!("与第 {} 个父提交比较", n + 1),
                 )?;
             }
         }
         format!(
-            "Git · 最近 20 条以内{}{}\n工作区状态\n{}\n未暂存\n{}\n已暂存\n{}",
-            if data.more { " · 部分" } else { "" },
-            if data.shallow { " · 浅仓" } else { "" },
-            preview(&data.status),
-            preview(&data.unstaged),
-            preview(&data.staged)
+            "Git · 本次绑定 {} · {}\n{head}\n最近 20 条以内{}{}\n工作区快照（不含子模块，未跟踪目录合并显示）\n{}\n未暂存差异\n{}\n已暂存差异\n{}",
+            &source.binding().id.to_string()[..8],
+            chrono::Local::now().format("%F %T"),
+            if limited {
+                " · 部分，最多展示 8 个父提交"
+            } else {
+                ""
+            },
+            if data.shallow {
+                " · 浅仓，边界之前未读取"
+            } else {
+                ""
+            },
+            git_status(&data.status)?,
+            if data.unstaged.is_empty() {
+                "无".into()
+            } else {
+                preview(&data.unstaged)
+            },
+            if data.staged.is_empty() {
+                "无".into()
+            } else {
+                preview(&data.staged)
+            }
         )
     };
     Ok(Page { summary, items })
@@ -153,7 +236,7 @@ fn inspect(b: &Bound, r: &EvidenceRef) -> Read<(String, Vec<EvidenceRef>)> {
     let mut children = vec![];
     let detail = if !b.selection().is_libra() {
         match b.git_resolve(r)? {
-            git::Resolved::Commit(c) => c.subject,
+            git::Resolved::Commit(c) => preview(c.subject.as_bytes()),
             git::Resolved::Diff { changes, .. } => preview(&changes),
         }
     } else if matches!(
@@ -640,7 +723,7 @@ impl Desktop {
                             r.busy=false;
                             if let Ok((source,list))=result && owner.register_repository(source).is_ok(){
                                 r.pending=None;r.page=Some(list);r.detail="选择一项核对。列表为本次读取，不能证明完整历史。".into()
-                            }else{r.detail="来源不可用或未通过只读检查。Libra 仅支持获准的 redb 测试包。可在任务中手填。".into()}
+                            }else{r.detail=if libra{"来源不可用或未通过只读检查。Libra 仅支持获准的 redb 测试包。可在任务中手填。"}else{"Git 状态未知。仓库已变化、超限或只读检查未通过，请重选或手填。"}.into()}
                             cx.notify()
                         }
                     });
@@ -725,6 +808,9 @@ impl Desktop {
 impl Panel {
     pub(super) fn diagnostic_ticket(&self) -> tool::Ticket {
         self.probe.ticket()
+    }
+    pub(super) fn snapshot(&self) -> Option<&str> {
+        self.page.as_ref().map(|p| p.summary.as_str())
     }
     pub(super) fn titles(&self) -> Vec<String> {
         self.entries().map(|(title, _)| title.clone()).collect()
