@@ -2,6 +2,7 @@ mod appearance;
 mod calendar;
 mod collaboration;
 mod commands;
+mod daily;
 mod delegation;
 mod disk;
 mod links;
@@ -160,6 +161,7 @@ struct Desktop {
     panel_focus: gpui_kit::FocusHandle,
     nav_focus: gpui_kit::FocusHandle,
     nav_scroll: gpui_kit::ScrollHandle,
+    daily: daily::Daily,
     calendar: calendar::Calendar,
     board: collaboration::Board,
     delegation: Option<delegation::Panel>,
@@ -214,6 +216,7 @@ impl Desktop {
             panel_focus: cx.focus_handle(),
             nav_focus: cx.focus_handle(),
             nav_scroll: Default::default(),
+            daily: daily::Daily::default(),
             calendar: calendar::Calendar::new(cx),
             repository: None,
             repo_evidence: std::env::args_os().skip(1).any(|a| a == "--repo-evidence"),
@@ -237,6 +240,7 @@ impl Desktop {
             #[cfg(test)]
             html: None,
         };
+        this.daily.enabled = std::env::args_os().skip(1).any(|a| a == "--daily-notes");
         this.run(Op::New, w, cx).expect("initial document");
         this.sync(cx);
         #[cfg(debug_assertions)]
@@ -668,6 +672,9 @@ impl Desktop {
                 Error::Missing if matches!(op, Op::Follow | Op::Choose(_)) => {
                     "引用失效或未选中链接".into()
                 }
+                Error::Duplicate if self.daily.enabled => {
+                    "重名或日记保留标题，请从日期入口打开，或关闭日记模式处理".into()
+                }
                 Error::Duplicate => "标题已存在，请打开已有页面".into(),
                 _ => format!("未执行 · {e}"),
             }
@@ -738,6 +745,9 @@ impl Desktop {
                         if value.trim().is_empty() {
                             return Err(Error::Range);
                         }
+                        self.daily
+                            .ordinary(&self.workspace.session(self.active().id)?.doc().title)?;
+                        self.daily.ordinary(value)?;
                         if self.workspace.documents().any(|d| {
                             d.title == value.trim()
                                 && d.id
@@ -799,6 +809,7 @@ impl Desktop {
                 .map(|n| format!("未命名 {n}"))
                 .find(|title| !self.workspace.documents().any(|d| d.title == *title))
                 .unwrap();
+            self.daily.ordinary(&name)?;
             let doc = self.workspace.create(name)?;
             let p = self.pane(doc, w, cx)?;
             self.workspace.edit(
@@ -1040,6 +1051,9 @@ impl Desktop {
             Evidence(action) => return self.repository_op(at, action, w, cx),
             Excerpt => return self.choose_excerpt(at, w, cx),
             Rename | Source => {
+                if matches!(op, Rename) {
+                    self.daily.ordinary(&d.title)?;
+                }
                 let source = matches!(op, Source).then_some(at);
                 let value = if source.is_some() {
                     match &d.block(at)?.content.kind {
@@ -1057,6 +1071,12 @@ impl Desktop {
             }
             Apply | Cancel => {}
             Undo | Redo => {
+                if let Some(title) = session.history_title(matches!(op, Undo))
+                    && title != d.title
+                {
+                    self.daily.ordinary(title)?;
+                    self.daily.ordinary(&d.title)?;
+                }
                 if let Some(title) = session.history_title(matches!(op, Undo))
                     && title != d.title
                     && self

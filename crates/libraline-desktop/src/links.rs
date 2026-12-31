@@ -109,7 +109,8 @@ impl Desktop {
             .into_iter()
             .filter(|hit| hit.target.block != Some(b.id))
             .map(|h| {
-                let ok = h.target.document == d.id || saved.contains(&h.target);
+                let ok = self.check_day_link(h.target.document).is_ok()
+                    && (h.target.document == d.id || saved.contains(&h.target));
                 (h.target, h, ok)
             })
             .collect::<Vec<_>>();
@@ -139,6 +140,7 @@ impl Desktop {
                 let (t, _, _) = menu.items.get(i).ok_or(Error::Range)?;
                 let t = *t;
                 if let Some((block, r)) = menu.source.clone() {
+                    self.check_day_link(t.document)?;
                     if !Graph::new(self.workspace.documents()).exists(t) {
                         return Err(Error::Missing);
                     }

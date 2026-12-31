@@ -5342,3 +5342,153 @@ fn ordinary_grant_lock_during_preedit(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[test]
+fn daily_identity_calendar() {
+    for iso in ["0001-01-01", "9999-12-31", "2000-02-29"] {
+        let name = format!("Daily · {iso}");
+        assert_eq!(daily::title(daily::parse(&name).unwrap()), name);
+    }
+    for name in [
+        "Daily · 0000-01-01",
+        "Daily · 10000-01-01",
+        "Daily · 1900-02-29",
+        "Daily · 2028-2-9",
+        "Daily · 2028-02-29 ",
+        "2028-02-29",
+        "daily · 2028-02-29",
+    ] {
+        assert_eq!(daily::parse(name), None);
+    }
+}
+
+#[gpui::test]
+fn daily_identity_workspace(cx: &mut TestAppContext) {
+    use daily::Page::*;
+    let f = Fixture::new(cx);
+    let title = "Daily · 2028-02-29";
+    let day = daily::parse(title).unwrap();
+    let mut previous = None;
+    for evidence in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        f.update(cx, |h, w, c| {
+            h.daily.enabled = false;
+            h.repo_evidence = evidence;
+            h.attach(
+                dir.path().into(),
+                libraline_service::NoteService::create_for(dir.path(), evidence).unwrap(),
+                w,
+                c,
+            )
+            .unwrap();
+        });
+        f.title(cx, title);
+        f.input(cx, "保留正文");
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        let doc = f.doc(cx);
+        let other = tempfile::tempdir().unwrap();
+        f.attach(cx, &other, true);
+        previous=Some(f.update(cx,|h,w,c|{
+            h.daily.enabled=true;
+            h.attach(dir.path().into(),libraline_service::NoteService::open_for(dir.path(),evidence).unwrap(),w,c).unwrap();
+            let key=h.daily.key(day);
+            if let Some(old)=previous {assert_eq!(h.resolve_day(old),Err(Error::Stale));}
+            assert_eq!(h.resolve_day(h.daily.key(day.succ_opt().unwrap())),Ok(Empty));
+            for _ in 0..2 {assert_eq!(h.resolve_day(key),Ok(One(doc.id)));}
+            h.disk.pending.insert(doc.id,doc.id);
+            assert_eq!(h.resolve_day(key),Ok(Conflict(vec![doc.id])));
+            assert!(h.check_day_link(doc.id).is_err());
+            h.disk.pending.clear();
+            h.disk.uncertain.insert(doc.id);
+            assert!(h.check_day_link(doc.id).is_err());
+            h.disk.uncertain.clear();
+            h.check_day_link(doc.id).unwrap();
+            assert_eq!(h.workspace.documents().count(),1);
+            assert_eq!(h.workspace.documents().next().unwrap(),&doc);
+            assert!(!h.workspace.session(h.active().id).unwrap().dirty());
+            let second=h.workspace.create(format!(" {title} ")).unwrap();
+            assert!(matches!(h.resolve_day(key),Ok(Conflict(ids)) if ids.len()==2 && ids.contains(&second)));
+            let third=h.workspace.create(" Daily · 2028-03-01").unwrap();
+            assert_eq!(h.resolve_day(h.daily.key(day.succ_opt().unwrap())),Ok(Conflict(vec![third])));
+            key
+        }));
+    }
+}
+
+#[gpui::test]
+fn daily_identity_guard(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let title = "Daily · 2028-02-29";
+    f.update(cx, |h, _, _| h.daily.enabled = true);
+    f.title(cx, title);
+    assert_ne!(f.doc(cx).title, title);
+    f.keys(cx, "escape");
+    f.title(cx, "2028-02-29");
+    assert_eq!(f.doc(cx).title, "2028-02-29");
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.title(cx, title);
+    f.update(cx, |h, _, _| h.daily.enabled = true);
+    f.keys(cx, "cmd-r cmd-z");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    assert_eq!(f.doc(cx).title, title);
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.keys(cx, "cmd-z");
+    f.update(cx, |h, _, _| h.daily.enabled = true);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).title, "2028-02-29");
+}
+
+#[gpui::test]
+fn daily_identity_restore_and_preview(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    let title = "Daily · 2028-02-29";
+    f.title(cx, title);
+    f.input(cx, "原文");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let doc = f.doc(cx);
+    let day = daily::parse(title).unwrap();
+    let (store, key) = f.update(cx, |h, _, _| {
+        h.daily.enabled = true;
+        (h.disk.store.clone().unwrap(), h.daily.key(day))
+    });
+    let archive = store.backup(out.path()).unwrap();
+    libraline_service::NoteService::restore_backup(&archive, restored.path()).unwrap();
+    f.attach(cx, &restored, false);
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.resolve_day(key), Err(Error::Stale));
+        assert_eq!(
+            h.resolve_day(h.daily.key(day)),
+            Ok(daily::Page::One(doc.id))
+        );
+    });
+    f.op(cx, Op::New);
+    let from = f.doc(cx);
+    f.search(cx, title);
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx), doc);
+    f.op(cx, Op::Back);
+    assert_eq!(f.doc(cx), from);
+    f.input(cx, "[[Daily · 2028-02-29");
+    let original = f.doc(cx);
+    f.update(cx, |h, _, _| {
+        h.disk.uncertain.insert(doc.id);
+    });
+    f.op(cx, Op::Choose(0));
+    assert_eq!(f.doc(cx), original);
+    assert_eq!(
+        store.snapshot().unwrap(),
+        f.update(cx, |h, _, _| h
+            .disk
+            .store
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap())
+    );
+}

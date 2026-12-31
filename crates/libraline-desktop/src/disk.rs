@@ -214,6 +214,7 @@ impl Desktop {
             self.replay = None;
             self.measurement = None;
         }
+        self.daily.switched();
         self.calendar.switched();
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
         self.sync(cx);
