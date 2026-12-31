@@ -28,3 +28,22 @@ pub const RAIL: f32 = 232.;
 pub fn docked(width: f32) -> bool {
     width >= RAIL + 640.
 }
+
+/// Keep the first three levels at full size. Reserve the rest of the column
+/// for text, even in a 360 px pane. The model stores the uncapped depth.
+pub fn indent(depth: usize) -> f32 {
+    20. + (27. * depth.min(3) as f32 + 4. * depth.saturating_sub(3).min(4) as f32) * 0.75
+}
+
+pub fn family(cx: &gpui_kit::App) -> &'static str {
+    if cx
+        .text_system()
+        .all_font_names()
+        .iter()
+        .any(|s| s == "Inter")
+    {
+        "Inter"
+    } else {
+        "PingFang SC"
+    }
+}

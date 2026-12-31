@@ -458,7 +458,7 @@ impl Render for Desktop {
             .flex_col()
             .bg(rgb(0xffffff))
             .text_color(rgb(appearance::INK))
-            .font_family("PingFang SC")
+            .font_family(self.family)
             .capture_key_down(cx.listener(Self::key))
             .capture_action(
                 cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, w, cx| {
@@ -1102,6 +1102,7 @@ impl Render for Desktop {
                                 .flex_1()
                                 .size_full(),
                             )
+                            .child(outline(pane, session.view(pane.id).unwrap()))
                             .children(overlay),
                     ),
             )
@@ -1154,6 +1155,9 @@ impl Render for Desktop {
                         ))
                     },
                 )
+                .when_some(current.filter(|b| b.depth > 7), |s, b| {
+                    s.child(format!("层级 {}", b.depth + 1))
+                })
                 .child(format!("{} 块", d.blocks.len()))
                 .child(button(state, Save, false, cx)),
         );
@@ -1850,4 +1854,88 @@ impl Desktop {
                     .child(rail),
             )
     }
+}
+
+// Decoration only: no second text or input layer. Query the current frame
+// at paint time so scroll and composition use the editor's actual geometry.
+fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoElement {
+    use gpui_kit::{ContentMask, canvas, fill, point};
+    use gpui_rich::gpui::view::{BlockBounds, ViewState};
+    let view = pane.view.clone();
+    let folded = state
+        .folded
+        .iter()
+        .filter_map(|id| pane.map.target(*id))
+        .collect::<std::collections::HashSet<_>>();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, cx| {
+            let v = view.read(cx);
+            let z = v.query(ViewState).zoom;
+            w.with_content_mask(Some(ContentMask { bounds }), |w| {
+                for block in v.document().blocks() {
+                    let Some(rect) = v.query(BlockBounds(block.id())) else {
+                        continue;
+                    };
+                    let Some(item) = block.kind().list_item_data() else {
+                        continue;
+                    };
+                    let depth = usize::from(item.indent_level);
+                    let x = rect.origin.x + px((block.style().indent_start_pt * 4. / 3. - 13.) * z);
+                    let y = rect.origin.y + px(10.5 * z);
+                    // Draw every distinct ancestor rail through the full row gap.
+                    for ancestor in 0..depth.min(7) {
+                        let parent =
+                            rect.origin.x + px((appearance::indent(ancestor) * 4. / 3. - 13.) * z);
+                        let clearance = if item.checked.is_some() {
+                            12.
+                        } else if folded.contains(&block.id()) {
+                            7.
+                        } else {
+                            3.
+                        };
+                        if x - parent > px(clearance * z) {
+                            let before = block.style().space_before_pt.unwrap_or(0.) * 4. / 3. * z;
+                            let after = block.style().space_after_pt.unwrap_or(0.) * 4. / 3. * z;
+                            w.paint_quad(fill(
+                                Bounds::new(
+                                    point(parent, rect.origin.y - px(before)),
+                                    size(px(1.), rect.size.height + px(before + after)),
+                                ),
+                                rgb(0xdce3e8),
+                            ));
+                        }
+                    }
+                    let circle = |w: &mut Window, diam: f32, color| {
+                        let r = px(diam * z / 2.);
+                        w.paint_quad(
+                            fill(
+                                Bounds::new(point(x - r, y - r), size(r + r, r + r)),
+                                rgb(color),
+                            )
+                            .corner_radii(r),
+                        );
+                    };
+                    if folded.contains(&block.id()) {
+                        if item.checked.is_some() {
+                            w.paint_quad(fill(
+                                Bounds::new(
+                                    point(x - px(10. * z), y + px(10. * z)),
+                                    size(px(16. * z), px(2.)),
+                                ),
+                                rgb(0x394b59),
+                            ));
+                        } else {
+                            circle(w, 13., 0xd6e1eb);
+                        }
+                    }
+                    if item.checked.is_none() {
+                        circle(w, 5., 0x394b59);
+                    }
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }

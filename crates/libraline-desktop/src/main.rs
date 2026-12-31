@@ -155,6 +155,7 @@ struct Desktop {
     experimental: bool,
     #[cfg(target_os = "macos")]
     native_lock: Option<native_lock::Monitor>,
+    family: &'static str,
     nav: Option<usize>,
     nav_focus: gpui_kit::FocusHandle,
     nav_scroll: gpui_kit::ScrollHandle,
@@ -207,6 +208,7 @@ impl Desktop {
             native_lock: None,
             #[cfg(target_os = "macos")]
             replay: None,
+            family: appearance::family(cx),
             nav: None,
             nav_focus: cx.focus_handle(),
             nav_scroll: Default::default(),
@@ -278,10 +280,32 @@ impl Desktop {
         let mut map = Projection::default();
         map.assets = self.assets.clone();
         let session = self.workspace.session(id)?;
-        let mut initial = map.build(session.doc(), session.view(id)?, None);
-        // Body insets come from the same window-space column as the heading.
-        initial.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
-        let view = editor(initial, cx);
+        map.family = Some(self.family);
+        let initial = map.build(session.doc(), session.view(id)?, None);
+        let family = self.family;
+        let view = cx.new(move |cx| {
+            let mut sheet = gpui_rich::model::style::StyleSheet::default();
+            let normal = sheet
+                .styles
+                .get_mut(&gpui_rich::model::style::StyleId::NORMAL)
+                .unwrap();
+            normal.text = InlineStyle::default()
+                .with_font_size(10.5)
+                .with_font_family(family);
+            let config = ViewConfig::default()
+                .with_policy(InteractionPolicy::editable())
+                .with_open_external_links(false)
+                .with_style_override(Some(sheet));
+            RichDocumentView::new_with_config(initial, config, cx).with_theme_customizer(
+                |theme, _| {
+                    *theme = RichTheme::light();
+                    theme.canvas.muted_text = gpui_kit::transparent_black();
+                    theme.canvas.surface_background = gpui_kit::rgb(0xffffff).into();
+                    theme.canvas.text = gpui_kit::rgb(appearance::INK).into();
+                    theme.canvas.caret_color = gpui_kit::rgb(appearance::INK).into();
+                },
+            )
+        });
         view.update(cx, |v, cx| {
             v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)
         });

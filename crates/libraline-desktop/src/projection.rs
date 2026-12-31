@@ -21,25 +21,26 @@ pub struct Projection {
     ids: BTreeMap<core::Id, BlockId>,
     pub rows: Vec<core::Id>,
     pub revision: u64,
+    pub family: Option<&'static str>,
 }
 pub fn text(node: &BlockNode) -> &str {
     node.kind().inline_content().map_or("", |c| c.text.as_ref())
 }
-fn inline(content: &core::Content, assets: &mut super::Assets) -> InlineContent {
+fn inline(family: &str, content: &core::Content, assets: &mut super::Assets) -> InlineContent {
     let mut out = InlineContent::empty();
     let code = matches!(content.style, core::Style::Code { .. });
     let color = match content.kind {
         core::Kind::Proposal => RgbaColor::rgb(92, 73, 150),
         core::Kind::Decision => RgbaColor::rgb(16, 115, 93),
         core::Kind::Source { .. } => RgbaColor::rgb(28, 103, 160),
-        core::Kind::Task { done: true } => RgbaColor::rgb(126, 142, 148),
-        _ => RgbaColor::rgb(39, 54, 69),
+        core::Kind::Task { done: true } => RgbaColor::rgb(84, 102, 114),
+        _ => RgbaColor::rgb(32, 43, 51),
     };
     let size = match content.style {
         core::Style::H1 => 22.,
         core::Style::H2 => 18.,
         core::Style::H3 => 15.,
-        _ => 11.5,
+        _ => 10.5,
     };
     for span in &content.body.0 {
         let default = core::Marks::default();
@@ -50,11 +51,7 @@ fn inline(content: &core::Content, assets: &mut super::Assets) -> InlineContent 
         };
         let mut style = InlineStyle::default()
             .with_color(color)
-            .with_font_family(if m.code || code {
-                "Menlo"
-            } else {
-                "PingFang SC"
-            })
+            .with_font_family(if m.code || code { "Menlo" } else { family })
             .with_font_size(size)
             .with_italic(m.italic)
             .with_strikethrough(
@@ -80,6 +77,7 @@ fn inline(content: &core::Content, assets: &mut super::Assets) -> InlineContent 
         {
             style = style
                 .with_color(RgbaColor::rgb(28, 103, 160))
+                .with_underline(gpui_rich::model::style::UnderlineKind::Solid)
                 .with_link(url);
         }
         match span {
@@ -107,7 +105,7 @@ impl Projection {
         }
         let mut doc = Document::new();
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
-        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(28., 14.);
+        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
         let base = root.and_then(|id| d.block(id).ok()).map_or(0, |b| b.depth);
         let mut blocks = d.blocks.iter().peekable();
         for id in &self.rows {
@@ -128,8 +126,17 @@ impl Projection {
             } else {
                 (ListKind::Bullet, None)
             };
-            let mut style = BlockStyle::default().with_indent(20. * (depth.min(64) + 1) as f32, 0.);
-            style.space_after_pt = Some(4.);
+            let mut style = BlockStyle::default().with_indent(super::appearance::indent(depth), 0.);
+            style.space_after_pt = Some(5.25);
+            if matches!(content.style, core::Style::Body | core::Style::Code { .. })
+                && content
+                    .body
+                    .0
+                    .iter()
+                    .all(|s| matches!(s, core::Span::Text(..) | core::Span::Break))
+            {
+                style.line_height = Some(gpui_rich::model::style::LineHeight::ExactPt(15.75));
+            }
             let level = match content.style {
                 core::Style::H1 => 1,
                 core::Style::H2 => 2,
@@ -148,7 +155,11 @@ impl Projection {
                     list,
                     depth.min(255) as u8,
                     checked,
-                    inline(content, &mut self.assets.borrow_mut()),
+                    inline(
+                        self.family.unwrap_or("PingFang SC"),
+                        content,
+                        &mut self.assets.borrow_mut(),
+                    ),
                 ),
                 style,
             ));

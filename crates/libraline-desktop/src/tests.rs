@@ -690,7 +690,9 @@ impl Fixture {
         self.update(cx, |h, _, cx| {
             let s = h.workspace.session(h.active().id).unwrap();
             for p in &h.tabs[h.tab] {
-                let expected = Projection::default().build(s.doc(), s.view(p.id).unwrap(), p.root);
+                let mut map = Projection::default();
+                map.family = p.map.family;
+                let expected = map.build(s.doc(), s.view(p.id).unwrap(), p.root);
                 let actual = p.view.read(cx).document();
                 assert_eq!(expected.blocks().len(), actual.blocks().len());
                 for (a, b) in actual.blocks().iter().zip(expected.blocks()) {
@@ -4909,4 +4911,124 @@ fn navigation_shields_title(cx: &mut TestAppContext) {
     v.simulate_click(pos, gpui::Modifiers::default());
     f.draw(cx);
     assert!(f.update(cx, |h, _, _| h.nav.is_none() && h.field.is_none()));
+}
+
+use gpui_rich::gpui::view::{BlockBounds as RowBounds, HitTestPoint};
+#[gpui::test]
+fn outline_geometry(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    for i in 0..10 {
+        if i != 0 {
+            f.keys(cx, "enter");
+        }
+        f.input(cx, "中文 Ab😀");
+    }
+    for level in 0..4 {
+        if level > 0 {
+            f.keys(cx, "cmd-right enter tab");
+            f.input(cx, "中文");
+        }
+        f.keys(cx, "cmd-left");
+        f.update(cx, |h, _, c| {
+            let view = h.active().view.read(c);
+            let blocks = view.document().blocks();
+            let caret = view.query(SearchCaret).unwrap();
+            let row = |i: usize| view.query(RowBounds(blocks[i].id())).unwrap();
+            assert!((row(0).origin.y - px(158.)).abs() < px(1.));
+            assert!((row(9).origin.y - row(0).origin.y - px(252.)).abs() < px(3.));
+            assert!(
+                (caret.origin.x - px(230. + 27. * level as f32)).abs() < px(1.),
+                "{caret:?}"
+            );
+            let hit = view
+                .query(HitTestPoint(caret.center()))
+                .unwrap()
+                .pos
+                .unwrap();
+            assert_eq!(hit, DocPos::top_level(blocks[9 + level].id(), 0));
+            assert_eq!(hit.offset, 0);
+        });
+    }
+    assert!(appearance::indent(60) * 4. / 3. < 180.);
+}
+
+#[gpui::test]
+fn outline_deep_zoom_hit(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (0..=60)
+        .map(|n| format!("{}甲A😀", "    ".repeat(n)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    let doc = f.doc(cx);
+    assert_eq!(doc.blocks.last().unwrap().depth, 60);
+    for index in [0, 60, 0] {
+        let block = doc.blocks[index].id;
+        for zoom in [1., 1.25] {
+            f.select(cx, Selection::caret(Point::new(block, 0)));
+            f.update(cx, |h, _, c| {
+                h.active()
+                    .view
+                    .update(c, |v, c| v.dispatch_command(RichCommand::SetZoom(zoom), c))
+            });
+            f.draw(cx);
+            f.update(cx, |h, _, c| {
+                h.active().view.update(c, |v, c| {
+                    projection::scroll_to(v, if index == 0 { 0. } else { 100000. }, c)
+                })
+            });
+            f.draw(cx);
+            for offset in 0..=3 {
+                f.select(cx, Selection::caret(Point::new(block, offset)));
+                f.update(cx, |h, _, c| {
+                    let v = h.active().view.read(c);
+                    let pos = v
+                        .query(HitTestPoint(v.query(SearchCaret).unwrap().center()))
+                        .unwrap()
+                        .pos
+                        .unwrap();
+                    assert_eq!(
+                        pos,
+                        DocPos::top_level(
+                            h.active().map.target(block).unwrap(),
+                            [0, 3, 4, 8][offset]
+                        )
+                    );
+                });
+            }
+        }
+    }
+    f.select(cx, Selection::caret(Point::new(doc.blocks[0].id, 0)));
+    for expected in [1, 61] {
+        f.keys(cx, "cmd-up");
+        f.draw(cx);
+        f.update(cx, |h, _, c| {
+            let v = h.active().view.read(c);
+            assert_eq!(v.document().blocks().len(), expected);
+            let caret = v.query(SearchCaret).unwrap();
+            assert_eq!(
+                v.query(HitTestPoint(caret.center())).unwrap().pos.unwrap(),
+                DocPos::top_level(v.document().blocks()[0].id(), 0)
+            );
+        });
+    }
+    assert_eq!(doc, f.doc(cx));
+}
+
+#[gpui::test]
+fn wrapped_outline_keeps_all_lines(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    cx.simulate_window_resize(f.window, size(px(560.), px(700.)));
+    f.input(cx, &"中文 long text ".repeat(15));
+    f.keys(cx, "enter");
+    f.input(cx, "末");
+    f.update(cx, |h, _, c| {
+        let v = h.active().view.read(c);
+        let blocks = v.document().blocks();
+        let first = v.query(RowBounds(blocks[0].id())).unwrap();
+        let next = v.query(RowBounds(blocks[1].id())).unwrap();
+        assert!(first.size.height >= px(42.) && next.origin.y >= first.bottom());
+    });
 }
