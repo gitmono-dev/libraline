@@ -183,7 +183,9 @@ impl Round<'_> {
         if home.starts_with(self.selection.root()) {
             return Err(Failure::Denied);
         }
-        execute(
+        #[cfg(test)]
+        let start = Instant::now();
+        let result = execute(
             exe,
             args,
             self.selection.root(),
@@ -191,7 +193,10 @@ impl Round<'_> {
             until,
             self.selection.review.as_ref(),
             || self.check(),
-        )
+        );
+        #[cfg(test)]
+        profile::ran(start.elapsed());
+        result
     }
 }
 
@@ -250,6 +255,8 @@ fn execute(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(test)]
+    let spawn_start = Instant::now();
     let mut child = match ticket {
         Some(t) => t.spawn(&mut cmd).map_err(|e| {
             if e == Failure::Denied {
@@ -260,6 +267,8 @@ fn execute(
         })?,
         None => cmd.spawn().map_err(|_| Failure::Unavailable)?,
     };
+    #[cfg(test)]
+    profile::spawned(spawn_start.elapsed());
     let total = Arc::new(AtomicUsize::new(0));
     let stdout = child.stdout.take().ok_or(Failure::Unavailable)?;
     let stderr = child.stderr.take().ok_or(Failure::Unavailable)?;
@@ -430,5 +439,127 @@ mod tests {
                 Err(Failure::Denied)
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod profile {
+    use super::*;
+    use crate::{
+        binding::{Scope, Selection},
+        tool::{Kind, Probe, diagnose},
+    };
+    use libraline_core::{
+        Id,
+        evidence::{Anchor, EvidenceRef, Oid, Origin, Target},
+    };
+    use std::{cell::Cell, fs, num::NonZeroU64};
+
+    #[derive(Clone, Copy, Default)]
+    struct Sample {
+        calls: u32,
+        spawn: Duration,
+        run: Duration,
+    }
+    thread_local! {
+        static CURRENT:Cell<Option<Sample>>=const{Cell::new(None)};
+    }
+
+    pub(super) fn spawned(duration: Duration) {
+        if let Some(mut sample) = CURRENT.get() {
+            sample.calls += 1;
+            sample.spawn += duration;
+            CURRENT.set(Some(sample))
+        }
+    }
+    pub(super) fn ran(duration: Duration) {
+        if let Some(mut sample) = CURRENT.get() {
+            sample.run += duration;
+            CURRENT.set(Some(sample))
+        }
+    }
+    #[test]
+    fn ll54_git_fixed_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let tool = diagnose(Kind::Git, None, &Probe::default().ticket())
+            .tool
+            .unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("/Library/Developer/CommandLineTools/usr/bin/git")
+                .current_dir(&root)
+                .env_clear()
+                .env("HOME", &root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args([
+                    "-c",
+                    "user.name=Synthetic",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--template=", "-q", "-b", "main"]);
+        fs::create_dir_all(root.join(".git/objects/info")).unwrap();
+        let ids = ["first", "second"].map(|value| {
+            fs::write(root.join("policy"), value).unwrap();
+            git(&["add", "policy"]);
+            git(&["commit", "-qm", value]);
+            git(&["rev-parse", "HEAD"])
+        });
+        let anchor = Anchor {
+            document: Id::encode([1; 12]),
+            block: Id::encode([2; 12]),
+            revision: NonZeroU64::MIN,
+        };
+        let scope = Scope {
+            workspace_generation: Id::encode([3; 12]),
+            task: anchor,
+            request: 1,
+            evidence_version: 0,
+        };
+        let b = Selection::choose_git(&root, scope, tool)
+            .unwrap()
+            .0
+            .bind()
+            .unwrap();
+        let [base, tip] = ids.map(|hex| Oid::new(b.binding().algorithm, hex).unwrap());
+        let item = EvidenceRef::V1 {
+            id: Id::encode([4; 12]),
+            anchor,
+            observed_utc_ms: NonZeroU64::MIN,
+            origin: Origin::Observed {
+                binding: b.binding().clone(),
+                target: Box::new(Target::ExactDiffV1 {
+                    base,
+                    tip,
+                    before: None,
+                    after: None,
+                }),
+            },
+        };
+        for i in 1..=9 {
+            CURRENT.set(Some(Sample::default()));
+            let start = Instant::now();
+            let proof = b.observe(&item).unwrap();
+            let total = start.elapsed();
+            let s = CURRENT.take().unwrap();
+            assert!(proof.matches(&item, scope.workspace_generation));
+            assert!(s.calls > 0 && s.spawn <= s.run && s.run <= total);
+            eprintln!(
+                "LL54 sample={i} calls={} total_ns={} spawn_ns={} execute_ns={} outside_ns={}",
+                s.calls,
+                total.as_nanos(),
+                s.spawn.as_nanos(),
+                s.run.as_nanos(),
+                (total - s.run).as_nanos()
+            );
+        }
     }
 }
