@@ -533,7 +533,7 @@ impl Desktop {
                             let (source, mut item, result) = result;
                             r.busy = false;
                             if let Ok((detail, children)) = result
-                                && source.selection().check().is_ok()
+                                && r.owner.recheck_repository(&source).is_ok()
                             {
                                 r.detail = detail;
                                 r.set_children(&item, children);

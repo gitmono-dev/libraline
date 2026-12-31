@@ -157,6 +157,14 @@ impl crate::NoteService {
         }
         self.requests.choose(self, path, libra, task, request)
     }
+    /// Final identity check before showing a background observation to the owner.
+    /// A known change must also stop existing deliveries based on this binding.
+    pub fn recheck_repository(&self, source: &Bound) -> Result<()> {
+        source
+            .selection()
+            .check()
+            .inspect_err(|_| self.invalidate_repository(source.binding().id))
+    }
     pub fn invalidate_repository(&self, id: Id) {
         {
             let mut registry = self.requests.1.lock().unwrap();

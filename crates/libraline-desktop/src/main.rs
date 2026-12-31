@@ -1226,6 +1226,14 @@ impl Desktop {
 }
 fn main() {
     #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ll44-reader")) {
+        if measure::isolated_reader().is_err() {
+            eprintln!("LL44 refresh invalid");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(target_os = "macos")]
     let start = std::time::Instant::now();
     gpui_kit::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);

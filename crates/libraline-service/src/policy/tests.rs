@@ -3026,6 +3026,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
         "outbound",
         "old_anchor",
         "late_wire",
+        "late_identity",
     ] {
         let dir = tempdir()?;
         let s = NoteService::create_for(dir.path(), true)?;
@@ -3122,7 +3123,7 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             assert!(s.approve(s.preview(&peer, f.source, f.k)?).is_err());
             continue;
         }
-        if matches!(point, "outbound" | "late_wire") {
+        if matches!(point, "outbound" | "late_wire" | "late_identity") {
             let p = s.register_peer()?;
             let mut draft = s.handoff(f.target, f.b)?;
             draft.toggle(draft.options().iter().position(|o| o.block == x).unwrap())?;
@@ -3131,7 +3132,28 @@ fn ll42_evidence_barriers_and_replay() -> Result<()> {
             assert_eq!(std::fs::read_to_string(&path)?, draft.markdown());
             s.approve(draft.bind(s.preview(&p, f.target, f.b)?)?)?;
             assert!(s.visible(&p, x, None).is_some());
-            if point == "late_wire" {
+            if point == "late_identity" {
+                let other = tempdir()?;
+                let other_root = other.path().canonicalize()?;
+                git(&other_root, &["init", "-q"]);
+                let independent = s.register_repository(
+                    s.choose_repository(&other_root, false, anchor, 2)?.bind()?,
+                )?;
+                let EvidenceChange::Attach { reference, .. } = &attach.change else {
+                    unreachable!()
+                };
+                source.observe(reference)?;
+                std::fs::rename(root.join(".git"), root.join("original"))?;
+                git(&root, &["init", "-q"]);
+                assert!(s.recheck_repository(&source).is_err());
+                std::fs::remove_dir_all(root.join(".git"))?;
+                std::fs::rename(root.join("original"), root.join(".git"))?;
+                assert!(s.registered_source(source.binding().id).is_none());
+                assert!(s.visible(&p, x, None).is_none());
+                assert!(!s.connected(&p));
+                assert!(s.registered_source(independent.binding().id).is_some());
+                s.recheck_repository(&independent)?;
+            } else if point == "late_wire" {
                 assert_eq!(
                     s.project(&p, |view| {
                         assert!((view.allowed)());

@@ -6,6 +6,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub(super) struct Measurement {
     refresh: Option<Refresh>,
+    pipe: bool,
+    split: bool,
     opened: Option<Instant>,
     pending: Option<f64>,
     previous: f64,
@@ -16,6 +18,9 @@ impl Measurement {
     pub(super) fn changed(&mut self) {
         if let Some(refresh) = &self.refresh {
             refresh.state.store(1, std::sync::atomic::Ordering::Release);
+        }
+        if self.pipe && self.samples.is_empty() && self.pending.is_none() {
+            println!("begin");
         }
         let time = objc2::MainThreadMarker::new()
             .and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent())
@@ -116,9 +121,11 @@ impl Desktop {
                 both,
                 p.view.read(cx).focus_handle(cx).is_focused(w),
                 state,
+                self.side,
+                self.repository.is_some(),
             );
             if r.last.replace(Some(now)) != Some(now) {
-                eprintln!("LL22 ime (revision,marked,stale,both,focus,state)={now:?}");
+                eprintln!("LL22 ime (revision,marked,stale,both,focus,state,side,panel)={now:?}");
             }
         }
         let Some(m) = &mut self.measurement else {
@@ -144,6 +151,12 @@ impl Desktop {
                 if !elapsed.is_finite()
                     || elapsed < 0.
                     || d.revision != m.revision + n as u64
+                    || (m.split
+                        && (h.tabs[h.tab].len() != 2
+                            || h.tabs[h.tab].iter().any(|p| {
+                                p.map.revision != d.revision
+                                    || !h.workspace.session(p.id).is_ok_and(|s| s.doc().id == d.id)
+                            })))
                     || d.blocks.len() != 1000
                     || d.blocks[0].content.body.plain()
                         != format!("记录 0001 • 摘要{}", &"abcdefghij".repeat(10)[..n])
@@ -160,7 +173,16 @@ impl Desktop {
                     replay.post(cx);
                 }
                 m.samples.push((elapsed * 1_000_000.).round() as u64);
+                if n == 1 && m.split {
+                    eprintln!("LL44 first_key={t:.6}");
+                }
                 if n == 100 {
+                    if m.split {
+                        eprintln!("LL44 last_key={t:.6}");
+                    }
+                    if m.pipe {
+                        println!("end");
+                    }
                     eprintln!("LL10 samples_us={:?}", m.samples);
                     m.samples.sort_unstable();
                     h.status = format!("100 次输入 · p95 {} µs", m.samples[94]);
@@ -178,7 +200,7 @@ impl Desktop {
 use libraline_core::collaboration::{Propose, Submission};
 use libraline_service::{NoteService, policy::Peer};
 use std::sync::Weak;
-type Observation = (u64, bool, bool, bool, bool, &'static str);
+type Observation = (u64, bool, bool, bool, bool, &'static str, usize, bool);
 pub(super) struct Replay {
     owner: Weak<NoteService>,
     peer: Peer,
@@ -265,8 +287,18 @@ impl Desktop {
         let d = self.workspace.session(v)?.doc();
         if let Some(m) = &mut self.measurement {
             m.revision = d.revision;
+            m.split = ll44;
             if mode == "--ll44-refresh" {
-                m.refresh = Some(Refresh::start()?);
+                if option_env!("LL44_PIPE") == Some("1") {
+                    anyhow::ensure!(
+                        option_env!("LL_FACTS_FIXTURE").is_some()
+                            && option_env!("LL_GIT_FIXTURE").is_some()
+                    );
+                    m.pipe = true;
+                    eprintln!("LL44 external reader required");
+                } else {
+                    m.refresh = Some(Refresh::start()?.0);
+                }
             }
         }
         let first = &d.blocks[0];
@@ -325,7 +357,7 @@ impl Drop for Refresh {
     }
 }
 impl Refresh {
-    fn start() -> anyhow::Result<Self> {
+    fn start() -> anyhow::Result<(Self, std::thread::JoinHandle<bool>)> {
         use libraline_adapter::binding::{Scope, Selection};
         use libraline_core::evidence::{Anchor, EvidenceRef, Oid, Origin, Target};
         use std::num::NonZeroU64 as N;
@@ -348,7 +380,7 @@ impl Refresh {
         ];
         let state = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let flag = state.clone();
-        std::thread::Builder::new()
+        let job = std::thread::Builder::new()
             .name("ll44-refresh".into())
             .spawn(move || {
                 let run = || -> anyhow::Result<()> {
@@ -388,14 +420,19 @@ impl Refresh {
                     let mut ok = [0usize; 2];
                     let mut failures = 0;
                     let mut started = 0;
+                    let deadline = Instant::now() + std::time::Duration::from_secs(120);
                     eprintln!("LL44 refresh ready");
                     for (index, (bound, r)) in jobs.iter().enumerate().cycle() {
                         let phase = flag.load(Ordering::Acquire);
                         if phase == 2 {
                             break;
                         }
+                        anyhow::ensure!(Instant::now() < deadline);
                         started += 1;
+                        let start = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
                         let success = bound.observe(r).is_ok();
+                        let end = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+                        eprintln!("LL44 window={started} from={start:.6} to={end:.6}");
                         if !success {
                             failures += 1;
                         }
@@ -412,12 +449,49 @@ impl Refresh {
                     eprintln!(
                         "LL44 refresh end started={started} overlap={ok:?} failures={failures}"
                     );
+                    anyhow::ensure!(failures == 0 && ok.iter().all(|&n| n > 0));
                     Ok(())
                 };
-                if run().is_err() {
+                let valid = run().is_ok();
+                if !valid {
                     eprintln!("LL44 refresh invalid");
                 }
+                valid
             })?;
-        Ok(Self { state })
+        Ok((Self { state }, job))
     }
+}
+
+// macOS rejects a second sandbox in the desktop sandbox. In the pinned
+// acceptance build a sibling process runs the identical read loop. Its
+// only input is two fixed markers, never a path, query or document.
+pub(super) fn isolated_reader() -> anyhow::Result<()> {
+    use std::io::Read;
+    anyhow::ensure!(
+        option_env!("LL44_PIPE") == Some("1")
+            && std::env::args_os().any(|v| v == "--repo-evidence")
+    );
+    let (refresh, job) = Refresh::start()?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(2);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut marker = [0u8; 6];
+        if input.read_exact(&mut marker).is_ok()
+            && &marker == b"begin\n"
+            && tx.send(()).is_ok()
+            && input.read_exact(&mut marker[..4]).is_ok()
+            && &marker[..4] == b"end\n"
+        {
+            let _ = tx.send(());
+        }
+    });
+    let wait = || rx.recv_timeout(std::time::Duration::from_secs(55));
+    let result = wait().and_then(|()| {
+        refresh.state.store(1, std::sync::atomic::Ordering::Release);
+        wait()
+    });
+    drop(refresh);
+    anyhow::ensure!(matches!(job.join(), Ok(true)));
+    result?;
+    Ok(())
 }
