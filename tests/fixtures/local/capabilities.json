@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "purpose": "synthetic-only; never a runtime allowlist",
+  "case_sha256": "eae1ad508c21b04c85652c1f1ea5c51a71cf0763092fd04ec5108b48c240a3ed",
+  "platform": "macos-arm64",
+  "t1": [
+    {"installed":[],"git":false,"libra":"missing"},
+    {"installed":["xcode-git"],"git":true,"libra":"missing"},
+    {"installed":["xcode-git","same-version-other-digest"],"git":true,"libra":"untrusted"},
+    {"installed":["xcode-git","signed-legacy-no-protocol"],"git":true,"libra":"unsupported"},
+    {"installed":["xcode-git","mock-U-fixed-only"],"git":true,"libra":"partial"},
+    {"installed":["xcode-git","mock-U"],"git":true,"libra":"supported"}
+  ],
+  "oracle": {
+    "workspace_generation":"fresh-per-workspace",
+    "bindings":"unique-per-selection",
+    "binding_generation":1,
+    "tasks":[
+      {"role":"A","task":"source","revision":1,"backend":"redb","algorithm":"blake3"},
+      {"role":"B","task":"consumer","revision":1,"backend":"git","algorithm":"sha1"},
+      {"role":"C","task":"unrelated","revision":1,"backend":"git","algorithm":"sha1"}
+    ],
+    "anchors":["first","second"],
+    "constant_across":["initial","replace","withdraw"],
+    "relationship":{"repository":"A","commit":"second","session":"codex__123e4567-e89b-12d3-a456-426614174000","checkpoint":"cp01","requires_explicit_edge":true},
+    "negative":["same_time_only","parent_only","other_repository","different_session"],
+    "forbidden":["SYNTHETIC_PRIVATE","repo_id","checkpoint_id","source_path","raw_session","binding_id","object_id"]
+  },
+  "rfo_v1_shapes":{
+    "envelope":["version","args","repo","algorithm","data"],
+    "describe":["fixed"],
+    "commit":["tree","parents"],
+    "diff_item":["path","before","after"],
+    "side":["mode","oid"],
+    "page":["best_effort","rows"],
+    "session":["id","time","revision"],
+    "checkpoint":["id","time","revision","session","parent","tree","traces"]
+  },
+  "approved_U_builds":[]
+}
