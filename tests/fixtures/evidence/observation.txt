@@ -1,0 +1,27 @@
+scratch libra --version normal exit 0
+A libra agent normal exit 128
+A before 95b734fb5e580d61168d6c3a8dcc1b0c1705d33ac66f53f9ebf40802b3b0dd6b after 95b734fb5e580d61168d6c3a8dcc1b0c1705d33ac66f53f9ebf40802b3b0dd6b
+no capture: read refused, unchanged
+A libra facts normal exit 129
+A libra log denied exit 128
+A libra config normal exit 128
+A libra config normal exit 0
+A libra rev-parse normal exit 0
+A libra status normal exit 0
+status complete: False
+A libra log normal exit 0
+A libra show normal exit 0
+A libra diff normal exit 0
+Libra: identity, history, fixed commit and diff
+A libra agent normal exit 0
+A libra agent normal exit 0
+legacy checkpoint envelopes refused
+Libra: one stopped session, one linked checkpoint, exact parent
+B git rev-parse normal exit 0
+C git rev-parse normal exit 0
+B git diff-tree normal exit 0
+Git: distinct roots, equal IDs, fixed diff
+A before 0223e8a22a6b44773c3e0fcfb053c0363c4e79855d9d96310f3bfcb11785ae92 after 0223e8a22a6b44773c3e0fcfb053c0363c4e79855d9d96310f3bfcb11785ae92
+B before 1ee54a373342e9b475f663beaa264320884d9f88efdd46333bb3746e1f35eead after 1ee54a373342e9b475f663beaa264320884d9f88efdd46333bb3746e1f35eead
+C before 1ee54a373342e9b475f663beaa264320884d9f88efdd46333bb3746e1f35eead after 1ee54a373342e9b475f663beaa264320884d9f88efdd46333bb3746e1f35eead
+all three manifests unchanged

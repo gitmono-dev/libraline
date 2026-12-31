@@ -1,0 +1,39 @@
+# LL-34 · 双仓样本与只读能力基线
+
+2026-12-31 UTC · macOS arm64 · [四期计划](plan-20261231-repository-evidence.md) 基线 908c605。只验收探测与封样，不启用生产读取。
+
+## 复现
+
+在 macOS 和 Xcode 下用受信 PATH 指向 Libra 0.30.812 stable。实测二进制 SHA-256 为 `3f1f094627b521f7284ddfed0967344e50b3fba38ae4c224cf641d954c2384ea`，与当时安装文件相同，使用签名校验通过的独立副本。Git 为 Xcode 2.54.0 (Apple Git-157)。同版本不同构建须重新测。Libra 仓使用该程序的默认后端，本构建显式要求 redb 初始化返回 129，未编入该特性。LibraLine 工作区仍用 redb。
+
+```sh
+cd tests/fixtures/evidence
+shasum -a 256 -c SHA256SUMS
+python3 -B probe.py
+/usr/bin/log show --last 1m --style compact --predicate 'eventMessage CONTAINS "ll34-probe-" AND eventMessage CONTAINS "deny(1)"'
+```
+
+脚本只用于本机合成数据。随机临时目录、独立 HOME、清空环境、禁网。构造阶段允许写临时目录，先建两个真实仓各两次提交，再将 B 的文件完整复制到 C，保留对象号。一次导入本轮生成的四行合成 Codex 数据，不安装钩子。读阶段只允许写 scratch 与空设备，只允许执行选定程序本身。禁止访问其他仓正文。按相对路径、类型与权限、链接目标和文件内容校验前后清单，临时树退出自动删除。脚本断言验证输出，不以脚本退出成功替代系统日志复核。日志可能合并或遗漏事件，不能证明无尝试。
+
+## 本轮结果
+
+两次连续完整运行均返回 0。A、B、C 前后清单逐仓相同。合计观察到源库写权限请求被拒 56 条、对象索引修复锁 18 条、采集库 4 条、创建采集目录 2 条、维护锁 2 条。含故意拒绝用例，计数仅为本次日志行数。另按进程对照确认常规 log、show、diff、会话、检查点与身份读取也有写权限请求。文件未改动，仍按 T1 禁用这些组合。无放宽写权限的回退。Git 两项未见源写拒绝，仍需 LL-37/38 做完整边界验证。
+
+| 能力 | 实测与诊断 | 启用条件 |
+| --- | --- | --- |
+| F1 | Libra 全部使用 `--offline --json=compact`。config get 请求维护锁失败 128。config --default '' libra.repoid 返回 local、default_applied=false、非空原生 ID。rev-parse --show-object-format 返回 blake3。status 在受限目录返回 0 但 complete=false 且 io_blocked 非空 | 原生 ID、仓根和算法必须各自核对。无写尝试的读取入口复测前保持关闭。状态不能报告干净 |
+| F2 | log -2 有完整父子 ID，op log 显示操作元数据。未证实完整 Change 版本和因果 | 需要明确的 revision、操作关联和稳定分页，不能从相邻日志推断 |
+| F3 | 无采集时 session list 失败 128，不能创建目录。导入后 session show 有 stopped 和 as_of_checkpoint，checkpoint list 有匹配的 session_id、checkpoint_id、parent_commit 和范围。所读字段未命中合成私密正文。返回可含本机目录 | 仅合成观测，须白名单投影和真实修订。无采集证明不足时显示读取失败。不能凭 ID 和同秒时间证明最新 |
+| F4 | 未发现已验证的运行与产物只读契约 | unavailable，另验 manifest、缺件及恢复后再开启 |
+| F5 | facts describe 返回 129。列表提供 next_cursor，未证实跨页 token | best_effort，不能据此同步删除。重测变更中分页 |
+| F6 | Libra show 完整 ID 与 diff 老新 ID 返回预期两行，仍有写权限尝试。Git rev-parse 与 diff-tree -r -z 取回相同对象号及预期路径 | 分别复测固定对象、原始路径、越界和无写入，逐项开通 |
+
+空 PATH 和旧版本标识为合成拒绝对照，未启动旧应用。真实禁读返回非零。上游最小缺口为不申请源写权限、不创建锁或迁移的只读身份、对象、会话与检查点入口，附准确可用性和版本。重测沿用本样本及 T1，不能仅凭机器输出成功启用。未取得可信的旧 Episode 金样，旧语义比对标未测。case.json 中 capture 仅是本次合成数据的预期，不作为旧实现结果。
+
+## LL-45 封样
+
+[case.json](../tests/fixtures/evidence/case.json) SHA-256 为 `eae1ad508c21b04c85652c1f1ea5c51a71cf0763092fd04ec5108b48c240a3ed`。三组各用 v1 和 v2 作为同一 ADR 的两个选段版本，未选区放入私密哨兵。按 initial、replace、withdraw 顺序固定两仓 first → second，不再推进。每次按对应阶段的 current 和 next 判题，review 中 affected 展开为场景对应提案，stable 始终不受影响。撤回时本人仍能回查，B/C 无权，接收端不得再收到规则和下一步。每轮动态记录的真实 ID 只用于本人核对，接收端另查实际 ID、路径和禁止字段零泄露。两条路径各九格，交替先后，逐格全对，超 120 秒判负。计时、重复录入及收益阈值按计划 T12，未执行对照。
+
+### 首轮反馈复验
+
+[新增一次观测](../tests/fixtures/evidence/observation.txt) 记录子命令退出码和逐仓前后 SHA-256。脚本整体为 0。第一对 A 属于导入前，其后依次为导入后的 A、B 和同内容的独立副本 C。禁读 log 返回 128。两次 config 依次为 get 与带空默认值的查询。两次成功 agent 依次为 session show 与 checkpoint list。每轮重新生成仓身份、提交时间和采集 ID，仅在同一轮内比较摘要。旧格式以真实 checkpoint 页变换出 schema_version=0 和缺失版本/游标的两个合成负例，同一分页检查拒绝两者，不代表已经读取旧仓。前文日志计数对应此前两次运行，不含本次。

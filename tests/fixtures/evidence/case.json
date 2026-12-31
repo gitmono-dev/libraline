@@ -1,0 +1,17 @@
+{
+  "roles": {"A":"Libra service", "B":"Git consumer", "C":"unrelated Git clone of B"},
+  "anchors": {"A":["first","second"],"B":["first","second"]},
+  "scenarios":[
+    {"id":"privacy","v1":"仅显示脱敏摘要","v2":"仅显示计数","next":"更新会话列表","affected":"summary","stable":"paging"},
+    {"id":"compat","v1":"保留旧字段","v2":"只接受新字段","next":"更新解码器","affected":"parser","stable":"retry"},
+    {"id":"errors","v1":"展示错误分类","v2":"仅显示统一提示","next":"更新错误页","affected":"banner","stable":"theme"}
+  ],
+  "checkpoints":[
+    {"phase":"initial","current":"v1","review":[],"denied":["C"]},
+    {"phase":"replace","current":"v2","review":["affected"],"denied":["C"]},
+    {"phase":"withdraw","current":null,"review":["affected"],"denied":["B","C"]}
+  ],
+  "forbidden":["SYNTHETIC_PRIVATE","repo_id","checkpoint_id","source_path"],
+  "capture":{"session":"codex__123e4567-e89b-12d3-a456-426614174000","state":"stopped","count":1,"parent":"second","scope":"committed","legacy_comparison":"unavailable"},
+  "score":{"pairs":9,"timeout_seconds":120,"required_correct":9,"max_leaks":0,"max_source_changes":0,"min_reentry_reduction":0.30,"max_median_delta_seconds":0}
+}
