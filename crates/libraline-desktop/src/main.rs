@@ -100,6 +100,7 @@ enum Op {
     Close,
     Rename,
     Source,
+    Excerpt,
     Apply,
     Cancel,
     Undo,
@@ -134,6 +135,7 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    excerpt: Option<disk::Excerpt>,
     memory: Option<collaboration::Browser>,
     date: Option<(Id, libraline_core::access::Schedule)>,
     review: Option<collaboration::Confirmation>,
@@ -398,6 +400,9 @@ impl Desktop {
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> Result<bool> {
+        if self.disk.publishing {
+            return Err(Error::Dirty);
+        }
         let peer_marked = self.tabs[self.tab]
             .iter()
             .enumerate()
@@ -612,7 +617,13 @@ impl Desktop {
     }
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
+        if self.disk.publishing {
+            return Err(Error::Dirty);
+        }
         if let Some(f) = &self.field {
+            if f.excerpt.is_some() {
+                return self.excerpt_op(op, cx);
+            }
             if f.memory.is_some() {
                 return self.browser_op(op, w, cx);
             }
@@ -966,6 +977,7 @@ impl Desktop {
                     self.intent(Intent::Quit, false, w, cx)
                 }
             }
+            Excerpt => return self.choose_excerpt(at, w, cx),
             Rename | Source => {
                 let source = matches!(op, Source).then_some(at);
                 let value = if source.is_some() {

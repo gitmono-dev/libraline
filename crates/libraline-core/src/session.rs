@@ -145,12 +145,14 @@ impl View {
         });
     }
 }
+#[derive(Clone)]
 struct Change {
     delta: Option<revision::Delta>,
     snapshot: Document,
     maps: Vec<Map>,
     explicit: Option<Point>,
 }
+#[derive(Clone)]
 struct Record {
     author: ViewId,
     // Keep the original direction even after another pane traverses history.
@@ -158,6 +160,7 @@ struct Record {
     changes: Vec<Change>,
     positions: BTreeMap<ViewId, (View, View)>,
 }
+#[derive(Clone)]
 pub struct Session {
     pub(crate) pending: Vec<(u64, revision::Delta)>,
     lineage: Arc<()>,
@@ -454,6 +457,76 @@ pub struct Workspace<R = System> {
     serial: u64,
     issued: BTreeSet<Id>,
     rng: R,
+}
+impl Workspace<System> {
+    /// Private editor state for one frozen save. Other sessions never move
+    /// across this boundary. The owner publishes only a matching receipt.
+    pub fn stage_excerpt(
+        &self,
+        v: ViewId,
+        expected: u64,
+        target: Id,
+        content: Content,
+    ) -> Result<Staged> {
+        let session = self.session(v)?;
+        if !matches!(content.kind, Kind::ExcerptV1(_))
+            || session.saved_revision() != Some(expected)
+            || session.dirty()
+            || session.views.values().any(|s| s.composition.is_some())
+        {
+            return Err(Error::Dirty);
+        }
+        let doc = session.doc();
+        let op = if matches!(doc.block(target)?.content.kind, Kind::ExcerptV1(_)) {
+            Edit::UpdateExcerpt(target, content)
+        } else {
+            Edit::Insert(
+                Slot {
+                    parent: Some(target),
+                    index: 0,
+                },
+                content,
+            )
+        };
+        let mut temp = Self {
+            docs: BTreeMap::from([(doc.id, session.clone())]),
+            views: self.views.clone(),
+            serial: self.serial,
+            issued: self.issued.clone(),
+            rng: System,
+        };
+        temp.edit(v, expected, vec![op])?;
+        Ok(Staged {
+            session: temp.docs.remove(&doc.id).ok_or(Error::Missing)?,
+            base: expected,
+        })
+    }
+    pub fn publish_excerpt(&mut self, mut stage: Staged, revision: u64) -> Result<()> {
+        let id = stage.session.doc.id;
+        let live = self.docs.get(&id).ok_or(Error::Missing)?;
+        if !Arc::ptr_eq(&live.lineage, &stage.session.lineage)
+            || live.dirty()
+            || live.saved != Some(stage.base)
+            || revision != stage.session.doc.revision
+            || !live.views.keys().eq(stage.session.views.keys())
+        {
+            return Err(Error::Stale);
+        }
+        self.issued.extend(&stage.session.allocated);
+        stage.session.saved = Some(revision);
+        stage.session.pending.clear();
+        self.docs.insert(id, stage.session);
+        Ok(())
+    }
+}
+pub struct Staged {
+    session: Session,
+    base: u64,
+}
+impl Staged {
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
 }
 impl Default for Workspace<System> {
     fn default() -> Self {

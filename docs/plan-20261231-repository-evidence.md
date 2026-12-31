@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-38 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 05:50:00 UTC |
+| Codex 起草与执行，用户决定产品取舍 | LL-41 双审通过，开发中 | libraline @ `a10adcd1446c458ef32cbb58702230080d176f5153379f584f882ee6f5f9c89c` | 2026-12-31 06:06:22 UTC |
 
 ## 目标与事实基线
 
@@ -170,13 +170,13 @@
 ### Task LL-41 · 把本地 ADR 选段保存为 Note 修订
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / done
 - 输入基线：LL-36、同一文件的两版合成 Markdown。
 - 改动范围：core/source.rs、lib.rs、session.rs、edit.rs、access.rs、revision.rs，store/lib.rs、journal.rs、journal/source.rs、journal/archive.rs、exchange.rs，service/lib.rs，desktop/commands.rs、main.rs、ui.rs、disk.rs、tests.rs。串起选文件、预览差异、Op 分派和提交。仅用户选定的本地普通 UTF-8 文本，限 1 MiB。
 - 验收条件
-  - [ ] 仅在 v4 已保存且无在途编辑时预览所选文字及来源摘要，确认后以 Session 单次编辑生成带版本摘要与选区的来源块。元数据随 v4 文档写入同一 BodySave，禁止拼接第二个 Event。旧 Source 无新增字段时按旧语义解码，重放保留旧字节。更新须重新选择、比较、确认，历史可回看。
-  - [ ] 取消、超限、非法编码、链接跳转、预览后换文件或任务并发修改均不写入。内嵌命令、图片和 URL 不执行或读取。
-  - [ ] 提交期间冻结该文档编辑，成功后两栏发布同一事务，失败丢弃暂存并按回执对账。经 Session::history_step 撤销和重做各一次，文字与来源元数据一起变化，保存重开后历史完整且不恢复授权。未选文字和主机路径不进入 Note、索引、备份与交接。
+  - [x] 仅在 v4 已保存且无在途编辑时预览所选文字及来源摘要，确认后以 Session 单次编辑生成带版本摘要与选区的来源块。元数据随 v4 文档写入同一 BodySave，禁止拼接第二个 Event。旧 Source 无新增字段时按旧语义解码，重放保留旧字节。更新须重新选择、比较、确认，历史可回看。
+  - [x] 取消、超限、非法编码、链接跳转、预览后换文件或任务并发修改均不写入。内嵌命令、图片和 URL 不执行或读取。
+  - [x] 提交期间冻结该文档编辑，成功后两栏发布同一事务，失败丢弃暂存并按回执对账。经 Session::history_step 撤销和重做各一次，文字与来源元数据一起变化，保存重开后历史完整且不恢复授权。未选文字和主机路径不进入 Note、索引、备份与交接。
 - 验证方法：G、T8。对照两版摘要、选段、重启后历史及未选哨兵零命中后 R。
 - 回滚：内容越界即关闭导入，隔离受影响副本，核对导入前备份和原文，不自动删历史。
 
@@ -284,6 +284,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 05:31:39 UTC | LL-36 · 基线 fa0908b0b59e | macOS arm64 · 清单 cdfbd4908264fcf3e3b3ea61b65738110bed085da07b3c1994765ff5bd9f92a2 | T3 与 G 通过。含 v4 世代、篡改、恢复与发布中断、磁盘满、双仓重放和桌面开关测试。见 [格式说明](ll-36-format.md)。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:39:00 UTC | LL-37 · 基线 e56b5ee6d02f | macOS arm64 · 清单 ea84f16407743e5d247c6422b8126c7d0bd33e61b1a1875f07f689ee69e19d9d | T1、T4 与 G 通过。拒绝配置跳转与仓外读取，固定 Xcode Git 身份，Libra 仍禁用。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-31 05:50:00 UTC | LL-38 · 基线 19d96a0d0452 | macOS arm64 · 清单 cb6a2b0e4effad67a042bf8f41562e0b225917ca61d5036207cbdaa31ef65f7c | T5、T6 相关边界及 G 通过。固定比较重算两端提交和各级树，选段另核对 blob，gitlink 不递归。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 06:06:22 UTC | LL-41 · 基线 a7f7c770775d | macOS arm64 · 清单 f0e24ec3d28fc7d92ea1e43b6368d40b71646599bc6b2bb0c684eeb1151d06b6 | T8 与 G 通过。macOS 本地卷、选段摘要、暂停写者异步回执、两栏撤销重做与旧版恢复复验。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 
 每轮冻结同一隔离副本，保存文件清单与 SHA-256。agy Gemini Neon High 和独立无历史 Codex 只读复核，均明确给出 `VERDICT: PASS` 才通过。任一失败逐项修订后两方重审，超时或空结果不计。评审回执在交付消息记录，保留送审原文。实施时按卡记录提交、命令、实际观察、遗留项和两份结论，最后另做整期双审。评审通过不替代技术验收。
 

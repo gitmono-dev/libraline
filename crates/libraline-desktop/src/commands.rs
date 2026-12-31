@@ -20,6 +20,7 @@ const ENTRIES: &[Entry] = &[
     ("提案", "proposal", Op::Proposal),
     ("决定", "decision", Op::Decision),
     ("资料", "source", Op::Source),
+    ("选取本地资料", "excerpt", Op::Excerpt),
     ("普通字号", "body h0", Op::Style(Format::Body)),
     ("代码块", "code block", Op::CodeBlock),
     ("行内代码", "inline code", Op::Style(Format::Code)),

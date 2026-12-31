@@ -923,7 +923,17 @@ impl History {
                 identity.generation = generation;
             }
             match (entry.save, entry.action) {
-                (Some(save), None) => state.apply(save, identity, tx)?,
+                (Some(save), None) => {
+                    ensure!(
+                        entry.schema == 4
+                            || !save.doc.blocks.iter().any(|b| matches!(
+                                b.content.kind,
+                                libraline_core::Kind::ExcerptV1(_)
+                            )),
+                        "资料选段格式错误"
+                    );
+                    state.apply(save, identity, tx)?
+                }
                 (None, Some((binding, doc, event))) if binding == identity => {
                     if let Event::Cross(x) = &event {
                         ensure!(

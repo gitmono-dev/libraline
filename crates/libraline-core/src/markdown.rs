@@ -51,6 +51,9 @@ pub fn render(
             Kind::Task { done } => md.push_str(if *done { "[x] " } else { "[ ] " }),
             Kind::Proposal => md.push_str("【提案】"),
             Kind::Decision => md.push_str("【决定】"),
+            Kind::ExcerptV1(meta) => {
+                md.push_str(&format!("【资料选段 {}..{}】", meta.start, meta.end))
+            }
             Kind::Source {
                 category,
                 label,

@@ -523,6 +523,23 @@ impl Render for Desktop {
             }
             root = root.child(strip);
         }
+        if let Some(preview) = self
+            .field
+            .as_ref()
+            .and_then(|f| f.excerpt.as_ref())
+            .and_then(|x| x.comparison.as_ref())
+        {
+            root = root.child(
+                div()
+                    .id("excerpt-preview")
+                    .max_h(px(264.))
+                    .overflow_y_scroll()
+                    .p_3()
+                    .bg(rgb(0xf1f6fb))
+                    .text_sm()
+                    .child(preview.clone()),
+            );
+        }
         if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
             root = root.child(
                 bar()
@@ -536,6 +553,8 @@ impl Render for Desktop {
                         "搜索工作区"
                     } else if let Some(detail) = &f.detail {
                         detail.label()
+                    } else if f.excerpt.is_some() {
+                        "资料行号 · 首行-末行 · 回车预览，再次确认保存"
                     } else if f.source.is_some() {
                         "类型 | 标签 | 定位符"
                     } else {

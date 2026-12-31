@@ -13,7 +13,7 @@ pub struct Clip {
     pub task: bool,
 }
 pub fn excerpt(b: &Block) -> Option<String> {
-    if matches!(b.content.kind, Kind::Source { .. })
+    if matches!(b.content.kind, Kind::Source { .. } | Kind::ExcerptV1(_))
         || matches!(b.content.style, Style::Code { .. })
     {
         return None;

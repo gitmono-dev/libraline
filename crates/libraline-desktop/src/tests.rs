@@ -4315,3 +4315,57 @@ fn ll36_upgrade_and_open_without_experiment(cx: &mut TestAppContext) {
     assert_eq!(copy.schema(), 4);
     assert_eq!(copy.snapshot().unwrap().docs[&doc.id], doc);
 }
+
+#[gpui::test]
+fn excerpt_confirm_paused_writer_two_panes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let path = src.path().canonicalize().unwrap().join("private.md");
+    std::fs::write(&path, "selected\nSECRET").unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().to_owned(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "task");
+    f.keys(cx, "cmd-d cmd-s");
+    f.settle(cx);
+    for cancel in [true, false] {
+        f.op(cx, Op::Excerpt);
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        f.settle(cx);
+        f.op(cx, Op::Apply);
+        assert!(f.update(cx, |h, _, _| {
+            h.field
+                .as_ref()
+                .unwrap()
+                .excerpt
+                .as_ref()
+                .unwrap()
+                .comparison
+                .is_some()
+        }));
+        if cancel {
+            f.op(cx, Op::Cancel);
+            continue;
+        }
+        let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+        f.op(cx, Op::Apply);
+        assert!(f.update(cx, |h, _, _| h.disk.publishing));
+        f.op(cx, Op::Enter);
+        assert_eq!(f.state(cx).1, ["task"]);
+        drop(hold);
+        f.settle(cx);
+    }
+    assert_eq!(f.state(cx).1, ["task", "selected\n"]);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.state(cx).1, ["task"]);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.state(cx).1, ["task", "selected\n"]);
+}

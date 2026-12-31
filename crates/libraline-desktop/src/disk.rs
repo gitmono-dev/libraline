@@ -13,6 +13,7 @@ pub enum Intent {
 }
 #[derive(Default)]
 pub struct Disk {
+    pub(super) publishing: bool,
     pub store: Option<std::sync::Arc<Store>>,
     pub path: PathBuf,
     pub pending: BTreeMap<Id, Id>,
@@ -542,5 +543,222 @@ impl Desktop {
                 cx.notify();
             });
         }).detach();
+    }
+}
+
+pub(super) struct Excerpt {
+    preview: libraline_core::source::Preview,
+    target: Id,
+    view: ViewId,
+    range: Option<std::ops::Range<usize>>,
+    pub comparison: Option<String>,
+}
+
+impl Desktop {
+    pub(super) fn choose_excerpt(
+        &mut self,
+        target: Id,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let view = self.active().id;
+        let session = self.workspace.session(view)?;
+        let revision = session.doc().revision;
+        session.doc().block(target)?;
+        if self.blocked()
+            || session.dirty()
+            || !self
+                .disk
+                .store
+                .as_ref()
+                .is_some_and(|s| s.schema() == 4 && !s.stopped())
+        {
+            return Err(Error::Dirty);
+        }
+        self.disk.choosing = true;
+        let choice = cx.prompt_for_paths(picker(true, "选取 UTF-8 文本或 Markdown 文件"));
+        cx.spawn_in(w, async move |weak, cx| {
+            let selected = choice
+                .await
+                .ok()
+                .and_then(|v| v.ok())
+                .flatten()
+                .and_then(|v| v.into_iter().next());
+            let preview = cx
+                .background_executor()
+                .spawn(async move { selected.map(|p| libraline_core::source::Preview::read(&p)) })
+                .await;
+            let _ = weak.update_in(cx, |h, w, cx| {
+                h.disk.choosing = false;
+                if let Some(Ok(preview)) = preview
+                    && h.active().id == view
+                    && !h.blocked()
+                    && h.workspace
+                        .session(view)
+                        .is_ok_and(|s| !s.dirty() && s.doc().revision == revision)
+                {
+                    h.show_field(None, None, "1-1".into(), cx);
+                    if let Some(f) = h.field.as_mut() {
+                        f.excerpt = Some(Excerpt {
+                            preview,
+                            target,
+                            view,
+                            range: None,
+                            comparison: None,
+                        })
+                    }
+                    h.focus(w, cx);
+                } else {
+                    h.status = "未导入资料 · 已取消、文件无效或文档已变化".into()
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Ok(())
+    }
+    pub(super) fn excerpt_op(&mut self, op: Op, cx: &mut Context<Self>) -> Result<()> {
+        if matches!(op, Op::Cancel) {
+            self.field = None;
+            return Ok(());
+        }
+        if !matches!(op, Op::Apply | Op::Enter) {
+            return Err(Error::Stale);
+        }
+        let active = self.active().id;
+        let f = self.field.as_mut().ok_or(Error::Missing)?;
+        let x = f.excerpt.as_mut().ok_or(Error::Missing)?;
+        let session = self.workspace.session(active)?;
+        let d = session.doc();
+        if x.view != active
+            || f.revision != d.revision
+            || session.dirty()
+            || !self.disk.pending.is_empty()
+            || self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            return Err(Error::Stale);
+        }
+        let value = text(&f.view.read(cx).document().blocks()[0]);
+        let (first, last) = value.trim().split_once('-').ok_or(Error::Range)?;
+        let range = x.preview.lines(
+            first.parse().map_err(|_| Error::Range)?,
+            last.parse().map_err(|_| Error::Range)?,
+        )?;
+        if x.range.as_ref() != Some(&range) {
+            let old = &d.block(x.target)?.content;
+            let prior = if let Kind::ExcerptV1(meta) = &old.kind {
+                format!("原选段 {:02x?}\n{}", meta.file_digest, old.body.plain())
+            } else {
+                "将新增资料子块".into()
+            };
+            let next = x.preview.selected(range.clone())?;
+            x.comparison = Some(format!(
+                "{prior}\n新选段 · 字节 {}..{} · SHA-256 {:02x?}\n{next}",
+                range.start, range.end, x.preview.digest
+            ));
+            x.range = Some(range);
+            return Ok(());
+        }
+        let x = self
+            .field
+            .take()
+            .and_then(|f| f.excerpt)
+            .ok_or(Error::Missing)?;
+        let stage = self.workspace.stage_excerpt(
+            active,
+            d.revision,
+            x.target,
+            x.preview.confirm(range)?,
+        )?;
+        let store = self
+            .disk
+            .store
+            .as_ref()
+            .filter(|s| s.schema() == 4 && !s.stopped())
+            .ok_or(Error::Missing)?;
+        let q = store
+            .prepare(stage.session(), Default::default())
+            .map_err(|_| Error::Dirty)?;
+        let request = q.id;
+        let doc = d.id;
+
+        let store = store.clone();
+        self.disk.publishing = true;
+        self.disk.pending.insert(doc, request);
+        self.status = "正在保存选段…".into();
+        // submit and confirm can synchronously drain expired grants. Keep
+        // the complete operation off both the UI and GPUI test executors.
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        if std::thread::Builder::new()
+            .name("excerpt-save".into())
+            .spawn(move || {
+                let result = (|| -> Fallible<Receipt> {
+                    let ticket = store.submit(q.clone())?;
+                    match ticket.recv_blocking() {
+                        Ok(Ok(receipt)) => Ok(receipt),
+                        _ => store.confirm(&q)?.context("未提交"),
+                    }
+                })();
+                let _ = sender.send(result);
+            })
+            .is_err()
+        {
+            self.disk.pending.remove(&doc);
+            self.disk.publishing = false;
+            return Err(Error::Dirty);
+        }
+        cx.spawn(async move |weak, cx| {
+            let start = std::time::Instant::now();
+            let result = loop {
+                match receiver.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err(anyhow::anyhow!("保存中断"));
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+                if start.elapsed().as_secs() >= 5
+                    && weak
+                        .update(cx, |h, cx| {
+                            if h.disk.uncertain.insert(doc) {
+                                h.status = "资料选段回执待确认，编辑暂时冻结".into();
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+            };
+            let _ = weak.update(cx, |h, cx| {
+                if h.disk.pending.get(&doc) != Some(&request) {
+                    return;
+                }
+                h.disk.pending.remove(&doc);
+                h.disk.uncertain.remove(&doc);
+                h.disk.publishing = false;
+                h.status = match result {
+                    Ok(r)
+                        if r.id == request
+                            && r.doc == doc
+                            && Some(r.identity) == h.disk.store.as_deref().map(Store::identity) =>
+                    {
+                        if h.workspace.publish_excerpt(stage, r.revision).is_ok() {
+                            "资料选段已保存"
+                        } else {
+                            "已保存，请重新打开工作区核对"
+                        }
+                    }
+                    _ => "未能确认资料选段，已保留原文，请重新打开核对",
+                }
+                .into();
+                h.sync(cx);
+            });
+        })
+        .detach();
+        Ok(())
     }
 }

@@ -13,11 +13,12 @@ pub mod memory;
 pub mod review;
 pub mod revision;
 mod session;
+pub mod source;
 mod text;
 pub mod workflow;
 pub use id::{Entropy, Id, System};
 use serde::{Deserialize, Serialize};
-pub use session::{Close, Point, Selection, Session, View, ViewId, Workspace};
+pub use session::{Close, Point, Selection, Session, Staged, View, ViewId, Workspace};
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 pub use text::{Body, Marks, Span};
 
@@ -54,6 +55,7 @@ pub enum Kind {
     },
     Proposal,
     Decision,
+    ExcerptV1(source::SelectionV1),
     Source {
         category: String,
         label: String,
@@ -139,6 +141,9 @@ impl Document {
                 return Err(Error::Structure);
             }
             max = row.depth + 1;
+            if let Kind::ExcerptV1(meta) = &row.content.kind {
+                meta.validate(&row.content.body)?;
+            }
             let mut body = row.content.body.clone();
             body.normalize();
             if body != row.content.body {
@@ -166,6 +171,7 @@ pub struct Slot {
 
 #[derive(Clone, Debug)]
 pub enum Edit {
+    UpdateExcerpt(Id, Content),
     Rename(String),
     Insert(Slot, Content),
     /// Preorder forest, depth relative to the insertion slot.

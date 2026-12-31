@@ -27,7 +27,7 @@ fn gap(offsets: &[usize], at: usize) -> usize {
 fn byte(offsets: &[usize], i: usize) -> usize {
     offsets[i.min(offsets.len() - 1)]
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Map {
     Split(Id, usize, Id),
     Join {
@@ -197,6 +197,18 @@ impl Document {
         maps: &mut Vec<Map>,
     ) -> Result<Option<Point>> {
         match edit {
+            Edit::UpdateExcerpt(id, content) => {
+                if !matches!(self.block(id)?.content.kind, Kind::ExcerptV1(_))
+                    || !matches!(content.kind, Kind::ExcerptV1(_))
+                {
+                    return Err(Error::Structure);
+                }
+                let n = self.block(id)?.content.body.len();
+                let point =
+                    self.apply(Edit::Replace(id, 0..n, content.body.clone()), pool, maps)?;
+                self.row(id)?.content = content;
+                return Ok(point);
+            }
             Edit::Rename(t) => self.title = t,
             Edit::Insert(slot, mut content) => {
                 let (i, depth) = self.slot(slot)?;

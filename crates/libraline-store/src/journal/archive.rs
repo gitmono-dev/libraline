@@ -22,6 +22,7 @@ impl Origin {
     pub(super) fn load(self, tx: &ReadTransaction) -> Result<History> {
         let mut h = History::default();
         for doc in self.documents {
+            validate_schema(&doc, 1)?;
             h.versions.insert(doc.id, Versions::baseline(&doc)?);
             h.note_revisions.insert(doc.id, 0);
             ensure!(h.snapshot.docs.insert(doc.id, doc).is_none(), "重复文档");

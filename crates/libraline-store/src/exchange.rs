@@ -25,6 +25,7 @@ impl Archive {
         let mut snap = Snapshot::default();
         let mut titles = Set::new();
         for d in self.documents {
+            validate_schema(&d, 1)?;
             ensure!(
                 !d.title.trim().is_empty() && titles.insert(d.title.trim().to_owned()),
                 "标题为空或重复"

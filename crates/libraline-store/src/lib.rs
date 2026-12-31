@@ -109,6 +109,17 @@ pub fn validate_image(bytes: &[u8]) -> libraline_core::Result<(image::ImageForma
     image::load_from_memory_with_format(bytes, format).map_err(|_| Error::Range)?;
     Ok((format, size))
 }
+fn validate_schema(d: &Document, schema: u32) -> Result<()> {
+    ensure!(
+        schema == 4
+            || !d
+                .blocks
+                .iter()
+                .any(|b| matches!(b.content.kind, libraline_core::Kind::ExcerptV1(_))),
+        "资料选段需要格式 4"
+    );
+    Ok(())
+}
 fn validate_body(d: &Document) -> Result<()> {
     d.validate()?;
     for s in d.blocks.iter().flat_map(|b| &b.content.body.0) {
@@ -213,8 +224,9 @@ fn children(d: &Document) -> Vec<(Option<Id>, Id)> {
 fn read(db: &Database) -> Result<(Identity, Snapshot)> {
     let tx = db.begin_read()?;
     let meta = tx.open_table(META)?;
-    let identity =
-        decode::<Meta>(meta.get("workspace")?.context("无工作区版本")?.value())?.check()?;
+    let info = decode::<Meta>(meta.get("workspace")?.context("无工作区版本")?.value())?;
+    let schema = info.schema;
+    let identity = info.check()?;
     let mut snap = Snapshot::default();
     for item in tx.open_table(IDS)?.iter()? {
         let (k, v) = item?;
@@ -281,6 +293,9 @@ fn read(db: &Database) -> Result<(Identity, Snapshot)> {
                     .is_some_and(|d| d.revision >= r.revision),
             "回执不一致"
         )
+    }
+    for d in snap.docs.values() {
+        validate_schema(d, schema)?;
     }
     snap.hydrate()?;
     Ok((identity, snap))
@@ -428,6 +443,14 @@ fn save(
     tx.set_durability(Durability::Immediate)?;
     let meta = get::<Meta>(&tx, META, "workspace")?.context("元信息缺失")?;
     let identity = meta.clone().check()?;
+    ensure!(
+        meta.schema == 4
+            || !d
+                .blocks
+                .iter()
+                .any(|b| matches!(b.content.kind, libraline_core::Kind::ExcerptV1(_))),
+        "资料选段需要格式 4"
+    );
     ensure!(identity == q.identity, "工作区或世代不符");
     if let Some(r) = get::<Receipt>(&tx, RECEIPTS, q.id.as_str())? {
         ensure!(r.hash == hash, "请求 ID 内容不一致");
@@ -531,6 +554,9 @@ fn save(
     Ok(r)
 }
 fn init(db: &Database, meta: &Meta, snap: &Snapshot) -> Result<()> {
+    for d in snap.docs.values() {
+        validate_schema(d, meta.schema)?;
+    }
     snap.hydrate()?;
     let mut tx = db.begin_write()?;
     tx.set_durability(Durability::Immediate)?;
