@@ -217,6 +217,9 @@ impl Desktop {
         self.daily.switched();
         self.calendar.switched();
         self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
+        if self.daily.enabled && self.open_diary().is_err() {
+            self.status = "日记暂不可用，请从文档导航重试".into();
+        }
         self.sync(cx);
         self.focus(w, cx);
         Ok(())

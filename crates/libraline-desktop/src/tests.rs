@@ -5492,3 +5492,104 @@ fn daily_identity_restore_and_preview(cx: &mut TestAppContext) {
             .unwrap())
     );
 }
+
+#[gpui::test]
+fn daily_home_empty_and_navigation(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.daily.enabled = true;
+        h.start_calendar(w, c);
+        assert!(!h.diary_available() && h.calendar.visible && h.daily.current.is_none());
+    });
+    f.attach(cx, &dir, true);
+    let initial = f.doc(cx);
+    let history = f.update(cx, |h, w, _| {
+        assert!(h.calendar.focus.is_focused(w));
+        assert!(!h.calendar.visible);
+        assert_eq!(
+            h.resolve_day(h.daily.current.unwrap()),
+            Ok(daily::Page::Empty)
+        );
+        h.workspace.session(h.active().id).unwrap().history()
+    });
+    f.keys(cx, "a cmd-s");
+    assert!(f.update(cx, |h, _, _| h.status.contains("预览")));
+    f.keys(cx, "cmd-o");
+    cx.simulate_path_prompt_response(|_| None);
+    f.settle(cx);
+    for _ in 0..3 {
+        assert!(f.update(cx, |h, _, _| h.daily.current.is_some()));
+        f.keys(cx, "cmd-shift-b up enter");
+        assert!(f.update(cx, |h, _, _| h.calendar.visible
+            && h.daily.current.is_none()));
+        f.keys(cx, "cmd-shift-b down enter");
+        assert!(f.update(cx, |h, _, _| h.daily.current.is_some()));
+        f.keys(cx, "escape /");
+        f.input(cx, "daily");
+        f.keys(cx, "enter");
+    }
+    f.update(cx, |h, _, _| {
+        assert!(h.daily.current.is_some() && h.pristine());
+        assert_eq!(h.workspace.documents().count(), 1);
+        assert_eq!(
+            h.workspace.session(h.active().id).unwrap().history(),
+            history
+        );
+        assert_eq!(h.disk.store.as_ref().unwrap().targets().unwrap().len(), 0);
+        assert!(h.disk.confirm.is_none());
+    });
+    assert_eq!(f.doc(cx), initial);
+}
+
+#[gpui::test]
+fn daily_home_existing_and_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "普通页");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, _, _| h.daily.enabled = true);
+    f.attach(cx, &other, true);
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.resolve_day(h.daily.current.unwrap()),
+            Ok(daily::Page::Empty)
+        )
+    });
+    f.keys(cx, "escape cmd-n");
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.title(cx, &daily::title(chrono::Local::now().date_naive()));
+    f.input(cx, "旧日记");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let doc = f.doc(cx);
+    f.attach(cx, &other, false);
+    f.update(cx, |h, _, _| h.daily.enabled = true);
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.resolve_day(h.daily.current.unwrap()),
+            Ok(daily::Page::One(doc.id))
+        );
+        assert_eq!(
+            h.workspace.documents().find(|d| d.id == doc.id).unwrap(),
+            &doc
+        );
+    });
+    f.keys(cx, "escape cmd-d");
+    let before = f.update(cx, |h, _, _| h.active().id);
+    f.op(cx, Op::Diary);
+    f.keys(cx, "cmd-o");
+    cx.simulate_path_prompt_response(|_| None);
+    f.settle(cx);
+    f.keys(cx, "escape");
+    assert_eq!(before, f.update(cx, |h, _, _| h.active().id));
+    f.update(cx, |h, _, _| h.daily.enabled = false);
+    f.attach(cx, &other, false);
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_none()
+        && !h.diary_available()));
+}

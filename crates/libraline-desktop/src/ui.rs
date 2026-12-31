@@ -224,7 +224,7 @@ impl Desktop {
             if toggle || key == "escape" {
                 self.toggle_nav(w, cx);
             } else if let Some(row) = self.nav {
-                let count = self.tabs.len() + 1;
+                let count = self.tabs.len() + 1 + usize::from(self.diary_available());
                 match key {
                     "up" | "down" => {
                         let next = (row + if key == "up" { count - 1 } else { 1 }) % count;
@@ -254,6 +254,23 @@ impl Desktop {
             return;
         }
         if self.panel_focus.is_focused(w) && !(cmd && matches!(key, "s" | "j")) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.daily.current.is_some() {
+            let op = match (cmd, key) {
+                (false, "escape") => Op::Resume,
+                (true, "o") => Op::OpenWorkspace,
+                (true, "n") => Op::New,
+                (true, "s") => Op::Save,
+                _ => {
+                    self.status = "仅供预览，未写入。按 Esc 返回编辑器".into();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            };
+            self.act(op, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -512,6 +529,10 @@ impl Render for Desktop {
                 || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
                 || appearance::fits_pair(window_width - appearance::RAIL));
         let width = window_width - if dock { appearance::RAIL } else { 0. };
+        if self.daily.current.is_some() {
+            w.set_window_title("每日日记 · 预览 — LibraLine");
+            return self.shell(self.diary_preview(width, cx), dock, cx);
+        }
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
             return self.shell(self.daily_view(width, cx), dock, cx);
@@ -1841,8 +1862,10 @@ impl Desktop {
             self.menu = None;
             let row = if self.calendar.visible {
                 0
+            } else if self.daily.current.is_some() {
+                1
             } else {
-                self.tab + 1
+                self.tab + 1 + usize::from(self.diary_available())
             };
             self.nav = Some(row);
             self.nav_scroll.scroll_to_item(row);
@@ -1853,7 +1876,8 @@ impl Desktop {
         cx.notify();
     }
     fn choose_nav(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.nav.is_none() || row > self.tabs.len() {
+        let extra = usize::from(self.diary_available());
+        if self.nav.is_none() || row > self.tabs.len() + extra {
             return;
         }
         self.toggle_nav(w, cx);
@@ -1862,7 +1886,12 @@ impl Desktop {
                 self.act(Op::Daily, w, cx)
             }
         } else {
-            if self.calendar.visible {
+            if row == extra {
+                self.act(Op::Diary, w, cx);
+                return;
+            }
+            let row = row - extra;
+            if self.calendar.visible || self.daily.current.is_some() {
                 self.act(Op::Resume, w, cx);
             }
             if row - 1 != self.tab {
@@ -1891,22 +1920,34 @@ impl Desktop {
             .track_scroll(&self.nav_scroll)
             .flex_1()
             .min_h_0();
-        for row in 0..=self.tabs.len() {
+        let extra = usize::from(self.diary_available());
+        for row in 0..=self.tabs.len() + extra {
             let (id, label, current) = if row == 0 {
                 (None, "今天".to_string(), self.calendar.visible)
             } else {
-                let id = self.tabs[row - 1][0].id;
-                let s = self.workspace.session(id).unwrap();
-                (
-                    Some(id),
-                    format!(
-                        "{}  {}{}",
-                        row,
-                        if s.dirty() { "• " } else { "" },
-                        s.doc().title
-                    ),
-                    !self.calendar.visible && row - 1 == self.tab,
-                )
+                if row == extra {
+                    (None, "每日日记".to_string(), self.daily.current.is_some())
+                } else {
+                    let row = row - extra;
+                    let id = self.tabs[row - 1][0].id;
+                    let s = self.workspace.session(id).unwrap();
+                    (
+                        Some(id),
+                        format!(
+                            "{}  {}{}",
+                            row,
+                            if s.dirty() && !(self.diary_available() && self.pristine()) {
+                                "• "
+                            } else {
+                                ""
+                            },
+                            s.doc().title
+                        ),
+                        !self.calendar.visible
+                            && self.daily.current.is_none()
+                            && row - 1 == self.tab,
+                    )
+                }
             };
             list = list.child(
                 div()
@@ -1924,7 +1965,9 @@ impl Desktop {
                     })
                     .hover(|s| s.bg(rgb(0x304351)))
                     .on_click(cx.listener(move |h, _, w, cx| {
-                        if row == 0 || h.tabs.get(row - 1).map(|t| t[0].id) == id {
+                        if extra == usize::from(h.diary_available())
+                            && (row <= extra || h.tabs.get(row - 1 - extra).map(|t| t[0].id) == id)
+                        {
                             h.choose_nav(row, w, cx);
                         }
                     }))

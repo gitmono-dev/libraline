@@ -50,6 +50,7 @@ struct Pane {
 enum Op {
     Evidence(repository::Action),
     Daily,
+    Diary,
     Resume,
     Schedule,
     Visit(Id, Id, u64),
@@ -274,7 +275,7 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.calendar.visible {
+        if self.calendar.visible || self.daily.current.is_some() {
             w.focus(&self.calendar.focus, cx);
             return;
         }
@@ -782,6 +783,32 @@ impl Desktop {
             }
             return Ok(());
         }
+        if matches!(op, Diary) {
+            return self.open_diary();
+        }
+        if self.daily.current.is_some() {
+            match op {
+                Resume => {
+                    self.daily.current = None;
+                    return Ok(());
+                }
+                Daily => {
+                    self.today()?;
+                    self.daily.current = None;
+                    return Ok(());
+                }
+                New if self.pristine() => {
+                    self.daily.current = None;
+                    return Ok(());
+                }
+                New | Show(_) | SaveDirty => self.daily.current = None,
+                OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll => (),
+                _ => {
+                    self.status = "日记预览暂不支持编辑与保存，请打开原件".into();
+                    return Ok(());
+                }
+            }
+        }
         if self.calendar.visible {
             match op {
                 Resume => {
@@ -874,7 +901,7 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            Visit(..) | Resume => return Err(Error::Stale),
+            Diary | Visit(..) | Resume => return Err(Error::Stale),
             Schedule => return self.start_date(d.id, at, cx),
             Memory => return self.memory(d.id, None),
             RebuildMemory => {

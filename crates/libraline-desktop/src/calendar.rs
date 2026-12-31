@@ -229,7 +229,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .bg(rgb(0xffffff))
-            .font_family("PingFang SC")
+            .font_family(self.family)
             .text_color(rgb(appearance::INK))
             .track_focus(&self.calendar.focus)
             .capture_key_down(cx.listener(Self::key))
@@ -238,6 +238,10 @@ impl Desktop {
                     .id("today-top")
                     .overflow_x_scroll()
                     .child(self.nav_button(cx))
+                    .children(
+                        self.diary_available()
+                            .then(|| button("每日日记", Diary, false, cx)),
+                    )
                     .child(button("打开工作区", OpenWorkspace, true, cx))
                     .child(button("新建工作区", CreateWorkspace, false, cx))
                     .child(button("新建文档", New, false, cx))

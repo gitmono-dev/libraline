@@ -10,6 +10,7 @@ pub(super) struct Palette {
     pub scroll: gpui_kit::ScrollHandle,
     pub last: std::cell::Cell<Option<usize>>,
     pub evidence: bool,
+    pub diary: bool,
     pub escape_armed: bool,
     pub index: usize,
     pub query: String,
@@ -100,6 +101,7 @@ const ENTRIES: &[Entry] = &[
     ("升级证据副本", "upgrade evidence", Op::UpgradeEvidence),
     ("升级工作区", "upgrade", Op::Upgrade),
     ("恢复", "restore", Op::Restore),
+    ("每日日记", "daily diary", Op::Diary),
     ("今天", "today calendar", Op::Daily),
     ("安排日期", "schedule date", Op::Schedule),
     (
@@ -114,6 +116,7 @@ impl Palette {
         ENTRIES
             .iter()
             .copied()
+            .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary))
             .filter(|(_, _, op)| {
                 self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
             })
@@ -192,6 +195,7 @@ impl Desktop {
         self.show_field(None, None, String::new(), cx);
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
+            diary: self.daily.enabled && self.disk.store.is_some(),
             owner,
             anchor,
             evidence: self.repo_evidence,
