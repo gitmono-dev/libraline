@@ -10,7 +10,9 @@ LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-to
 
 **This is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
 
-**Writing preview.** Open the document list with ⇧⌘B. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. It does not create a journal page for each date. See [UI comparison and outstanding checks](docs/ll-65-ui-acceptance.md).
+**Writing preview.** Open the document list with ⇧⌘B. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. See [UI comparison and outstanding checks](docs/ll-65-ui-acceptance.md).
+
+**Daily Notes (macOS preview, off by default).** Run `cargo run --locked -p libraline-desktop -- --daily-notes` and open a test workspace. Today’s writing page appears automatically. Scroll down to edit older entries, or use ⌘/ → 跳转日期. A blank date stays virtual until you edit it, save it or explicitly create it. Save each draft with ⌘S. The title format `Daily · YYYY-MM-DD` is reserved in this mode. [Usage and verification limits](docs/ll-74-daily-acceptance.md).
 
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
