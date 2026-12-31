@@ -116,7 +116,30 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        let toggle = cmd && shift && !k.modifiers.control && !k.modifiers.alt && key == "b";
+        if toggle || (self.nav.is_some() && !(cmd && key == "q")) {
+            if toggle || key == "escape" {
+                self.toggle_nav(w, cx);
+            } else if let Some(row) = self.nav {
+                let count = self.tabs.len() + 1;
+                match key {
+                    "up" | "down" => {
+                        let next = (row + if key == "up" { count - 1 } else { 1 }) % count;
+                        self.nav = Some(next);
+                        self.nav_scroll.scroll_to_item(next);
+                        cx.notify();
+                    }
+                    "enter" => self.choose_nav(row, w, cx),
+                    _ => {}
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         if cmd && key == "q" {
+            if self.nav.is_some() {
+                self.toggle_nav(w, cx);
+            }
             self.intent(Intent::Quit, false, w, cx);
             cx.notify();
             cx.stop_propagation();
@@ -369,9 +392,12 @@ impl Render for Desktop {
             self.board.flush();
         }
         self.prune_repository();
+        let window_width = f32::from(w.viewport_size().width);
+        let dock = self.nav.is_some() && appearance::docked(window_width);
+        let width = window_width - if dock { appearance::RAIL } else { 0. };
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
-            return self.daily_view(w.viewport_size().width.into(), cx);
+            return self.shell(self.daily_view(width, cx), dock, cx);
         }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
@@ -387,45 +413,33 @@ impl Render for Desktop {
             self.side + 1,
             if p.marked { " · 拼音" } else { "" }
         ));
-        let mut tabs = div()
-            .id("tabs")
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .overflow_x_scroll();
-        for (i, t) in self.tabs.iter().enumerate() {
-            let session = self.workspace.session(t[0].id).unwrap();
-            let title = format!(
-                "{}{}",
-                session.doc().title,
-                if session.dirty() { " •" } else { "" }
-            );
-            let active = i == self.tab;
-            tabs = tabs.child(
-                div()
-                    .id(("document", i))
-                    .flex_none()
-                    .max_w(px(280.))
-                    .truncate()
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_color(rgb(if active { 0x203142 } else { 0x718396 }))
-                    .hover(|s| s.bg(rgb(0xf2f5f7)))
-                    .on_click(cx.listener(move |h, _, w, cx| {
-                        h.act(if active { Rename } else { Show(i) }, w, cx)
-                    }))
-                    .child(title),
-            );
-        }
         let top = appearance::header()
+            .id("editor-top")
+            .overflow_x_scroll()
             .text_sm()
-            .child(tabs)
+            .child(self.nav_button(cx))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("find-note")
+                    .flex_none()
+                    .w(px(if width >= 640. { 200. } else { 76. }))
+                    .h(px(30.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .bg(rgb(0xf5f7f9))
+                    .text_color(rgb(0x485f70))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|h, _, w, cx| h.act(Search, w, cx)))
+                    .child(if width >= 640. {
+                        "⌕  查找文档或块   ⌘F"
+                    } else {
+                        "查找"
+                    }),
+            )
             .child(button("＋", New, false, cx))
-            .child(button("查找", Search, false, cx))
             .child(button(
                 if split { "关栏" } else { "分栏" },
                 if split { Close } else { Split },
@@ -1032,11 +1046,7 @@ impl Render for Desktop {
                 ))
             });
             let single = !split && self.repository.is_none();
-            let inset = appearance::inset(if single {
-                w.viewport_size().width.into()
-            } else {
-                0.
-            });
+            let inset = appearance::inset(if single { width } else { 0. });
             let heading = div()
                 .id(("page-title", i))
                 .flex_none()
@@ -1248,7 +1258,7 @@ impl Render for Desktop {
                 ))
                 .child(list);
         }
-        root
+        self.shell(root, dock, cx)
     }
 }
 
@@ -1683,4 +1693,161 @@ fn cross_label(expiry: Option<u64>) -> String {
     expiry
         .map(|t| format!(" · 跨文档摘录 · {}", delegation::cutoff(t)))
         .unwrap_or_default()
+}
+
+impl Desktop {
+    fn toggle_nav(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.take().is_some() {
+            self.focus(w, cx);
+        } else if self.field.is_none()
+            && self.repository.is_none()
+            && self.delegation.is_none()
+            && self.disk.confirm.is_none()
+            && !self.disk.choosing
+            && !self.disk.publishing
+            && !self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            self.menu = None;
+            let row = if self.calendar.visible {
+                0
+            } else {
+                self.tab + 1
+            };
+            self.nav = Some(row);
+            self.nav_scroll.scroll_to_item(row);
+            w.focus(&self.nav_focus, cx);
+        } else {
+            self.status = "请先结束输入或关闭当前面板".into();
+        }
+        cx.notify();
+    }
+    fn choose_nav(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.is_none() || row > self.tabs.len() {
+            return;
+        }
+        self.toggle_nav(w, cx);
+        if row == 0 {
+            if !self.calendar.visible {
+                self.act(Op::Daily, w, cx)
+            }
+        } else {
+            if self.calendar.visible {
+                self.act(Op::Resume, w, cx);
+            }
+            if row - 1 != self.tab {
+                self.act(Op::Show(row - 1), w, cx);
+            }
+        }
+    }
+    pub(super) fn nav_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("nav-toggle")
+            .flex_none()
+            .text_sm()
+            .text_color(rgb(0x415465))
+            .px_2()
+            .py_1()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xe8eef3)))
+            .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
+            .child("☰  文档")
+    }
+    fn shell(&self, body: gpui_kit::Div, dock: bool, cx: &Context<Self>) -> gpui_kit::Div {
+        let Some(cursor) = self.nav else { return body };
+        let mut list = div()
+            .id("notes")
+            .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
+            .flex_1()
+            .min_h_0();
+        for row in 0..=self.tabs.len() {
+            let (id, label, current) = if row == 0 {
+                (None, "今天".to_string(), self.calendar.visible)
+            } else {
+                let id = self.tabs[row - 1][0].id;
+                let s = self.workspace.session(id).unwrap();
+                (
+                    Some(id),
+                    format!(
+                        "{}  {}{}",
+                        row,
+                        if s.dirty() { "• " } else { "" },
+                        s.doc().title
+                    ),
+                    !self.calendar.visible && row - 1 == self.tab,
+                )
+            };
+            list = list.child(
+                div()
+                    .id(("note-nav", row))
+                    .h(px(34.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .when(row == cursor, |s| {
+                        s.bg(rgb(0x394b59)).border_l_2().border_color(rgb(0x91cdff))
+                    })
+                    .hover(|s| s.bg(rgb(0x304351)))
+                    .on_click(cx.listener(move |h, _, w, cx| {
+                        if row == 0 || h.tabs.get(row - 1).map(|t| t[0].id) == id {
+                            h.choose_nav(row, w, cx);
+                        }
+                    }))
+                    .child(if current { "›" } else { " " })
+                    .child(div().ml_2().truncate().child(label)),
+            );
+        }
+        let rail = div()
+            .w(px(appearance::RAIL))
+            .max_w_full()
+            .h_full()
+            .bg(rgb(0x182026))
+            .text_color(rgb(0xd5e3ed))
+            .flex()
+            .flex_col()
+            .occlude()
+            .track_focus(&self.nav_focus)
+            .capture_key_down(cx.listener(Self::key))
+            .child(
+                div()
+                    .id("close-nav")
+                    .h(px(45.))
+                    .flex_none()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
+                    .child("‹  本地文档   ⇧⌘B"),
+            )
+            .child(list);
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(dock, |s| s.left(px(appearance::RAIL)))
+                    .child(body),
+            )
+            .child(div().absolute().inset_0().occlude().on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)),
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(appearance::RAIL))
+                    .max_w_full()
+                    .child(rail),
+            )
+    }
 }

@@ -155,6 +155,9 @@ struct Desktop {
     experimental: bool,
     #[cfg(target_os = "macos")]
     native_lock: Option<native_lock::Monitor>,
+    nav: Option<usize>,
+    nav_focus: gpui_kit::FocusHandle,
+    nav_scroll: gpui_kit::ScrollHandle,
     calendar: calendar::Calendar,
     board: collaboration::Board,
     delegation: Option<delegation::Panel>,
@@ -204,6 +207,9 @@ impl Desktop {
             native_lock: None,
             #[cfg(target_os = "macos")]
             replay: None,
+            nav: None,
+            nav_focus: cx.focus_handle(),
+            nav_scroll: Default::default(),
             calendar: calendar::Calendar::new(cx),
             repository: None,
             repo_evidence: std::env::args_os().skip(1).any(|a| a == "--repo-evidence"),
@@ -236,8 +242,13 @@ impl Desktop {
         }
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
-            weak.update(cx, |h, cx| h.request_exit(w, cx))
-                .unwrap_or(true)
+            weak.update(cx, |h, cx| {
+                if h.nav.take().is_some() {
+                    h.focus(w, cx);
+                }
+                h.request_exit(w, cx)
+            })
+            .unwrap_or(true)
         });
         if this.experimental || this.repo_evidence {
             #[cfg(target_os = "macos")]
@@ -587,6 +598,9 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.take().is_some() {
+            self.focus(w, cx);
+        }
         self.status.clear();
         if matches!(op, Op::CrossStop(_) | Op::CrossLock) {
             self.emergency_stop(op);

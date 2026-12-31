@@ -4870,3 +4870,43 @@ fn title_does_not_displace_task_overlay(cx: &mut TestAppContext) {
         f.update(cx, |h, _, _| h.board.task = None);
     }
 }
+
+#[gpui::test]
+fn navigation_focus_and_drafts(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "甲");
+    f.keys(cx, "cmd-n");
+    f.input(cx, "乙");
+    for width in [680., 1150.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(700.)));
+        f.keys(cx, "cmd-shift-b up");
+        f.update(cx, |h, w, _| {
+            assert_eq!(h.nav, Some(1));
+            assert!(h.nav_focus.is_focused(w))
+        });
+        f.keys(cx, "escape");
+        f.update(cx, |h, w, c| {
+            assert!(h.active().view.read(c).focus_handle(c).is_focused(w))
+        });
+        f.keys(cx, "cmd-shift-b up enter");
+        assert_eq!(f.state(cx).1, ["甲"]);
+        f.keys(cx, "cmd-shift-b down enter");
+        assert_eq!(f.state(cx).1, ["乙"]);
+    }
+    f.keys(cx, "cmd-shift-b down enter");
+    assert!(f.update(cx, |h, _, _| h.calendar.visible));
+    f.keys(cx, "cmd-shift-b down enter");
+    assert_eq!(f.state(cx).1, ["甲"]);
+}
+
+#[gpui::test]
+fn navigation_shields_title(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.keys(cx, "cmd-shift-b");
+    let pos = v.debug_bounds("page-title-0").unwrap().center();
+    v.simulate_click(pos, gpui::Modifiers::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.nav.is_none() && h.field.is_none()));
+}

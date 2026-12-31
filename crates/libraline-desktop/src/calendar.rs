@@ -237,6 +237,7 @@ impl Desktop {
                 appearance::header()
                     .id("today-top")
                     .overflow_x_scroll()
+                    .child(self.nav_button(cx))
                     .child(button("打开工作区", OpenWorkspace, true, cx))
                     .child(button("新建工作区", CreateWorkspace, false, cx))
                     .child(button("新建文档", New, false, cx))
