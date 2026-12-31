@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草，用户决定范围与启用 | 实施中 · LL-49 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:36:07 UTC |
+| Codex 起草，用户决定范围与启用 | 实施中 · LL-50 | libraline @ `37a480178c7f25371ad52b9cc67251fcb494a1ec6f8c26636d84a66751d8863a` | 2026-12-31 10:40:39 UTC |
 
 ## 目标与事实基线
 
@@ -145,7 +145,7 @@ U 分操作登记。身份是 Libra 读的共同前置，状态历史、固定�
 ### Task LL-50 · 用正式 redb 入口打开本人选定的仓
 
 - 类型：实现
-- 负责人及状态：Codex / pending
+- 负责人及状态：Codex / blocked
 - 输入基线：LL-48a、49，U 身份、状态与历史。测试仓和真实仓分别授权。
 - 改动范围：adapter/{tool.rs,reader.rs,binding.rs,libra.rs}、desktop/repository.rs。禁止把生产路径传给 example。
 - 验收条件
@@ -292,6 +292,7 @@ codesign --verify --strict "$bundle/Contents/MacOS/libraline-mcp"
 | 2026-12-31 10:15:46 UTC | LL-48 · 基线 e0fc6939075f | macOS arm64 | Git 与未知候选诊断、撤销信号及 GPUI 跳过测试通过。CLT Git 5c5d6527325adcf024e229a9eb540cc0bdd21e1e23ce8f125cf3d8b3704e2659 验签。新路径暂仅诊断，Libra U 仍关闭。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:26:56 UTC | LL-48a · 基线 b49fb3c260ca | macOS arm64 | 显式 Git 句柄与选择、测量、连接撤销，late_tool 实测通过。旧固定入口保留。正式 U 分支缺产物，未开启。 | 最终双审及验证回执随本卡提交。 |
 | 2026-12-31 10:36:07 UTC | LL-49 · 基线 fe7704c6ae54 | macOS arm64 | Git 独立浏览及 GPUI 样本。cargo test -p libraline-adapter -p libraline-desktop ll49 通过 ll49_unborn_staged_and_detached、ll49_git_only、ll49_status_paths 共 3 项。T4 合成覆盖，P 与外部写尝试审计未验收，留待 LL-55。 | 最终双审及验证回执随本卡提交。 |
+| 2026-12-31 10:40:39 UTC | LL-50 · 基线 e97e83290e9d | macOS arm64 | 仅测试构建的 redb 语义样本，cargo test -p libraline-adapter ll50 通过 4 项，覆盖 head_changes_without_generation_change、scope_and_stale_response、partial_and_missing_are_distinct、reject_non_redb_and_inconsistent_ancestry。用户提供 U 前不定义命令或传输字段。P 暂缺。 | 最终双审及验证回执随本卡提交。 |
 
 计划、后续各卡及整期分开审查。冻结隔离副本，核对文件清单和计划 SHA-256。无历史 Codex 与本机 agy Gemini Neon High 只读审同一版本，各自明确给出 `VERDICT: PASS` 才通过。任一失败逐条处理并重跑双方，超时、空结果不计。计划回执随交付消息保存，避免修改送审字节。实施时逐卡追加提交、UTC、命令、脱敏实测、失败、恢复与双审记录。代码变化重跑受影响验收，最终候选不得拼接不同路径版本。
 
