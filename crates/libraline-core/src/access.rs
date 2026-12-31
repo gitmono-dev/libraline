@@ -275,7 +275,7 @@ impl Access {
                 self.children.insert(c.id, *c);
                 true
             }
-            Event::Transition(t) => self.transition(t, d, v),
+            Event::Transition(t) => self.transition(t, d, v, false),
             Event::Review(review) => self.review(review, d, v),
             Event::End(id) => {
                 // Prior versions recorded an explicit End when an owner audited

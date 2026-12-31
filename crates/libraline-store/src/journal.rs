@@ -275,7 +275,7 @@ pub(super) fn record(
     if let Some(id) = created(&event)? {
         put(&tx, IDS, id.as_str(), &doc)?;
     }
-    h.action(identity, doc, event.clone())?;
+    h.action(identity, doc, event.clone(), false)?;
     if matches!(&event,Event::Transition(t) if matches!(t.change,Change::Complete|Change::Reopen)) {
         write_doc(&tx, &h.snapshot.docs[&doc])?;
     }
@@ -328,7 +328,7 @@ pub(super) fn record(
 }
 
 impl History {
-    fn action(&mut self, identity: Identity, doc: Id, event: Event) -> Result<()> {
+    fn action(&mut self, identity: Identity, doc: Id, event: Event, replay: bool) -> Result<()> {
         let d = self.snapshot.docs.get(&doc).context("文档不存在")?;
         if let Some(id) = created(&event)? {
             ensure!(
@@ -382,8 +382,13 @@ impl History {
             );
         }
         ensure!(
-            self.access
-                .apply(event, d, &self.versions[&doc], identity.generation),
+            match event {
+                Event::Transition(t) if replay =>
+                    self.access.replay_transition(t, d, &self.versions[&doc]),
+                event => self
+                    .access
+                    .apply(event, d, &self.versions[&doc], identity.generation),
+            },
             "权限事件与当前版本冲突"
         );
         let versions = self.versions.get_mut(&doc).context("缺少版本")?;
@@ -590,7 +595,7 @@ impl History {
             match (entry.save, entry.action) {
                 (Some(save), None) => state.apply(save, identity, tx)?,
                 (None, Some((binding, doc, event))) if binding == identity => {
-                    state.action(identity, doc, event)?
+                    state.action(identity, doc, event, true)?
                 }
                 _ => bail!("事务类型或世代无效"),
             }

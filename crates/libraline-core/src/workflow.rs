@@ -40,6 +40,9 @@ impl Access {
         self.grants.values().any(|g| g.task == task)
     }
     pub fn state(&self, task: Id, v: &Versions) -> State {
+        self.task_state(task, v, false)
+    }
+    fn task_state(&self, task: Id, v: &Versions, legacy: bool) -> State {
         use State::*;
         match self
             .transitions
@@ -61,7 +64,15 @@ impl Access {
         let mut state = if has_delivery { Running } else { Pending };
         for id in &self.order {
             let c = &self.children[id];
-            if c.task != task || c.stale(&self.grants[&c.grant], v) {
+            if c.task != task {
+                continue;
+            }
+            // Changing a dependency invalidates guidance, not an unanswered question.
+            let stale = c.stale(&self.grants[&c.grant], v);
+            if stale
+                && (legacy
+                    || !matches!(&c.submission, Submission::Append(a) if a.kind == Report::Question))
+            {
                 continue;
             }
             let reviews = self.reviews.get(id).map_or(&[][..], |rs| rs.as_slice());
@@ -75,7 +86,9 @@ impl Access {
                 }
                 Submission::Append(a) if a.kind == Report::Result && !closed => state = Review,
                 Submission::Propose(_) if !closed => state = Review,
-                _ if state == Pending && !self.ended.contains(&c.grant) => state = Running,
+                _ if !stale && state == Pending && !self.ended.contains(&c.grant) => {
+                    state = Running
+                }
                 _ => {}
             }
         }
@@ -106,7 +119,19 @@ impl Access {
                 }
             })
     }
-    pub(crate) fn transition(&mut self, t: Transition, d: &Document, v: &Versions) -> bool {
+    /// Replaying a committed schema-2 completion must still accept the earlier
+    /// rule, or a database created before the open-question fix cannot open.
+    /// Newly appended transitions always enter through Access::apply.
+    pub fn replay_transition(&mut self, t: Transition, d: &Document, v: &Versions) -> bool {
+        self.transition(t, d, v, true)
+    }
+    pub(crate) fn transition(
+        &mut self,
+        t: Transition,
+        d: &Document,
+        v: &Versions,
+        legacy: bool,
+    ) -> bool {
         use Change::*;
         use State::*;
         if !self.managed(t.task)
@@ -122,7 +147,7 @@ impl Access {
         {
             return false;
         }
-        let state = self.state(t.task, v);
+        let state = self.task_state(t.task, v, legacy);
         let allowed = match t.change {
             Pause | Fail => !self.stopped(t.task),
             Resume => matches!(state, Paused | Failed),

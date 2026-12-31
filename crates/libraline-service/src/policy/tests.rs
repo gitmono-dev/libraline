@@ -1187,3 +1187,78 @@ fn calendar_is_owner_metadata_not_a_proposal_dependency() -> Result<()> {
     assert!(owner.history(None)?.access.dates.is_empty());
     Ok(())
 }
+
+#[test]
+fn changed_basis_keeps_questions_open_until_owner_resolution() -> Result<()> {
+    use libraline_core::{
+        collaboration::{Append, Report, Submission},
+        review::Action,
+        workflow::{Change, State},
+    };
+    for change_task in [true, false] {
+        let dir = tempdir()?;
+        let s = NoteService::create(dir.path())?;
+        let (mut w, v, doc, task, dependency) = fixture(&s)?;
+        let peer = s.register_peer()?;
+        let mut preview = s.preview(&peer, doc, task)?;
+        preview.toggle_write();
+        let ix = preview
+            .options()
+            .iter()
+            .position(|c| c.block == dependency)
+            .unwrap();
+        preview.toggle(ix)?;
+        let g = preview.grant().clone();
+        s.approve(preview)?;
+        let q = s.contribute(
+            &peer,
+            Submission::Append(Append {
+                parent_block_id: task,
+                expected_rev: 1,
+                kind: Report::Question,
+                text: "仍需处理？".into(),
+                op_id: format!("{}.q", g.id),
+                dependency_vector: g.vector(),
+            }),
+        )?;
+        s.revoke(g.id)?;
+        let edited = if change_task { task } else { dependency };
+        w.edit(v, 2, vec![Edit::Replace(edited, 0..0, "新".into())])?;
+        s.submit(s.prepare(w.session(v)?, Default::default())?)?
+            .recv_blocking()??;
+        let h = s.history(None)?;
+        let card = h.access.card(q, &h.versions[&doc]).unwrap();
+        assert!(card.stale);
+        assert!(s.handoff(doc, task)?.options().iter().any(|c| c.block == q));
+        assert!(
+            s.transition(doc, task, h.seq, Change::Complete, "尝试完成".into())
+                .is_err()
+        );
+        let after = s.history(None)?;
+        assert_eq!(after.seq, h.seq);
+        assert_eq!(after.snapshot, h.snapshot);
+        assert_eq!(
+            after.access.state(task, &after.versions[&doc]),
+            State::Question
+        );
+        let seq = s.review(doc, &card, 3, Action::Resolve, "已核对新要求".into())?;
+        assert!(!s.handoff(doc, task)?.options().iter().any(|c| c.block == q));
+        let done = s.transition(doc, task, seq, Change::Complete, "已确认".into())?;
+        let out = tempdir()?;
+        let copy = tempdir()?;
+        NoteService::restore_backup(&s.backup(out.path())?, copy.path())?;
+        drop(s);
+        for path in [dir.path(), copy.path()] {
+            let s = NoteService::open(path)?;
+            let h = s.history(None)?;
+            assert_eq!(h.snapshot, done.snapshot);
+            assert_eq!(h.access.state(task, &h.versions[&doc]), State::Done);
+            let opened = s.transition(doc, task, h.seq, Change::Reopen, "后续".into())?;
+            assert_eq!(
+                opened.access.state(task, &opened.versions[&doc]),
+                State::Pending
+            );
+        }
+    }
+    Ok(())
+}

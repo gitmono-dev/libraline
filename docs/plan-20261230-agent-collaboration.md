@@ -5,7 +5,7 @@
 
 | 负责人 | 状态 | 基线提交 | 最近更新（UTC） |
 | --- | --- | --- | --- |
-| Codex 起草与执行，用户决定产品取舍 | LL-22 双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-31 00:15:48 UTC |
+| Codex 起草与执行，用户决定产品取舍 | 第二阶段 15 卡及全阶段双审通过 | libraline @ `ccf5bdd363a3ea5135326e3d5318a6006153a9bceaf86bc1303b82ca467e2e1b` | 2026-12-31 00:23:52 UTC |
 
 ## 目标与事实基线
 
@@ -353,9 +353,11 @@ LL-22 另用 `codesign --verify --strict` 检查包和桥。分两种环境。�
 | 2026-12-30 17:25:44 UTC | LL-21a · 基线 9795ea82814b42237860ec8fa063c603a8e96ca8ac07f0504e2869e161bd353a | macOS arm64 · 同版清单 631eba5e98d58e426bf8184716cc88582e2ea77234eed324a555aa2af4c574f6 | fmt、Clippy、Debug 191/191、Release 189/189，另各离线真实双客户端通过。首轮 f03883ac Codex 通过、Neon 指出正文保存后日期及状态可能残留，先复现再补入口和在途回执刷新。跨日、时区、切库、备份、双栏与 PA 版本通过。冷启动实机归 LL-22。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
 | 2026-12-30 18:16:53 UTC | LL-22 · 预审 | macOS arm64 · 清单 a9531aa30b09f0db53ae7448082c261ae8df54d1d96b033f5b78ebea23d19a0f | 初次预审 9f0e1f77 Neon 通过、Codex 指出单改 B 跳过四项响应比较。补两类变更的响应及交接内容比对，新增千块双栏组合回放。Debug 194、Release 192、两种构建的双客户端探针和签名桥 13 项通过。 | 第二轮隔离 Codex 与 agy Gemini Neon High 对已完成内容均 PASS。M7、M10 尚缺原生输入实测，不计作卡审通过。 |
 | 2026-12-31 00:15:48 UTC | LL-22 · 基线 a5cace2df6bca44dc914b1c38576ead86ae23a8b8923e9553d8290288bb5d220 | macOS arm64 · 同版清单 73d17bfafb682bac32c6a1e39c2ffdfd218dc28499555acd542230552461300f | fmt、Clippy、Debug 194、Release 192 及各双客户端探针通过。签名桥 13 项、微信组合输入、并发及空闲百键、安装恢复卸载与三轮交接见验收报告。收益无法判断，暂停扩围。 | 隔离 Codex 与本机 agy Gemini Neon High 双 PASS。 |
+| 2026-12-31 00:19:37 UTC | 全阶段 R1 · 2679ea7 | macOS arm64 · 同版清单 1367097c17f5e39d57e511df162a8a1b6c9edbc25d66801298e6d3a8cb83e4a2 | Debug 194、Release 192、各双客户端通过。 | agy Gemini Neon High PASS，隔离 Codex FAIL。M11 任务或依赖改版后未决问题会被跳过，已复现并修复，补充旧库重放、备份与重开验证，需全量重审。 |
+| 2026-12-31 00:23:52 UTC | 全阶段 R2 · 基线 2679ea7 | macOS arm64 · 同版清单 1bb8033d13f684e8b38ce305fcd3b62d8dc050c27e050f306b6735b3750dfb37 | fmt、Clippy、Debug 195、Release 193 及各自真实双客户端离线探针通过。签名包、M11 旧库与备份复核见验收报告。 | 隔离 Codex 和本机 agy Gemini Neon High 全阶段双 PASS，首轮问题已关闭。 |
 
 ## 里程碑结论
 
-- LL-11 至 LL-21a 已逐卡通过双审并推送。LL-22 的[实测与回退](ll-22-acceptance.md)达到技术门槛，含真实交接、微信输入法和两组百键。手工对照缺少三轮首次答对时间与人工维护时间，收益无法判断。Entire Trails 未授权外发，三轮未测。保留实验入口，暂停扩围。
+- LL-11 至 LL-22 共 15 张任务卡已逐卡通过双审并推送。LL-22 的[实测与回退](ll-22-acceptance.md)达到技术门槛，含真实交接、微信输入法和两组百键。手工对照缺少三轮首次答对时间与人工维护时间，收益无法判断。Entire Trails 未授权外发，三轮未测。保留实验入口，暂停扩围。
 - Codex 执行，详见[逐角色计分](ll-22-scores.csv)与[逐键记录](ll-22-latency.csv)。权限或数据完整性失败立即停止对外提供能力。
 - 按用户指示逐卡双审后推进。进入后续阶段须单独评估，不自动扩大授权。
