@@ -47,3 +47,7 @@ pub fn family(cx: &gpui_kit::App) -> &'static str {
         "PingFang SC"
     }
 }
+
+pub fn fits_pair(width: f32) -> bool {
+    width >= 2. * 360. + 8.
+}

@@ -21,7 +21,7 @@ pub struct Return {
     root: Option<Id>,
     y: f32,
     saved_y: f32,
-    saved_anchor: Option<(Id, f32)>,
+    saved_anchor: Option<projection::Bookmark>,
 }
 fn prompt(body: &Body, gap: usize) -> Option<(bool, Range<usize>, String)> {
     let mut run = String::new();
@@ -279,7 +279,7 @@ impl Desktop {
             root: p.root,
             y: p.y,
             saved_y: p.saved_y,
-            saved_anchor: p.saved_anchor,
+            saved_anchor: p.saved_anchor.clone(),
         };
         self.workspace.update_view(
             to,
@@ -348,7 +348,7 @@ impl Desktop {
         )?;
         self.tabs[i][j].root = root;
         self.tabs[i][j].saved_y = ret.saved_y;
-        self.tabs[i][j].saved_anchor = ret.saved_anchor;
+        self.tabs[i][j].saved_anchor = ret.saved_anchor.clone();
         self.tabs[i][j].restore_y = None;
         {
             self.tab = i;

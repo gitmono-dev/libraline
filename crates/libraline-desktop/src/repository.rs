@@ -452,6 +452,8 @@ impl Panel {
         let button = |name: String, action| ui::button(name, Op::Evidence(action), false, cx);
         let mut col = div()
             .id("repository-evidence")
+            .border_l_1()
+            .border_color(rgb(0xdce3e8))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -462,7 +464,15 @@ impl Panel {
             .child(
                 ui::bar()
                     .child("任务证据")
+                    .id("evidence-header")
+                    .overflow_x_scroll()
                     .child(button("返回文档".into(), Close)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x42596b))
+                    .child("Esc 返回 · 关闭取消待处理的选择和诊断，保留本次已授权来源。⌃⌘L 锁定。"),
             )
             .child(div().py_2().child(self.detail.clone()));
         if self.busy {

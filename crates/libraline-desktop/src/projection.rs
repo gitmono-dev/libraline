@@ -167,6 +167,15 @@ impl Projection {
         doc.reserve_block_ids_up_to(self.ids.len() as u64 + 1);
         doc
     }
+    pub fn bookmark(&self, v: &RichDocumentView) -> Option<Bookmark> {
+        let (id, offset) = self.anchor(v)?;
+        let index = self.rows.iter().position(|x| *x == id)?;
+        Some(Bookmark {
+            rows: self.rows.clone().into(),
+            index,
+            offset,
+        })
+    }
     pub fn anchor(&self, v: &RichDocumentView) -> Option<(core::Id, f32)> {
         let viewport = v.query(ViewportBounds)?;
         self.rows.iter().find_map(|id| {
@@ -435,5 +444,25 @@ impl Projection {
             return None;
         }
         Some(bottom.clamp(0., (height - 375.).max(0.)))
+    }
+}
+
+// Search the original visible order, preferring the successor on a tie.
+#[derive(Clone)]
+pub struct Bookmark {
+    rows: std::rc::Rc<[core::Id]>,
+    index: usize,
+    offset: f32,
+}
+impl Bookmark {
+    pub fn resolve(&self, map: &Projection) -> Option<(core::Id, f32)> {
+        let visible: std::collections::HashSet<_> = map.rows.iter().copied().collect();
+        let (idx, id) = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| visible.contains(*id))
+            .min_by_key(|(i, _)| (i.abs_diff(self.index), *i < self.index))?;
+        Some((*id, if idx == self.index { self.offset } else { 0. }))
     }
 }

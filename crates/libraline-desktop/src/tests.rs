@@ -5121,3 +5121,148 @@ fn stale_search_does_not_follow_same_text(cx: &mut TestAppContext) {
     });
     f.keys(cx, "escape");
 }
+
+#[gpui::test]
+fn responsive_split_retains_views(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    let text = (0..1000)
+        .map(|i| format!("第{i}块"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+    f.keys(cx, "cmd-v cmd-d cmd-j");
+    f.update(cx, |h, _, c| {
+        h.active()
+            .view
+            .update(c, |v, c| projection::scroll_to(v, 800., c))
+    });
+    f.draw(cx);
+    let capture = |h: &mut Desktop, _: &mut Window, c: &mut Context<Desktop>| {
+        h.tabs[h.tab]
+            .iter()
+            .map(|p| {
+                (
+                    p.id,
+                    h.workspace
+                        .session(p.id)
+                        .unwrap()
+                        .view(p.id)
+                        .unwrap()
+                        .selection,
+                    p.map.anchor(p.view.read(c)),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = f.update(cx, capture);
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.draw(cx);
+    f.draw(cx);
+    assert!(vt.debug_bounds("page-title-0").is_some() && vt.debug_bounds("page-title-1").is_none());
+    f.keys(cx, "cmd-j");
+    assert!(vt.debug_bounds("page-title-0").is_none() && vt.debug_bounds("page-title-1").is_some());
+    f.keys(cx, "cmd-j");
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.draw(cx);
+    f.draw(cx);
+    assert!(vt.debug_bounds("page-title-0").is_some() && vt.debug_bounds("page-title-1").is_some());
+    let after = f.update(cx, capture);
+    for ((a, b, start), (x, y, end)) in before.into_iter().zip(after) {
+        assert_eq!((a, b), (x, y));
+        let ((id, offset), (last, delta)) = (start.unwrap(), end.unwrap());
+        assert_eq!(id, last);
+        assert!((offset - delta).abs() <= 28.);
+    }
+}
+
+#[gpui::test]
+fn compact_panel_protects_editor(cx: &mut TestAppContext) {
+    use repository::Action::*;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "仅计数");
+    f.op(cx, Op::Task);
+    f.op(cx, Op::Evidence(Open));
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.op(cx, Op::Split);
+    let before = f.doc(cx);
+
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.op(cx, Op::Evidence(Open));
+    f.draw(cx);
+    assert!(f.update(cx, |h, w, _| h.repository.is_some()
+        && h.panel_focus.is_focused(w)));
+    f.keys(cx, "tab enter cmd-z escape");
+    assert!(f.update(cx, |h, _, _| h.repository.is_none()));
+    assert!(before == f.doc(cx));
+}
+
+#[gpui::test]
+fn zoom_deleted_top_returns_to_successor(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (1..=120)
+        .map(|i| format!("Row {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    assert_eq!(f.state(cx).1.len(), 120);
+    f.keys(cx, "cmd-d cmd-j");
+    f.update(cx, |h, _, cx| {
+        let id = h.active().id;
+        let d = h.workspace.session(id).unwrap().doc();
+        h.workspace
+            .update_view(
+                id,
+                d.revision,
+                Some(Selection::caret(Point::new(d.blocks[72].id, 7))),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        h.sync(cx);
+    });
+
+    f.draw(cx);
+    f.update(cx, |h, _, c| {
+        h.active()
+            .view
+            .update(c, |v, c| projection::scroll_to(v, 1260., c))
+    });
+    f.draw(cx);
+    let top = |h: &mut Desktop, _: &mut Window, c: &mut Context<Desktop>| {
+        h.active().map.anchor(h.active().view.read(c)).unwrap().0
+    };
+    let old = f.update(cx, top);
+    let doc = f.doc(cx);
+    let i = doc.blocks.iter().position(|b| b.id == old).unwrap();
+    assert!(i > 1 && i < 72, "{i}");
+    f.keys(cx, "cmd-. cmd-j");
+    f.select(cx, Selection::caret(Point::new(old, 0)));
+    f.op(cx, Op::Delete);
+    assert!(f.doc(cx).block(old).is_err());
+    f.select(cx, Selection::caret(Point::new(doc.blocks[0].id, 0)));
+    for _ in 0..12 {
+        f.keys(cx, "enter");
+    }
+    f.keys(cx, "cmd-j");
+    f.keys(cx, "cmd-,");
+    f.draw(cx);
+    f.draw(cx);
+    let got = f.update(cx, top);
+    assert_eq!(got, doc.blocks[i + 1].id);
+}

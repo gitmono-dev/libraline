@@ -39,8 +39,8 @@ struct Pane {
     root: Option<Id>,
     y: f32,
     saved_y: f32,
-    saved_anchor: Option<(Id, f32)>,
-    restore_y: Option<f32>,
+    saved_anchor: Option<projection::Bookmark>,
+    restore_y: Option<(f32, Option<(Id, f32)>)>,
     reveal: Option<(Id, u8)>,
     typing: Option<Marks>,
     marked: bool,
@@ -157,6 +157,7 @@ struct Desktop {
     native_lock: Option<native_lock::Monitor>,
     family: &'static str,
     nav: Option<usize>,
+    panel_focus: gpui_kit::FocusHandle,
     nav_focus: gpui_kit::FocusHandle,
     nav_scroll: gpui_kit::ScrollHandle,
     calendar: calendar::Calendar,
@@ -210,6 +211,7 @@ impl Desktop {
             replay: None,
             family: appearance::family(cx),
             nav: None,
+            panel_focus: cx.focus_handle(),
             nav_focus: cx.focus_handle(),
             nav_scroll: Default::default(),
             calendar: calendar::Calendar::new(cx),
@@ -270,6 +272,14 @@ impl Desktop {
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
         if self.calendar.visible {
             w.focus(&self.calendar.focus, cx);
+            return;
+        }
+        if self.repository.is_some()
+            && self.field.is_none()
+            && !self.active().marked
+            && !appearance::fits_pair(w.viewport_size().width.into())
+        {
+            w.focus(&self.panel_focus, cx);
             return;
         }
         let view = self.field.as_ref().map_or(&self.active().view, |f| &f.view);
@@ -364,7 +374,10 @@ impl Desktop {
                         state.folded.clone(),
                     );
                 }
-                if let Some(y) = p.restore_y.take() {
+                if let Some((fallback, mark)) = p.restore_y.take() {
+                    let y = mark
+                        .and_then(|(id, offset)| p.map.position(p.view.read(cx), id, offset))
+                        .unwrap_or(fallback);
                     p.view.update(cx, |v, cx| {
                         v.dispatch_command(
                             RichCommand::ScrollBy {
@@ -1061,7 +1074,7 @@ impl Desktop {
                 let p = &mut self.tabs[self.tab][self.side];
                 if p.root.is_none() {
                     p.saved_y = p.y;
-                    p.saved_anchor = p.map.anchor(p.view.read(cx));
+                    p.saved_anchor = p.map.bookmark(p.view.read(cx));
                 }
                 p.root = Some(at)
             }
@@ -1077,10 +1090,14 @@ impl Desktop {
                     let saved = p.saved_anchor.take();
                     self.sync(cx);
                     let p = &mut self.tabs[self.tab][self.side];
-                    let target = saved
+                    let mark = saved.and_then(|m| m.resolve(&p.map));
+                    if let Some((id, _)) = mark {
+                        p.reveal_target(id, 0, cx);
+                    }
+                    let target = mark
                         .and_then(|(id, offset)| p.map.position(p.view.read(cx), id, offset))
                         .unwrap_or(y);
-                    p.restore_y = (target != p.y).then_some(target);
+                    p.restore_y = (target != p.y).then_some((target, mark));
                     p.view
                         .update(cx, |v, cx| projection::scroll_to(v, target, cx));
                 }

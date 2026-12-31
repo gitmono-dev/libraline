@@ -116,6 +116,17 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if key == "escape"
+            && self.repository.is_some()
+            && self.nav.is_none()
+            && self.field.is_none()
+            && self.disk.confirm.is_none()
+            && !self.active().marked
+        {
+            self.act(Op::Evidence(repository::Action::Close), w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let toggle = cmd && shift && !k.modifiers.control && !k.modifiers.alt && key == "b";
         if toggle || (self.nav.is_some() && !(cmd && key == "q")) {
             if toggle || key == "escape" {
@@ -147,6 +158,10 @@ impl Desktop {
         }
         if self.disk.confirm.is_some() && key == "escape" {
             self.act(Op::CancelExit, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.panel_focus.is_focused(w) && !(cmd && matches!(key, "s" | "j")) {
             cx.stop_propagation();
             return;
         }
@@ -399,7 +414,11 @@ impl Render for Desktop {
         }
         self.prune_repository();
         let window_width = f32::from(w.viewport_size().width);
-        let dock = self.nav.is_some() && appearance::docked(window_width);
+        let dock = self.nav.is_some()
+            && appearance::docked(window_width)
+            && (self.calendar.visible
+                || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
+                || appearance::fits_pair(window_width - appearance::RAIL));
         let width = window_width - if dock { appearance::RAIL } else { 0. };
         if self.calendar.visible {
             w.set_window_title("今天 — LibraLine");
@@ -412,6 +431,13 @@ impl Render for Desktop {
         let current = state.selection.and_then(|s| d.block(s.focus.block).ok());
         let kind = current.map(|b| &b.content.kind);
         let split = self.tabs[self.tab].len() == 2;
+        let compact = !appearance::fits_pair(width);
+        let panel_only = compact && self.repository.is_some() && self.field.is_none() && !p.marked;
+        if panel_only && self.nav.is_none() && !self.panel_focus.is_focused(w) {
+            w.focus(&self.panel_focus, cx);
+        } else if !panel_only && self.nav.is_none() && self.panel_focus.is_focused(w) {
+            self.focus(w, cx);
+        }
         w.set_window_title(&format!(
             "{} — LibraLine · r{} · {} 栏{}",
             d.title,
@@ -424,6 +450,18 @@ impl Render for Desktop {
             .overflow_x_scroll()
             .text_sm()
             .child(self.nav_button(cx))
+            .when(split, |s| {
+                s.child(button(
+                    if self.side == 0 {
+                        "① → ②"
+                    } else {
+                        "② → ①"
+                    },
+                    Other,
+                    true,
+                    cx,
+                ))
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -462,6 +500,7 @@ impl Render for Desktop {
             .size_full()
             .flex()
             .flex_col()
+            .when(panel_only, |s| s.track_focus(&self.panel_focus))
             .bg(rgb(0xffffff))
             .text_color(rgb(appearance::INK))
             .font_family(self.family)
@@ -1006,7 +1045,7 @@ impl Render for Desktop {
         }
         let mut panes = div().flex().flex_1().min_h_0().gap_2();
         for (i, pane) in self.tabs[self.tab].iter().enumerate() {
-            if self.repository.is_some() && i != self.side {
+            if panel_only || ((compact || self.repository.is_some()) && i != self.side) {
                 continue;
             }
             let mut path = bar().text_sm().text_color(rgb(0x547382));
@@ -1048,7 +1087,7 @@ impl Render for Desktop {
                     cx,
                 ))
             });
-            let single = !split && self.repository.is_none();
+            let single = (!split || compact) && self.repository.is_none();
             let inset = appearance::inset(if single { width } else { 0. });
             let heading = div()
                 .id(("page-title", i))
@@ -1079,14 +1118,25 @@ impl Render for Desktop {
                     .min_w_0()
                     .h_full()
                     .when(single, |s| s.max_w(px(appearance::WIDTH)).mx_auto())
-                    .child(heading)
                     .when(split, |s| {
-                        s.border_t_2().border_color(rgb(if self.side == i {
-                            0x4a9989
-                        } else {
-                            0xe3eaed
-                        }))
+                        s.child(
+                            div()
+                                .px(px(inset))
+                                .mt_1()
+                                .text_xs()
+                                .text_color(rgb(0x42596b))
+                                .child(format!(
+                                    "第 {} 栏{}",
+                                    i + 1,
+                                    if i == self.side { " · 编辑中" } else { "" }
+                                )),
+                        )
                     })
+                    .when(
+                        split && !compact && i == 1 && self.repository.is_none(),
+                        |s| s.border_l_1().border_color(rgb(0xdce3e8)),
+                    )
+                    .child(heading)
                     .when(pane.root.is_some(), |s| s.child(path))
                     .child(
                         div()
@@ -1169,8 +1219,14 @@ impl Render for Desktop {
         {
             let entries = commands.entries();
             let n = entries.len();
-            let (x, y, width, height) =
-                commands.placement(self.active().view.read(cx), w, cx, n, self.side, split);
+            let (x, y, width, height) = commands.placement(
+                self.active().view.read(cx),
+                w,
+                cx,
+                n,
+                self.side,
+                split && !compact,
+            );
             if commands.last.replace(Some(commands.index)) != Some(commands.index) {
                 commands.scroll.scroll_to_item(commands.index % 7);
             }
