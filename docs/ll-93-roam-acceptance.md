@@ -137,3 +137,12 @@ Click the funnel on a page or an individual daily note. Click a linked page to i
 
 - Locked, offline synthetic V3 fixture. 44 core tests passed. filter_paths_v3 checked the five-row answer, zero results, unresolved targets and exclusion priority. 221 desktop tests passed with one ignored. filter_page_click_v3 used real GPUI click dispatch on the funnel and the resolved IDs, matched rows a,c with b as context, then none, then d,e. Document, selection, fold state, history and saved revision were unchanged after closing.
 - The preceding build reopened the closed v3/v4 snapshots, matched backup digests and denied delivery. No stored filter state. Revert LL-88 and rebuild to remove the view.
+
+## LL-89 · Temporary queries
+
+Use ⌘/ → Query pages. Pick pages with AND, OR or AND NOT. After choosing P, start AND (OR) with Q, then add R with OR for P AND (Q OR R). OR extends the last positive group. For (P OR Q) AND (R OR S), select P, OR Q, AND R, OR S. Click a selected page to remove it. Click a result to open its block, then ⌘, to go back. Esc closes the query. Up to eight pages and the first 200 matches are shown.
+
+用 ⌘/ 搜索 Query pages。按 AND 选 P，再按 AND (OR) 选 Q，并用 OR 添加 R。OR 扩展末组，多组间取交集。重复点击页面可移除，点击结果定位到块，⌘, 返回。Esc 丢弃临时条件。最多八项，显示前 200 条。
+
+- Locked offline synthetic workspace. 45 core tests passed. query_pages_v3 compared ordered document and block IDs for all four expressions, empty intersection, extra sibling, invalid targets, capacity and truncation. 223 desktop tests passed with one ignored. query_pages_builder_bounds verified operator and size limits. query_pages_temporary clicked the group and result controls, located row c, then returned to the original caret with the same document.
+- Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-89 and rebuild. No query data is persisted.

@@ -437,3 +437,131 @@ fn filter_paths_v3() {
     assert_eq!(filter(&[], &[]).unwrap().len(), 5);
     assert_eq!(filter(&[Id::encode([99; 12])], &[]), None);
 }
+
+/// A conjunction of nonempty OR groups and exclusions.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct PageQuery {
+    pub groups: Vec<Vec<Id>>,
+    pub none: Vec<Id>,
+}
+impl PageQuery {
+    pub fn terms(&self) -> impl Iterator<Item = Id> + '_ {
+        self.groups.iter().flatten().chain(&self.none).copied()
+    }
+}
+impl Graph<'_> {
+    pub fn query_pages(&self, q: &PageQuery) -> crate::Result<(Vec<Hit>, bool)> {
+        if q.groups.is_empty() || q.groups.iter().any(Vec::is_empty) {
+            return Err(crate::Error::Structure);
+        }
+        if q.terms().count() > 8 {
+            return Err(crate::Error::Range);
+        }
+        if q.terms().any(|id| !self.docs.contains_key(&id)) {
+            return Err(crate::Error::Stale);
+        }
+        let mut hits = vec![];
+        for d in self.docs.values() {
+            let matched = self.match_paths(d.id, |path| {
+                q.groups
+                    .iter()
+                    .all(|group| group.iter().any(|id| path.contains_key(id)))
+                    && !q.none.iter().any(|k| path.contains_key(k))
+            });
+            for i in matched {
+                if hits.len() == 200 {
+                    return Ok((hits, true));
+                }
+                let b = &d.blocks[i];
+                hits.push(Hit {
+                    target: Target::row(d.id, b.id),
+                    title: d.title.clone(),
+                    path: vec![],
+                    preview: self.visible(&b.content.body),
+                });
+            }
+        }
+        Ok((hits, false))
+    }
+}
+#[test]
+fn query_pages_v3() {
+    let mut docs = path_sample();
+    let [p, q, r, d] = std::array::from_fn(|i| docs[i].id);
+    let run = |docs: &[Document], all: Vec<_>, any: Vec<_>, none: Vec<_>| {
+        Graph::new(docs.iter())
+            .query_pages(&PageQuery {
+                groups: all
+                    .into_iter()
+                    .map(|id| vec![id])
+                    .chain((!any.is_empty()).then_some(any))
+                    .collect(),
+                none,
+            })
+            .map(|(hits, more)| (hits.into_iter().map(|h| h.target).collect::<Vec<_>>(), more))
+    };
+    let [a, b, c, dd] = std::array::from_fn(|i| Target::row(d, docs[3].blocks[i].id));
+    assert_eq!(
+        run(&docs, vec![p, q], vec![], vec![]),
+        Ok((vec![a, c], false))
+    );
+    assert_eq!(
+        run(&docs, vec![], vec![q, r], vec![]),
+        Ok((vec![a, c, dd], false))
+    );
+    assert_eq!(run(&docs, vec![p], vec![], vec![q]), Ok((vec![b], false)));
+    assert_eq!(
+        run(&docs, vec![p], vec![q, r], vec![]),
+        Ok((vec![a, c], false))
+    );
+    assert_eq!(run(&docs, vec![p, r], vec![], vec![]), Ok((vec![], false)));
+    assert_eq!(
+        run(&docs, vec![], vec![], vec![q]),
+        Err(crate::Error::Structure)
+    );
+    assert_eq!(
+        run(&docs, vec![q; 9], vec![], vec![]),
+        Err(crate::Error::Range)
+    );
+    assert_eq!(
+        run(&docs, vec![Id::encode([200; 12])], vec![], vec![]),
+        Err(crate::Error::Stale)
+    );
+    let groups = PageQuery {
+        groups: vec![vec![p, r], vec![q, d]],
+        none: vec![],
+    };
+    let result = Graph::new(docs.iter()).query_pages(&groups).unwrap().0;
+    assert_eq!(
+        result.into_iter().map(|h| h.target).collect::<Vec<_>>(),
+        [a, c]
+    );
+    let f = Target::row(d, Id::encode([10; 12]));
+    let mut block = (*docs[3].blocks[0]).clone();
+    block.id = f.block.unwrap();
+    block.content.body = Body(vec![
+        Target::page(p).span(String::new()),
+        Target::page(r).span(String::new()),
+    ]);
+    docs[3].blocks.push(std::sync::Arc::new(block.clone()));
+    assert_eq!(
+        run(&docs, vec![p], vec![q, r], vec![]),
+        Ok((vec![a, c, f], false))
+    );
+    assert_eq!(
+        run(&docs, vec![p, q], vec![], vec![]),
+        Ok((vec![a, c], false))
+    );
+    for n in 11..211 {
+        let mut key = [40; 12];
+        key[0] = n % 64;
+        key[1] = n / 64;
+        block.id = Id::encode(key);
+        docs[3].blocks.push(std::sync::Arc::new(block.clone()));
+    }
+    let (rows, more) = run(&docs, vec![p], vec![], vec![]).unwrap();
+    assert!(more);
+    assert_eq!(rows.len(), 200);
+    assert_eq!(rows[..4], [a, b, c, f]);
+    assert_eq!(rows.into_iter().collect::<BTreeSet<_>>().len(), 200);
+}

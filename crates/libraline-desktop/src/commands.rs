@@ -121,6 +121,7 @@ const ENTRIES: &[Entry] = &[
     ),
     ("Upgrade graph", "upgrade", Op::Upgrade),
     ("Restore", "restore", Op::Restore),
+    ("Query pages", "temporary boolean query", Op::QueryPages),
     ("Focus mode", "focus writing zen 专注", Op::FocusWriting),
     ("Go to date", "go to date", Op::PickDay),
     ("Daily Notes", "daily diary", Op::Diary),

@@ -2,6 +2,7 @@ pub(super) mod block_menu;
 pub(super) mod filters;
 pub(super) mod overview;
 pub(super) mod pages;
+pub(super) mod query_builder;
 pub(super) mod references;
 mod settings;
 mod sidebar;
@@ -213,6 +214,26 @@ impl Desktop {
             && self.has_active_excerpts()
         {
             self.act(Op::CrossLock, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.query.is_some() {
+            if key == "escape" || cmd && key == "q" {
+                self.query = None;
+                self.focus(w, cx);
+                cx.notify();
+                if cmd && key == "q" {
+                    self.intent(Intent::Quit, false, w, cx);
+                }
+            } else if matches!(key, "tab" | "f6") {
+                if shift {
+                    w.focus_prev(cx)
+                } else {
+                    w.focus_next(cx)
+                }
+            } else if matches!(key, "enter" | "space") && focused_control(w, cx).is_some() {
+                return;
+            }
             cx.stop_propagation();
             return;
         }
@@ -2440,6 +2461,9 @@ impl Desktop {
                     )),
             )
         });
+        if let Some(q) = &self.query {
+            return self.query_panel(q, cx);
+        }
         if let Some(filter) = &self.page_filter {
             return self.filter_panel(
                 div()

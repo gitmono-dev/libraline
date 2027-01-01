@@ -67,6 +67,7 @@ enum Op {
     PageHit(gpui_kit::EntityId, Id),
     BrowseDay(daily::Key),
     Sidebar,
+    QueryPages,
     FilterPage,
     FocusWriting,
     Overview,
@@ -216,6 +217,8 @@ struct Desktop {
     mention_offset: usize,
     mention: Option<ui::references::Mention>,
     references: Option<gpui_kit::EntityId>,
+    query_epoch: u64,
+    query: Option<ui::query_builder::Builder>,
     page_filter: Option<ui::filters::Filter>,
     focus_writing: bool,
     pair: Option<[ViewId; 2]>,
@@ -288,6 +291,8 @@ impl Desktop {
             mention_offset: 0,
             mention: None,
             references: None,
+            query_epoch: 0,
+            query: None,
             page_filter: None,
             focus_writing: false,
             pair: None,
@@ -344,7 +349,7 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page_filter.is_some() {
+        if self.page_filter.is_some() || self.query.is_some() {
             w.focus(&self.nav_focus, cx);
             return;
         }
@@ -804,6 +809,7 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        self.query = None;
         if matches!(op, Op::FilterPage) {
             self.toggle_filter(w, cx);
             return;
@@ -1048,6 +1054,9 @@ impl Desktop {
                 _ => return Err(Error::Range),
             }
             return Ok(());
+        }
+        if matches!(op, QueryPages) {
+            return self.open_query();
         }
         if matches!(op, FocusWriting) {
             if self.disk.choosing
@@ -1337,7 +1346,7 @@ impl Desktop {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
             | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
-            | Sidebar | FilterPage | FocusWriting | Overview | Graph(_) | PickDay
+            | Sidebar | FilterPage | QueryPages | FocusWriting | Overview | Graph(_) | PickDay
             | InsertDay(_) | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_)
             | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);

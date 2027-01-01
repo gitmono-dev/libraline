@@ -9588,3 +9588,50 @@ fn filter_page_click_v3(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), before);
     assert_eq!(f.update(cx, state), start);
 }
+
+#[gpui::test]
+fn query_pages_temporary(cx: &mut TestAppContext) {
+    let (f, _dir, [p, q, r]) = link_sample(cx);
+    let d = f.doc(cx);
+    let at = f.focus_point(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Query pages");
+    f.keys(cx, "enter");
+    let old = f.update(cx, |h, _, _| h.query_epoch);
+    let mut click = |name: &'static str| {
+        let point = v
+            .debug_bounds(name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .center();
+        v.simulate_click(point, Default::default());
+    };
+    click(format!("query-{p}").leak());
+    click("AND (OR)");
+    click(format!("query-{q}").leak());
+    click(format!("query-{r}").leak());
+    click("query-result-1");
+    assert_eq!(f.focus_point(cx).block, d.blocks[2].id);
+    assert!(f.update(cx, |h, _, _| h.query.is_none()));
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.focus_point(cx), at);
+    assert_eq!(f.doc(cx), d);
+    f.input(cx, "changed");
+    f.op(cx, Op::QueryPages);
+    click(format!("query-{p}").leak());
+    f.update(cx, |h, _, c| {
+        assert_eq!(
+            h.query_result(
+                h.active().view.entity_id(),
+                1,
+                old,
+                libraline_core::graph::Target::row(d.id, d.blocks[0].id),
+                c
+            ),
+            Err(Error::Stale)
+        );
+        assert!(h.query.is_some());
+    });
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.query.is_none()));
+}
