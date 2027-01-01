@@ -10441,3 +10441,50 @@ fn bullet_visible_day_replaces_hidden_caret(cx: &mut TestAppContext) {
             .clone())
     );
 }
+
+#[gpui::test]
+fn schedule_keeps_editor_in_place(cx: &mut TestAppContext) {
+    for width in [680., 1150., 1745.] {
+        let f = Fixture::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        f.attach(cx, &dir, true);
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        f.title(cx, "Schedule");
+        f.input(cx, "source");
+        f.keys(cx, "cmd-enter cmd-s");
+        f.settle(cx);
+        let doc = f.doc(cx);
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let title = v.debug_bounds("page-title-0").unwrap().origin;
+        let body = f.bullet_point(cx, 0);
+        for (key, day) in [("cmd-f", "2028-02-29"), ("cmd-/", "2028-03-01")] {
+            f.keys(cx, "cmd-/");
+            f.input(cx, "schedule");
+            f.keys(cx, "enter");
+            assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().date.is_some()));
+            f.input(cx, day);
+            f.keys(cx, "enter");
+            assert_eq!(
+                f.update(cx, |h, _, _| h.status.clone()),
+                "Task date updated"
+            );
+            assert!(
+                v.debug_bounds("toolbar-notice")
+                    .is_some_and(|b| b.size.width > px(0.))
+            );
+            for action in [None, Some(key), Some("escape")] {
+                if let Some(k) = action {
+                    f.keys(cx, k);
+                }
+                f.update(cx, |h, _, _| match action {
+                    Some("cmd-f") => assert!(h.field.as_ref().unwrap().search.is_some()),
+                    Some("cmd-/") => assert!(h.field.as_ref().unwrap().palette.is_some()),
+                    _ => assert!(h.field.is_none()),
+                });
+                assert_eq!(v.debug_bounds("page-title-0").unwrap().origin, title);
+                assert_eq!(f.bullet_point(cx, 0), body);
+                assert_eq!(doc, f.doc(cx));
+            }
+        }
+    }
+}

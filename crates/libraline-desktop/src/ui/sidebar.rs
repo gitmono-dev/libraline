@@ -175,6 +175,7 @@ impl Desktop {
                 self.status.as_str(),
                 "Copied"
                     | "Daily note reference inserted"
+                    | calendar::TASK_DATE_UPDATED
                     | "Memory index rebuilt"
                     | "Template ready · Choose Insert template in this page"
             )

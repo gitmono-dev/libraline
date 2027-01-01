@@ -8,6 +8,8 @@ use gpui_kit::{
 use libraline_core::{access::Schedule, graph::Target, workflow::State};
 use ui::{KeyboardControl, bar, button};
 
+pub(super) const TASK_DATE_UPDATED: &str = "Task date updated";
+
 pub struct Calendar {
     pub focus: FocusHandle,
     enabled: bool,
@@ -222,7 +224,7 @@ impl Desktop {
             owner.schedule(doc, change).map_err(|_| Error::Stale)?;
             self.field = None;
             self.board.current = Some(owner.history(None).map_err(|_| Error::Stale)?);
-            self.status = "Task date updated".into();
+            self.status = TASK_DATE_UPDATED.into();
         }
         self.field = None;
         Ok(())
