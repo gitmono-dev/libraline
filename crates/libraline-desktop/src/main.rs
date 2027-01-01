@@ -846,7 +846,11 @@ impl Desktop {
         self.page_filter = None;
         self.bullet_menu = None;
         if matches!(op, Op::Pages) {
-            self.daily.more = None;
+            if self.daily.more.take().is_some() {
+                // All Pages can decline to open while a preview is pending.
+                self.focus(w, cx);
+                cx.notify();
+            }
             self.open_pages(w, cx);
             return;
         }

@@ -675,3 +675,11 @@ Dismiss More actions or press Return without a result to keep your delegation ch
 
 - 第八轮整体审查 B12。修订前 GPUI 测试确认，打开更多菜单会让任务委派页标题从 272 点移到 81 点，无匹配回车会丢失转换确认。
 - 修订后，在 More actions 开关和两个空结果回车路径中，检查标题和首块圆点、附加内容、写权限、有效期与整份授权草稿。五类前置状态补查无匹配项回车，执行锁定仍清除候选和旧预览。桌面测试 248 通过、1 忽略。上一版本重开 v3、v4 合成副本通过。
+
+## LL-78 · 隐藏的 Memory 与键盘查找
+
+先打开 Memory，再进入委派预览。此时 ⌘F 和顶栏查找均打开普通查找。按 Esc 关闭查找保留委派选择，再按 Esc 取消委派。Memory 恢复显示后可用 ⌘F 搜索记忆。
+With Memory hidden by a delegation preview, ⌘F opens Find. Esc closes Find without losing your choices. Press Esc again to cancel the preview and return to Memory.
+
+- 第九轮 B13。修订前，已调整委派的任务先前打开过 Memory 时，⌘F 进入记忆检索，测试无法再定位普通页标题。修订后，键盘分派和显示采用同一可见性条件。
+- 增补 GPUI 操作覆盖 More、空结果回车、命令菜单、⌘F、顶栏点击与 Esc，前后比对调整过的完整授权草稿。委派期间从 More 请求 All Pages 被拒时，恢复编辑焦点。桌面 248 通过、1 忽略，上一版重开 v3、v4 副本通过。

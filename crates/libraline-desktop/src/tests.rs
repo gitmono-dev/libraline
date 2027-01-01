@@ -10766,7 +10766,13 @@ fn adjusted_preview_survives_browsing(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     let doc = f.doc(cx);
-    f.op(cx, Op::Delegate(Start));
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Memory");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.board.memory == Some(doc.id)));
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Delegate");
+    f.keys(cx, "enter");
     let (index, selected) = f.update(cx, |h, _, _| {
         let Some(Panel::Task { preview, .. }) = &h.delegation else {
             panic!("{}", h.status)
@@ -10827,8 +10833,24 @@ fn adjusted_preview_survives_browsing(cx: &mut TestAppContext) {
         assert_eq!(body, f.bullet_point(cx, 0));
         assert!(before == f.update(cx, snapshot));
     }
-    for chord in ["cmd-/", "cmd-f"] {
-        f.keys(cx, chord);
+    for chord in ["cmd-/", "cmd-f", "find"] {
+        if chord == "find" {
+            let find = v.debug_bounds("writing-search").unwrap().center();
+            v.simulate_click(find, Default::default());
+            f.draw(cx);
+        } else {
+            f.keys(cx, chord);
+        }
+        assert!(
+            f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| {
+                if chord == "cmd-/" {
+                    f.palette.is_some()
+                } else {
+                    f.search.is_some()
+                }
+            })),
+            "{chord}"
+        );
         f.input(cx, "task");
         assert!(f.update(cx, |h, _, _| h.field.is_some()));
         assert!(before == f.update(cx, snapshot));
@@ -10848,6 +10870,18 @@ fn adjusted_preview_survives_browsing(cx: &mut TestAppContext) {
         }));
         assert_eq!(f.doc(cx), doc);
     }
+    f.op(cx, Op::Tools);
+    f.op(cx, Op::Pages);
+    f.draw(cx);
+    assert!(before == f.update(cx, snapshot));
+    assert!(f.update(cx, |h, w, c| h.daily.more.is_none()
+        && h.field.is_none()
+        && h.active().view.read(c).focus_handle(c).is_focused(w)));
+    f.keys(cx, "escape");
+    f.keys(cx, "cmd-f");
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.memory.is_some())
+    }));
 }
 
 #[gpui::test]

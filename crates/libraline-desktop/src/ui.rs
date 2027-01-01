@@ -154,6 +154,23 @@ impl Desktop {
         root
     }
 
+    // A delegation temporarily hides Memory without forgetting its owner.
+    // Render and keyboard dispatch must agree on which surface owns Find.
+    fn shows_memory(&self) -> bool {
+        self.board.memory.is_some_and(|owner| {
+            self.workspace
+                .session(self.active().id)
+                .is_ok_and(|s| s.doc().id == owner)
+        }) && self.delegation.is_none()
+            && self.daily.current.is_none()
+            && self.board.current.is_some()
+            && self.disk.store.is_some()
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|f| f.search.is_some() || f.palette.is_some())
+    }
+
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
         if self.active().marked {
             return;
@@ -400,7 +417,8 @@ impl Desktop {
             && !self.calendar.visible
             && self.field.is_none()
             && self.menu.is_none()
-            && self.board.memory.is_none()
+            && !self.shows_memory()
+            && self.delegation.is_none()
             && !self.tabs.iter().flatten().any(|p| p.marked)
         {
             if !e.is_held {
@@ -577,17 +595,11 @@ impl Desktop {
             {
                 Op::Commands { typed_slash: !cmd }
             }
-            (false, false, "escape") if self.board.memory.is_some() => Op::CloseMemory,
-            (true, false, "f")
-                if self.board.memory
-                    == self
-                        .workspace
-                        .session(self.active().id)
-                        .ok()
-                        .map(|s| s.doc().id) =>
-            {
-                Op::Browse
+            (false, false, "escape") if self.delegation.is_some() => {
+                Op::Delegate(delegation::Choice::Cancel)
             }
+            (false, false, "escape") if self.shows_memory() => Op::CloseMemory,
+            (true, false, "f") if self.shows_memory() => Op::Browse,
             (true, false, "f") => Op::Search,
             (true, false, "l") => Op::Follow,
             (true, true, "l") => Op::CopyRef,
@@ -1162,12 +1174,7 @@ impl Render for Desktop {
         }
         // Floating queries keep the saved projection in the layout, with its
         // controls out of pointer and keyboard navigation until dismissal.
-        if self.board.memory == Some(d.id)
-            && self
-                .field
-                .as_ref()
-                .is_none_or(|f| f.search.is_some() || f.palette.is_some())
-            && self.delegation.is_none()
+        if self.shows_memory()
             && let Some(h) = &self.board.current
             && let Some(s) = &self.disk.store
         {
