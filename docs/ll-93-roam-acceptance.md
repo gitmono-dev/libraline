@@ -406,3 +406,11 @@ Right-click a bullet in the inactive pane. Shrink the editor from 728 to 727 poi
 
 - 扩展 paired_reference_bullet_bounds，先复现菜单残留。修订后双向缩放均关闭菜单，活动页不变，两个文档的存储快照未变。打开、绘制时及鼠标和键盘共用的执行入口均检查可见性。
 - 桌面 233 通过、1 忽略。回退到 6fb21989 打开 v3 和 v4 关闭副本，完整快照、备份和授权终止检查通过。以上为隔离自动化结果，未沿用旧包实机结果。
+
+## LL-82 · Evidence 与查找浮层
+
+在 v4 合成库保存未完成任务，拆分为左右两栏。从右栏打开 Evidence 再按 ⌘F。查找在左侧编辑器内，窄屏查找期间暂时隐藏 Evidence。
+Save an unfinished task in a v4 graph. Split the view, open Evidence from the right pane and press ⌘F. Search stays in the visible editor. A compact window hides Evidence while searching.
+
+- evidence_keeps_search_in_actual_editor 在 728 点复现原查找框覆盖右侧面板。按实际编辑器位置与面板内部边距确定浮层边界，命令菜单定位也使用相同布局。单栏与双栏分别在 728、727、1150、728 点检查查找框、页标题边界及文档未变。
+- 桌面 234 通过、1 忽略。回退到前一张菜单修订版重开 v3、v4 关闭副本，快照、规范化备份和授权终止检查通过。上述结果来自自动化测试。

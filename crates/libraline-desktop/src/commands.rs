@@ -453,7 +453,7 @@ impl Palette {
         } else {
             available
         };
-        let fallback = if split && host.column() == 1 {
+        let fallback = if split && host.repository.is_none() && host.column() == 1 {
             column + 8.
         } else {
             0.

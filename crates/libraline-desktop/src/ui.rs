@@ -1601,8 +1601,18 @@ impl Render for Desktop {
                     ),
             )
         }
-        if let Some(repo) = &self.repository {
-            panes = panes.child(repo.render(cx));
+        if let Some(repo) = &self.repository
+            && (!compact || panel_only)
+        {
+            // Keep padding and borders inside the panel's half of the row.
+            panes = panes.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(repo.render(cx)),
+            );
         }
         let message = self.save_warning(d.id);
         let related = current.is_some_and(|b| {
@@ -1632,7 +1642,12 @@ impl Render for Desktop {
         }
         root = root.child(panes);
         self.shell(
-            self.with_commands(root, split && !compact, w, cx),
+            self.with_commands(
+                root,
+                (split || self.repository.is_some()) && !compact,
+                w,
+                cx,
+            ),
             dock,
             w,
             cx,
@@ -1664,7 +1679,7 @@ impl Desktop {
             } else {
                 width - rail
             };
-            let offset = if paired && self.column() == 0 {
+            let offset = if paired && (self.repository.is_some() || self.column() == 0) {
                 pane + 8.
             } else {
                 0.

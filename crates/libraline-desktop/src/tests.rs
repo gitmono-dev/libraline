@@ -10169,3 +10169,67 @@ fn delegate_completed_task_reports_english(cx: &mut TestAppContext) {
     });
     assert_eq!(f.doc(cx), saved);
 }
+
+#[gpui::test]
+fn evidence_keeps_search_in_actual_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, cx| {
+        h.repo_evidence = true;
+        h.attach(
+            dir.path().into(),
+            libraline_service::NoteService::create_for(dir.path(), true).unwrap(),
+            w,
+            cx,
+        )
+        .unwrap();
+    });
+    f.input(cx, "Review task");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let before = f.doc(cx);
+    for split in [true, false] {
+        if split {
+            f.keys(cx, "cmd-d");
+            assert_eq!(f.update(cx, |h, _, _| h.column()), 1);
+        } else {
+            f.keys(cx, "cmd-w");
+            assert!(!f.update(cx, |h, _, _| h.paired()));
+        }
+        f.op(cx, Op::Evidence(repository::Action::Open));
+        f.search(cx, "Review");
+        for width in [728., 727., 1150., 728.] {
+            cx.simulate_window_resize(f.window, size(px(width), px(700.)));
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| h.repository.is_some()));
+            let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+            let popup = v.debug_bounds("search-popover").unwrap();
+            let pane = v
+                .debug_bounds(if split {
+                    "page-title-1"
+                } else {
+                    "page-title-0"
+                })
+                .unwrap();
+            let rail = f.update(cx, |h, _, _| {
+                if h.sidebar_visible(width) {
+                    appearance::RAIL
+                } else {
+                    0.
+                }
+            });
+            let max = if width == 727. {
+                width
+            } else {
+                rail + (width - rail - 8.) / 2.
+            };
+            assert!(
+                popup.left() >= px(rail) && popup.right() <= px(max),
+                "{width} {popup:?} {pane:?}"
+            );
+            assert!((pane.right() - px(max)).abs() <= px(1.), "{pane:?} {max}");
+        }
+        f.op(cx, Op::CrossLock);
+        assert_eq!(f.doc(cx), before);
+    }
+}
