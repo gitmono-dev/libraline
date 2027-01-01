@@ -47,6 +47,9 @@ pub struct Flow {
     pub reading: bool,
     caret: f32,
     pub mounted: usize,
+    // The preloaded date range includes offscreen editors. Record the actual
+    // intersection with the stream for actions that outlive a paint.
+    pub editor_clips: Vec<(gpui_kit::EntityId, gpui_kit::Bounds<gpui_kit::Pixels>)>,
     range: Option<(Day, Day)>,
     serial: u64,
     waiting: Option<Request>,
@@ -180,6 +183,7 @@ impl Flow {
 impl Desktop {
     pub fn scroll_days(&mut self, delta: f32, cx: &mut Context<Self>) {
         if self.daily.confirm.is_some()
+            || self.bullet_menu.is_some()
             || !delta.is_finite()
             || self.daily.current.is_none()
             || self.field.is_some()
@@ -673,6 +677,15 @@ impl Desktop {
                     if let Some(host) = weak.upgrade() {
                         let h = host.read(c);
                         let mut f = h.daily.flow.borrow_mut();
+                        f.editor_clips.clear();
+                        for (view, _, _) in &check {
+                            if let Some(bounds) =
+                                view.read(c).query(gpui_rich::gpui::view::ViewportBounds)
+                            {
+                                f.editor_clips
+                                    .push((view.entity_id(), b.intersect(&bounds)));
+                            }
+                        }
                         if h.daily.current == Some(key)
                             && h.daily.bound.is_some()
                             && !f.reading

@@ -21,6 +21,7 @@ pub(crate) struct Menu {
     revision: u64,
     block: Id,
     position: Position,
+    viewport: gpui_kit::Size<Pixels>,
     daily: Option<daily::Key>,
     index: usize,
     children: bool,
@@ -68,8 +69,33 @@ impl Desktop {
             && !self.tabs.iter().flatten().any(|p| p.marked)
     }
 
-    fn bullet_visible(&self, entity: EntityId, w: &Window) -> bool {
-        if self.daily.current.is_some() || self.active().view.entity_id() == entity {
+    fn bullet_visible(&self, entity: EntityId, block: Id, w: &Window, cx: &Context<Self>) -> bool {
+        if self.daily.current.is_some() {
+            let flow = self.daily.flow.borrow();
+            let Some((_, clip)) = flow.editor_clips.iter().find(|(id, _)| *id == entity) else {
+                return false;
+            };
+            let Some(pane) = self
+                .tabs
+                .iter()
+                .flatten()
+                .find(|p| p.view.entity_id() == entity)
+            else {
+                return false;
+            };
+            let Some(row) = pane.map.target(block) else {
+                return false;
+            };
+            let view = pane.view.read(cx);
+            let Some(bounds) = view.query(BlockBounds(row)) else {
+                return false;
+            };
+            let Some(node) = view.document().blocks().iter().find(|b| b.id() == row) else {
+                return false;
+            };
+            return clip.contains(&center(node, bounds, view.query(ViewState).zoom));
+        }
+        if self.active().view.entity_id() == entity {
             return true;
         }
         let width = f32::from(w.viewport_size().width);
@@ -87,10 +113,9 @@ impl Desktop {
     }
 
     pub(super) fn dismiss_hidden_bullet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .bullet_menu
-            .is_some_and(|m| !self.bullet_visible(m.entity, w))
-        {
+        if self.bullet_menu.is_some_and(|m| {
+            m.viewport != w.viewport_size() || !self.bullet_visible(m.entity, m.block, w, cx)
+        }) {
             self.dismiss_bullet(w, cx);
         }
     }
@@ -209,7 +234,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.bullet_visible(entity, w) {
+        if !self.bullet_visible(entity, block, w, cx) {
             return false;
         }
         let Some((t, i)) = self.bullet_target(entity, revision, block) else {
@@ -227,6 +252,7 @@ impl Desktop {
             revision,
             block,
             position,
+            viewport: w.viewport_size(),
             daily: self.daily.current,
             index: 0,
             children,
@@ -242,7 +268,7 @@ impl Desktop {
         self.focus(w, cx);
         cx.notify();
     }
-    pub(super) fn bullet_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn bullet_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = &mut self.bullet_menu else {
             return;
         };
@@ -277,7 +303,10 @@ impl Desktop {
             return;
         }
         self.dismiss_bullet(w, cx);
-        if menu.daily != self.daily.current || !self.bullet_visible(menu.entity, w) {
+        if menu.daily != self.daily.current
+            || menu.viewport != w.viewport_size()
+            || !self.bullet_visible(menu.entity, menu.block, w, cx)
+        {
             return;
         }
         let Some((tab, side)) = self.bullet_target(menu.entity, menu.revision, menu.block) else {

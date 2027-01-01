@@ -516,3 +516,11 @@ To check the revised editor, open a reference in the other pane, switch panes wi
 长标题尾字、重名模板、简化错误详情及原 B 的输入法异常仍列为局限。未外推真人效率。第五阶段真实仓验收继续待验证。
 
 本次仅更新验收记录，文档回退至 169898a2949c 即可。V1 至 V5 的规定样本均已取得，按键与滚动使用原门槛，开库使用批准的同场口径。逐卡审查及最终整体结论另附。
+
+## LL-80 · 日记菜单与视区变更
+
+在日记流右击昨天首块，选择任务动作前缩矮窗口。菜单关闭，今天和昨天的内容均保留。调整窗口后请重新打开菜单。菜单打开时日记流不响应背景滚动。
+Right-click a bullet in yesterday’s note and reduce the window height. The menu closes. Reopen it on a visible block to continue.
+
+- daily_bullet_closes_on_resize 在旧实现复现 1150×760 缩至 1150×300 后仍有菜单。修订后窗口尺寸改变会取消块菜单。日记同时按已绘制编辑器和日记流的裁剪区域检查实际块圆点，打开、重新绘制与选择操作都校验。测试经鼠标打开、键盘移动、缩窗、检查操作项消失与延迟菜单确认，核对两个日期及重开后的完整快照。原 bullet_mounted_day 保留可见历史日的正常操作。
+- 隔离桌面测试 237 通过、1 忽略。用 d4c849de 对上一轮 v3、v4 关闭副本核对原生快照、备份、任务归属及历史授权终止。上文实机读数归属 169898a2。

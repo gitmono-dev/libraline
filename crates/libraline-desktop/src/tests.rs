@@ -10260,3 +10260,49 @@ fn invalid_excerpt_diagnostic_is_english(cx: &mut TestAppContext) {
     assert!(message.contains("source and target"), "{message}");
     assert_eq!(f.doc(cx), doc);
 }
+
+#[gpui::test]
+fn daily_bullet_closes_on_resize(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    let day = f.update(cx, |h, _, _| h.calendar.today);
+    let older = day - chrono::Duration::days(1);
+    for (key, text) in [(older, "yesterday"), (day, "today")] {
+        f.daily_open(cx, key);
+        f.input(cx, text);
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+    }
+    let docs = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.workspace.documents().cloned().collect::<Vec<_>>()
+        })
+    };
+    let before = docs(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let label = &*format!("daily-{older}").leak();
+    for immediate in [false, true] {
+        cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+        f.draw(cx);
+        let b = v.debug_bounds(label).unwrap();
+        f.right_click(cx, b.origin + gpui::point(px(13.5), px(10.5)));
+        f.keys(cx, "down down");
+        assert!(f.update(cx, |h, _, _| h.bullet_menu.is_some()));
+        cx.simulate_window_resize(f.window, size(px(1150.), px(300.)));
+        if immediate {
+            f.update(cx, |h, w, c| h.bullet_key("enter", w, c));
+        }
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| h.bullet_menu.is_none()));
+        assert!(v.debug_bounds("bullet-action-3").is_none());
+        assert_eq!(before, docs(cx));
+        assert_eq!(f.doc(cx).title, daily::title(day));
+    }
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let saved = libraline_service::NoteService::open(dir.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    for d in before {
+        assert_eq!(saved.docs[&d.id], d);
+    }
+}
