@@ -10043,3 +10043,32 @@ fn paired_reference_bullet_bounds(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-,");
     assert_eq!(f.doc(cx), source);
 }
+
+#[gpui::test]
+fn blank_day_cannot_preview_background_reference(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Station");
+    f.input(cx, "wind info");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let target = libraline_core::graph::Target::row(d.id, d.blocks[0].id);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Source");
+    f.input(cx, "((wind");
+    f.choose(cx, target);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let preview = |cx: &mut TestAppContext| {
+        f.keys(cx, "cmd-/");
+        f.input(cx, "Preview reference");
+        f.keys(cx, "enter");
+        f.update(cx, |h, _, _| h.preview.is_some())
+    };
+    assert!(preview(cx));
+    f.keys(cx, "escape");
+    f.daily_open(cx, target_date());
+    assert!(f.update(cx, |h, _, _| h.daily.unbound()));
+    assert!(!preview(cx));
+}

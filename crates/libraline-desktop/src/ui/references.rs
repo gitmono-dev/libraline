@@ -1173,6 +1173,9 @@ pub(crate) struct Snapshot {
 }
 impl Desktop {
     fn preview_origin(&self) -> Result<(Target, Selection, Target, String)> {
+        if self.daily.unbound() {
+            return Err(Error::Stale);
+        }
         let view = self.active().id;
         let s = self.workspace.session(view)?;
         let selection = s.view(view)?.selection.ok_or(Error::Range)?;

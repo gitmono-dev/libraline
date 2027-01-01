@@ -374,3 +374,11 @@ Split the source page with ⌘D. Shift-click a link from the left pane. Switch b
 
 - paired_reference_bullet_bounds 在 728 点窗口先复现 x=388.67 的菜单错误落在 136～360。按可见视图定位后，两种活动侧分别右击两栏，弹窗完整处于各自边界内。两次从 Search memory 切栏都按目标文档 ID 核对，退出旁览后来源文档未变。临时 HOME 下桌面测试 229 通过，1 忽略。额外禁用所有网络的试跑也阻止了本地端点与工具检测，四项失败。按计划以离线依赖运行整套桌面测试，四项均通过。
 - 回退到 36454eb 时只恢复两处视图路由，保留现有笔记。strong-reopen.rs 追加在服务层 policy/tests.rs 的独立副本中，A 和 LL-93 分别读取 B 的 v3、v4 关闭副本，逐库核对完整快照与规范化备份、恰有一项历史授权且 ID 在终止集合、锁定后拒绝交付。日志见库外 logs/strong-A 和 logs/rollbackx83b。
+
+## LL-91 · 空日引用预览修订
+
+在普通页引用块旁用 ⌘/ 选择 Preview reference。退出预览，进入未建页的空日，再执行同一命令。此时不应读取后台页面的引用。此限制同时适用于重新解析预览来源。
+Choose Preview reference next to a block link. Close the preview and open an empty, unbound day. Repeating the command must not show a reference from the previous page.
+
+- blank_day_cannot_preview_background_reference 在原实现复现了错误预览。加入来源检查后，普通页仍可预览，空日不打开预览。临时 HOME 桌面测试 230 通过、1 忽略。未改存储，回退 LL-83 修订版读取关闭的 v3 和 v4 副本，快照、备份及终止授权均符合预期。原 B 的实机数据不代表本修订。
+- V4 补证用 bound-reopen.rs 在 A、LL-92 和 LL-83 修订版分别重开同一批 B 关闭副本。v3、v4 各一条历史授权，三次读取的授权、接收方、文档、任务 ID 逐项相同。另核对授权键、工作区世代、所属文档中的任务、终止集合和完整备份。见库外 logs/bound-a2、logs/bound-a92r32、logs/bound-x83b。
