@@ -10488,3 +10488,68 @@ fn schedule_keeps_editor_in_place(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn memory_keeps_editor_in_place_under_search_and_commands(cx: &mut TestAppContext) {
+    for width in [1150., 680., 1745.] {
+        let f = Fixture::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        f.attach(cx, &dir, true);
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        f.title(cx, "Planning");
+        f.input(cx, "source");
+        f.keys(cx, "cmd-enter cmd-s");
+        f.settle(cx);
+        f.keys(cx, "cmd-/");
+        f.input(cx, "Memory");
+        f.keys(cx, "enter");
+        let doc = f.doc(cx);
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let title = v.debug_bounds("page-title-0").unwrap().origin;
+        let body = f.bullet_point(cx, 0);
+        let point = f.focus_point(cx);
+        let hide = v.debug_bounds("Hide memory").unwrap().center();
+        for search in [true, false] {
+            if search {
+                let bounds = v.debug_bounds("writing-search").unwrap();
+                v.simulate_click(bounds.center(), Default::default());
+                f.draw(cx);
+            } else {
+                f.keys(cx, "cmd-/");
+            }
+            for action in ["open", "type", "escape"] {
+                match action {
+                    "type" => f.input(cx, "source"),
+                    "escape" => f.keys(cx, "escape"),
+                    _ => {}
+                }
+                f.update(cx, |h, _, _| {
+                    assert_eq!(h.board.memory, Some(doc.id));
+                    match action {
+                        "escape" => assert!(h.field.is_none()),
+                        _ if search => assert!(h.field.as_ref().unwrap().search.is_some()),
+                        _ => assert!(h.field.as_ref().unwrap().palette.is_some()),
+                    }
+                });
+                assert_eq!(
+                    v.debug_bounds("page-title-0").unwrap().origin,
+                    title,
+                    "{width} {search} {action}"
+                );
+                assert_eq!(f.bullet_point(cx, 0), body);
+                assert_eq!(doc, f.doc(cx));
+                assert_eq!(point, f.focus_point(cx));
+            }
+        }
+        if width == 1745. {
+            f.keys(cx, "cmd-/");
+            v.simulate_click(hide, Default::default());
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| h.field.is_none()
+                && h.board.memory == Some(doc.id)));
+            v.simulate_click(hide, Default::default());
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| h.board.memory.is_none()));
+        }
+    }
+}

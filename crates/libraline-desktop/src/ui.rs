@@ -692,8 +692,20 @@ pub(super) fn button(
     active: bool,
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
+    panel_button(label, op, active, true, cx)
+}
+
+fn panel_button(
+    label: impl Into<SharedString>,
+    op: Op,
+    active: bool,
+    enabled: bool,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
     let label = label.into();
-    let control = div().id(label.clone()).keyboard(label.clone());
+    let control = div()
+        .id(label.clone())
+        .when(enabled, |control| control.keyboard(label.clone()));
     #[cfg(test)]
     let control = control.debug_selector(|| match op {
         Op::CrossStop(_) => "stop-excerpt".into(),
@@ -705,13 +717,15 @@ pub(super) fn button(
         .rounded_md()
         .px_2()
         .py_1()
-        .cursor_pointer()
         .when(active, |s| s.underline())
         .bg(rgb(if active { 0xddeeea } else { 0xf2f5f7 }))
         .text_color(rgb(if active { 0x146955 } else { 0x415465 }))
         .text_sm()
-        .hover(|s| s.bg(rgb(0xe0e9ef)))
-        .on_click(cx.listener(move |this, _, w, cx| this.act(op, w, cx)))
+        .when(enabled, |s| {
+            s.cursor_pointer()
+                .hover(|s| s.bg(rgb(0xe0e9ef)))
+                .on_click(cx.listener(move |this, _, w, cx| this.act(op, w, cx)))
+        })
         .child(label)
 }
 pub(super) fn bar() -> gpui_kit::Div {
@@ -1145,8 +1159,13 @@ impl Render for Desktop {
                 cx,
             );
         }
+        // Floating queries keep the saved projection in the layout, with its
+        // controls out of pointer and keyboard navigation until dismissal.
         if self.board.memory == Some(d.id)
-            && self.field.is_none()
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|f| f.search.is_some() || f.palette.is_some())
             && self.delegation.is_none()
             && let Some(h) = &self.board.current
             && let Some(s) = &self.disk.store
@@ -1156,6 +1175,7 @@ impl Render for Desktop {
                 d.id,
                 session.dirty(),
                 s.identity().generation,
+                self.field.is_none(),
                 cx,
             ));
         }
@@ -2194,6 +2214,7 @@ fn note_memory(
     doc: Id,
     dirty: bool,
     generation: Id,
+    enabled: bool,
     cx: &Context<Desktop>,
 ) -> impl IntoElement {
     use libraline_core::collaboration::Submission;
@@ -2244,10 +2265,11 @@ fn note_memory(
                     "{author} · {mode} · {id} r{}　{}",
                     key.revision, c.text
                 ))
-                .child(button(
+                .child(panel_button(
                     format!("Withdraw suggestion {id}"),
                     Op::Suppress(key),
                     false,
+                    enabled,
                     cx,
                 )),
         );
@@ -2276,8 +2298,8 @@ fn note_memory(
         .text_sm()
         .child(
             bar()
-                .child(button("Search and confirm ⌘F", Op::Browse, true, cx))
-                .child(button("Hide memory", Op::CloseMemory, false, cx))
+                .child(panel_button("Search and confirm ⌘F", Op::Browse, true, enabled, cx))
+                .child(panel_button("Hide memory", Op::CloseMemory, false, enabled, cx))
                 .child(if dirty {
                     "Saved versions only · Draft not reviewed"
                 } else {
