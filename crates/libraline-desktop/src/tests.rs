@@ -5498,13 +5498,19 @@ fn daily_identity_restore_and_preview(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = locale::Locale::load(dir.path());
+        l.save(Language::Chinese).unwrap();
+        c.set_global(l);
+    });
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.update(cx, |h, w, c| {
         assert!(h.last_title.ends_with(" · 1 栏"));
         h.daily.enabled = true;
         h.start_calendar(w, c);
-        h.sync_title(|title| assert_eq!(title, "今天 — LibraLine"));
+        h.sync_title(true, |title| assert_eq!(title, "今天 — LibraLine"));
         assert_eq!(h.last_title, "今天 — LibraLine");
     });
     f.attach(cx, &dir, true);
@@ -5513,13 +5519,13 @@ fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
         let daily = format!("每日日记 · {} — LibraLine", h.daily.current.unwrap().1);
         assert_eq!(h.last_title, daily);
         for _ in 0..400 {
-            h.sync_title(|_| panic!("unchanged title"));
+            h.sync_title(true, |_| panic!("unchanged title"));
         }
         h.daily.composing = true;
-        h.sync_title(|title| assert_eq!(title, format!("{daily} · 拼音")));
+        h.sync_title(true, |title| assert_eq!(title, format!("{daily} · 拼音")));
         assert!(h.last_title.ends_with(" · 拼音"));
         h.daily.composing = false;
-        h.sync_title(|title| assert_eq!(title, daily));
+        h.sync_title(true, |title| assert_eq!(title, daily));
         assert_eq!(h.last_title, daily);
     });
 }
@@ -5868,7 +5874,7 @@ fn daily_draft_conflict_blocks_hidden_commands(cx: &mut TestAppContext) {
     f.keys(cx, "/ / cmd-/ /");
     f.op(cx, Op::Commands { typed_slash: true });
     assert!(f.update(cx, |h, _, _| h.field.is_none()));
-    f.op(cx, Op::LiteralSlash("/"));
+    f.op(cx, Op::InsertTrigger("/"));
     assert_eq!(f.doc(cx), hidden);
     assert!(f.update(cx, |h, _, _| {
         h.workspace.documents().any(|d| d == &original)
@@ -7169,7 +7175,9 @@ fn workspace_settings_and_named_search(cx: &mut TestAppContext) {
     f.op(cx, Op::Settings);
     f.input(cx, "   ");
     f.keys(cx, "enter");
-    assert!(f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| f.settings)));
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.settings.is_some())
+    }));
     f.keys(cx, "escape");
     assert_eq!(home::Preferences::load(dir.path()).name, "写作测试");
     f.keys(cx, "cmd-f");
@@ -7246,7 +7254,9 @@ fn workspace_switch_search_and_dirty_cancel(cx: &mut TestAppContext) {
     let settings = visual.debug_bounds("⚙︎  Graphs and Settings").unwrap();
     visual.simulate_click(settings.center(), Default::default());
     f.draw(cx);
-    assert!(f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| f.settings)));
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.settings.is_some())
+    }));
 }
 
 #[test]
@@ -7455,4 +7465,562 @@ fn daily_more_dismissed_before_exit_confirmation(cx: &mut TestAppContext) {
     f.keys(cx, "escape");
     assert!(f.update(cx, |h, _, _| h.disk.confirm.is_none()));
     assert_eq!(before, f.doc(cx));
+}
+
+#[gpui::test]
+fn daily_slash_menu_shows_rows_at_the_editor(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.draw(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.keys(cx, "/");
+    f.draw(cx);
+    let menu = v.debug_bounds("palette").unwrap();
+    assert!(menu.size.height >= px(290.));
+    let row = v.debug_bounds("slash-row-1").unwrap();
+    f.update(cx, |h, _, c| {
+        let port = h
+            .daily
+            .blank
+            .as_ref()
+            .unwrap()
+            .read(c)
+            .query(SearchViewport)
+            .unwrap();
+        assert!(
+            (menu.origin.x - port.origin.x).abs() < px(24.),
+            "{menu:?} {port:?}"
+        );
+    });
+    v.simulate_click(row.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(f.state(cx).1, ["[["]);
+}
+
+#[gpui::test]
+fn settings_cancel_and_apply_language(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    cx.update(|c| c.set_global(locale::Locale::load(dir.path())));
+    let before = f.doc(cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for key in ["escape", "enter"] {
+        f.op(cx, Op::Settings);
+        f.draw(cx);
+        let dialog = v.debug_bounds("settings-dialog").unwrap();
+        let choice = v.debug_bounds("简体中文").unwrap();
+        assert!(dialog.contains(&choice.center()));
+        v.simulate_click(choice.center(), Default::default());
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().settings
+            == Some(Language::Chinese)));
+        f.keys(cx, key);
+        let expected = if key == "escape" {
+            Language::System
+        } else {
+            Language::Chinese
+        };
+        assert_eq!(f.update(cx, |_, _, c| locale::choice(c)), expected);
+        cx.update(|c| c.set_global(locale::Locale::load(dir.path())));
+        assert_eq!(f.update(cx, |_, _, c| locale::choice(c)), expected);
+    }
+    assert_eq!(before, f.doc(cx));
+}
+
+impl Fixture {
+    fn autosave_wait(&self, cx: &mut TestAppContext) {
+        for _ in 0..4 {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(310));
+            self.draw(cx);
+            self.settle(cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn autosave_inline_title_and_background_pages(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.autosave_wait(cx);
+    assert!(f.update(cx, |h, _, _| {
+        h.disk
+            .store
+            .as_ref()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .hydrate()
+            .unwrap()
+            .documents()
+            .next()
+            .is_none()
+    }));
+    f.input(cx, "One");
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let heading = v.debug_bounds("page-title-0").unwrap();
+    v.simulate_click(heading.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(heading, v.debug_bounds("page-title-0").unwrap());
+    f.input(cx, "我的标题");
+    let body = f.update(cx, |h, _, c| {
+        let port = h
+            .field
+            .as_ref()
+            .unwrap()
+            .view
+            .read(c)
+            .query(SearchViewport)
+            .unwrap();
+        assert!(heading.contains(&port.center()));
+        h.active().view.read(c).query(SearchViewport).unwrap()
+    });
+    v.simulate_click(body.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).title, "我的标题");
+    f.keys(cx, "cmd-d end");
+    f.input(cx, " Two");
+    let first = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "Another page");
+    let second = f.doc(cx);
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        for doc in [first, second] {
+            assert!(h.workspace.documents().any(|d| d == &doc));
+        }
+    });
+}
+
+#[gpui::test]
+fn autosave_daily_new_revision_after_submission(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.input(cx, "今天");
+    f.update(cx, |h, w, c| {
+        h.autosave_tick(true, w, c);
+        assert_eq!(h.disk.automatic, h.daily.bound);
+        assert!(!h.disk.pending.is_empty());
+    });
+    f.input(cx, "继续");
+    let expected = f.doc(cx);
+    assert_eq!(f.state(cx).1, ["今天继续"]);
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    assert_eq!(f.doc(cx), expected);
+}
+
+#[gpui::test]
+fn autosave_switch_waits_for_all_pages(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    let other = tempfile::tempdir().unwrap();
+    drop(libraline_service::NoteService::create(other.path()).unwrap());
+    f.update(cx, |h, w, c| {
+        h.start_autosave(w, c);
+        h.recents.remember(other.path(), "Other");
+    });
+    f.input(cx, "From Daily Notes");
+    let first = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "Last edit");
+    let second = f.doc(cx);
+    f.update(cx, |h, w, c| h.intent(Intent::Recent(0), false, w, c));
+    f.autosave_wait(cx);
+    assert!(f.update(cx, |h, _, _| h.disk.path == other.path()));
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, _| {
+        for doc in [first, second] {
+            assert!(h.workspace.documents().any(|d| d == &doc));
+        }
+    });
+}
+
+#[gpui::test]
+fn autosave_first_directory_is_not_consent_for_other_drafts(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.input(cx, "private");
+    let held = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "selected");
+    let selected = f.doc(cx);
+    f.keys(cx, "cmd-s");
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    f.settle(cx);
+    f.autosave_wait(cx);
+    f.update(cx, |h, w, c| {
+        let saved = h.disk.store.as_ref().unwrap().snapshot().unwrap().docs;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[&selected.id], selected);
+        h.tab = 0;
+        h.focus(w, c);
+    });
+    f.autosave_wait(cx);
+    assert!(f.dirty(cx));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&held.id],
+            held
+        )
+    });
+}
+
+#[gpui::test]
+fn autosave_cancel_repeated_quit_and_rename_chain(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.title(cx, "A");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "B");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.title(cx, "C");
+    let second = f.doc(cx);
+    f.update(cx, |h, w, c| {
+        h.tab = 0;
+        h.focus(w, c)
+    });
+    f.title(cx, "B");
+    let first = f.doc(cx);
+    f.update(cx, |h, w, c| {
+        h.start_autosave(w, c);
+        h.disk.failed.insert(second.id);
+        for _ in 0..2 {
+            h.intent(Intent::Quit, false, w, c);
+            assert!(h.disk.confirm == Some(Intent::Quit));
+        }
+    });
+    f.keys(cx, "escape");
+    f.update(cx, |h, w, c| {
+        h.autosave_tick(true, w, c);
+        assert!(h.disk.confirm.is_none());
+        h.disk.failed.clear();
+    });
+    f.autosave_wait(cx);
+    f.update(cx, |h, _, _| {
+        let saved = h.disk.store.as_ref().unwrap().snapshot().unwrap().docs;
+        assert_eq!(saved[&first.id], first);
+        assert_eq!(saved[&second.id], second);
+        assert!(h.disk.failed.is_empty());
+    });
+}
+
+#[gpui::test]
+fn language_survives_default_store_failure(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(".libraline");
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("language.txt"), "zh-Hans").unwrap();
+    std::fs::write(path.join(libraline_store::FILE), "invalid").unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.open_home(Some(root.path()), w, c);
+        assert!(h.disk.store.is_none());
+        assert!(locale::zh(c));
+    });
+    let other = tempfile::tempdir().unwrap();
+    f.attach(cx, &other, true);
+    f.update(cx, |_, _, c| {
+        locale::save(Language::English, c).unwrap();
+        assert!(!locale::zh(c));
+    });
+    assert_eq!(
+        std::fs::read_to_string(path.join("language.txt"))
+            .unwrap()
+            .trim(),
+        "en"
+    );
+}
+
+#[gpui::test]
+fn autosave_prevents_rename_cycle_and_preserves_verbatim_title(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.update(cx, |h, _, c| {
+        let v = h.active().id;
+        let rev = h.workspace.session(v).unwrap().doc().revision;
+        h.workspace
+            .edit(v, rev, vec![Edit::Rename(" A ".into())])
+            .unwrap();
+        h.sync(c);
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let original = f.doc(cx);
+    f.keys(cx, "cmd-r");
+    f.update(cx, |h, w, c| h.finish_title(w, c));
+    assert_eq!(f.doc(cx), original);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "B");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, w, c| {
+        h.tab = 0;
+        h.focus(w, c)
+    });
+    f.title(cx, "Temp");
+    f.update(cx, |h, w, c| {
+        h.tab = 1;
+        h.focus(w, c)
+    });
+    f.title(cx, "A");
+    f.keys(cx, "cmd-s");
+    assert!(f.update(cx, |h, _, _| h.status.contains("占用此标题")));
+    f.update(cx, |h, w, c| {
+        h.tab = 0;
+        h.focus(w, c)
+    });
+    f.title(cx, "B");
+    assert_eq!(f.doc(cx).title, "Temp");
+    assert!(f.update(cx, |h, _, _| h.field.is_some()));
+    f.keys(cx, "escape");
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    f.title(cx, "B");
+    f.autosave_wait(cx);
+    assert_eq!(f.doc(cx).title, "B");
+    assert!(!f.dirty(cx));
+}
+
+#[gpui::test]
+fn autosave_title_ime_body_click_and_quit(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.input(cx, "Body");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    let original = f.doc(cx);
+    f.keys(cx, "cmd-r");
+    f.draw(cx);
+    let body = f.update(cx, |h, w, c| {
+        h.field.as_ref().unwrap().view.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, c)
+        });
+        h.active().view.read(c).query(SearchViewport).unwrap()
+    });
+    f.draw(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    v.simulate_click(body.center(), Default::default());
+    f.draw(cx);
+    f.update(cx, |h, w, c| {
+        assert!(!h.request_exit(w, c));
+        let view = h.field.as_ref().unwrap().view.clone();
+        assert!(view.read(c).focus_handle(c).is_focused(w));
+        view.update(c, |v, c| {
+            assert!(v.marked_text_range(w, c).is_some());
+            v.replace_text_in_range(None, "你好", w, c);
+        });
+    });
+    assert_eq!(f.doc(cx), original);
+    f.keys(cx, "enter");
+    f.autosave_wait(cx);
+    assert_eq!(f.doc(cx).title, "你好");
+    assert_eq!(f.doc(cx).blocks, original.blocks);
+}
+
+#[gpui::test]
+fn locale_can_save_after_directory_repair(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join(".libraline");
+    std::fs::write(&dir, "not a directory").unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.open_home(Some(root.path()), w, c);
+        assert!(c.has_global::<locale::Locale>());
+        assert!(locale::save(Language::Chinese, c).is_err());
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        locale::save(Language::Chinese, c).unwrap();
+        assert!(locale::zh(c));
+    });
+    let reopened = Fixture::new(cx);
+    reopened.update(cx, |h, w, c| {
+        h.open_home(Some(root.path()), w, c);
+        assert!(h.disk.store.is_some());
+        assert!(locale::zh(c));
+    });
+}
+
+#[gpui::test]
+fn autosave_manual_waits_for_submitted_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "A");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "B");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, w, c| {
+        let a = h.tabs[0][0].id;
+        let b = h.tabs[1][0].id;
+        let rename = |h: &mut Desktop, v, title: &str| {
+            let rev = h.workspace.session(v).unwrap().doc().revision;
+            h.workspace
+                .edit(v, rev, vec![Edit::Rename(title.into())])
+                .unwrap();
+        };
+        h.tab = 0;
+        rename(h, a, "C");
+        h.save_active(w, c).unwrap();
+        rename(h, a, "D");
+        h.tab = 1;
+        rename(h, b, "C");
+        assert!(h.save_active(w, c).is_err());
+        assert_eq!(h.disk.pending.len(), 1);
+        h.sync(c);
+        h.start_autosave(w, c);
+    });
+    f.settle(cx);
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| assert!(h.disk.failed.is_empty()));
+}
+
+#[gpui::test]
+fn language_dialog_available_without_a_graph(cx: &mut TestAppContext) {
+    for available in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".libraline");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(libraline_store::FILE), "bad").unwrap();
+        let f = Fixture::new(cx);
+        f.update(cx, |h, w, c| {
+            h.open_home(available.then_some(home.path()), w, c);
+            assert!(h.disk.store.is_none());
+            assert_eq!(locale::temporary(c), !available);
+        });
+        f.keys(cx, "cmd-shift-,");
+        assert!(f.update(cx, |h, _, _| {
+            h.field.as_ref().is_some_and(|f| f.settings.is_some())
+        }));
+        f.op(cx, Op::SetLanguage(Language::Chinese));
+        f.update(cx, |h, w, c| {
+            assert!(!h.request_exit(w, c));
+            assert!(h.status.contains("settings") || h.status.contains("设置"));
+        });
+        f.keys(cx, "enter");
+        f.update(cx, |h, _, c| {
+            assert!(locale::zh(c));
+            assert!(h.field.is_none());
+        });
+        assert_eq!(path.join("language.txt").exists(), available);
+    }
+}
+
+#[gpui::test]
+fn language_non_directory_home_is_session_only(cx: &mut TestAppContext) {
+    let bad = tempfile::NamedTempFile::new().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.open_home(Some(bad.path()), w, c);
+        assert!(locale::temporary(c));
+        locale::save(Language::Chinese, c).unwrap();
+        assert!(locale::zh(c));
+    });
+    assert_eq!(bad.as_file().metadata().unwrap().len(), 0);
+}
+
+#[gpui::test]
+fn autosave_overdue_ack_dismisses_its_hint(cx: &mut TestAppContext) {
+    check_overdue_hint(cx, "", true);
+}
+
+#[gpui::test]
+fn autosave_overdue_preserves_validation(cx: &mut TestAppContext) {
+    check_overdue_hint(cx, "工作区名称不能为空", true);
+}
+
+#[gpui::test]
+fn manual_overdue_preserves_validation(cx: &mut TestAppContext) {
+    check_overdue_hint(cx, "工作区名称不能为空", false);
+}
+
+fn check_overdue_hint(cx: &mut TestAppContext, message: &str, automatic: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "sample");
+    let hold = f.update(cx, |h, w, c| {
+        let hold = h.disk.store.as_ref().unwrap().pause();
+        if automatic {
+            h.autosave_tick(true, w, c);
+        } else {
+            h.save_active(w, c).unwrap();
+        }
+        h.status = message.into();
+        hold
+    });
+    let start = std::time::Instant::now();
+    while !f.update(cx, |h, _, _| !h.disk.uncertain.is_empty()) {
+        assert!(start.elapsed().as_secs() < 6);
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(30));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let status = f.update(cx, |h, _, _| h.status.clone());
+    if message.is_empty() {
+        assert!(status.starts_with("结果待确认"));
+    } else {
+        assert_eq!(status, message);
+    }
+    drop(hold);
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    assert!(f.update(cx, |h, _, _| h.disk.uncertain.is_empty()
+        && h.status == message));
+}
+
+#[gpui::test]
+fn autosave_receipt_never_labels_a_newer_title_saved(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "A");
+    let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+    f.keys(cx, "cmd-s");
+    f.title(cx, "B");
+    f.keys(cx, "cmd-s");
+    drop(hold);
+    f.settle(cx);
+    let current = f.doc(cx);
+    assert_eq!(current.title, "B");
+    assert!(f.dirty(cx));
+    f.update(cx, |h, w, c| {
+        assert_eq!(
+            h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&current.id].title,
+            "A"
+        );
+        assert!(!h.status.contains("已保存"));
+        h.autosave_tick(true, w, c);
+    });
+    f.settle(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| {
+        assert_eq!(
+            h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&current.id],
+            current
+        );
+        assert!(!h.status.contains("已保存 r"));
+    });
 }

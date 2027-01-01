@@ -298,7 +298,7 @@ impl Map {
                     div()
                         .flex_none()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child("Graph Overview"),
+                        .child(locale::label(cx, "Graph Overview")),
                 )
             })
             .child(div().flex_1())
@@ -574,22 +574,26 @@ impl Map {
                     .justify_center()
                     .text_color(rgb(0x60788c))
                     .child(if self.nodes.is_empty() {
-                        "还没有页面。写下第一篇笔记后再来查看。"
+                        locale::label(cx, "还没有页面。写下第一篇笔记后再来查看。")
                     } else {
-                        "暂无跨页引用，点击 Linked only 显示所有页面。"
+                        locale::label(cx, "暂无跨页引用，点击 Linked only 显示所有页面。")
                     }),
             );
         }
         let detail = if !self.query.is_empty() && focus.is_none() {
-            "未找到匹配页面".to_owned()
+            locale::label(cx, "未找到匹配页面").to_owned()
         } else if let Some(i) = hot {
             let n = &self.nodes[i];
             format!(
-                "{}   ·   {} 引入   /   {} 引出",
-                n.title, n.incoming, n.outgoing
+                "{}   ·   {} {}   /   {} {}",
+                n.title,
+                n.incoming,
+                tr(cx, "incoming", "引入"),
+                n.outgoing,
+                tr(cx, "outgoing", "引出")
             )
         } else {
-            "拖动画布平移，滚轮缩放，点击节点打开页面".into()
+            locale::label(cx, "拖动画布平移，滚轮缩放，点击节点打开页面").into()
         };
         let header = self.header(width, view, cx);
         div()
@@ -621,9 +625,11 @@ impl Map {
                     .text_sm()
                     .text_color(rgb(0x526b7e))
                     .child(div().flex_none().child(format!(
-                        "{} pages   ·   {} links",
+                        "{} {}   ·   {} {}",
                         count,
-                        self.edges.len()
+                        tr(cx, "pages", "页"),
+                        self.edges.len(),
+                        tr(cx, "links", "条链接")
                     )))
                     .child(div().flex_1().min_w_0().truncate().child(detail)),
             )

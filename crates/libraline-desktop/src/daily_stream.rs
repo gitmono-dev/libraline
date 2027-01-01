@@ -240,7 +240,8 @@ impl Desktop {
             if d.title.trim() != d.title
                 || (self.daily.bound != Some(d.id)
                     && (self.disk.uncertain.contains(&d.id)
-                        || self.disk.pending.contains_key(&d.id)))
+                        || (self.disk.pending.contains_key(&d.id)
+                            && self.disk.automatic != Some(d.id))))
                 || (day == key.1 && self.daily.bound.is_none())
             {
                 days.insert(
@@ -445,7 +446,11 @@ impl Desktop {
                 .child(
                     appearance::title()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(date_label(row.day)),
+                        .child(if locale::zh(cx) {
+                            row.day.format("%Y年%-m月%-d日").to_string()
+                        } else {
+                            date_label(row.day)
+                        }),
                 );
             let mut note = String::new();
             let mut body = div()
@@ -512,6 +517,7 @@ impl Desktop {
                         .size_full(),
                 );
                 if !self.daily.composing
+                    && !self.field.as_ref().is_some_and(|f| f.palette.is_some())
                     && !self.daily.retained
                     && view
                         .read(cx)
@@ -527,7 +533,7 @@ impl Desktop {
                             .top_0()
                             .text_sm()
                             .text_color(rgb(0xa6b8c4))
-                            .child(HINT),
+                            .child(tr(cx, HINT, "点击此处开始书写，输入 / 查看命令。")),
                     );
                 }
                 stack = stack.child(
@@ -549,7 +555,7 @@ impl Desktop {
                             .text_color(rgb(0xa6b8c4))
                             .cursor_pointer()
                             .child(div().w(px(16.)).text_color(rgb(0x394b59)).child("•"))
-                            .child(HINT)
+                            .child(tr(cx, HINT, "点击此处开始书写，输入 / 查看命令。"))
                     }
                     result => {
                         conflict = true;
@@ -595,7 +601,12 @@ impl Desktop {
             if note == "已保存" {
                 note.clear();
             }
-            heading = heading.child(div().text_xs().text_color(rgb(0x536879)).child(note));
+            heading = heading.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x536879))
+                    .child(locale::label(cx, &note).to_owned()),
+            );
             body = body.top(px(top + local)).h(px(size));
             #[cfg(test)]
             {
@@ -625,7 +636,7 @@ impl Desktop {
                         .top(px(y + row.extent() - TAIL))
                         .left(px(inset))
                         .text_sm()
-                        .child("已到最早记录"),
+                        .child(locale::label(cx, "已到最早记录")),
                 );
             }
         }

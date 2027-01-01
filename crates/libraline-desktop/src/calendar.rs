@@ -316,25 +316,32 @@ impl Desktop {
             .px(px(appearance::inset(width)))
             .pt(px(36.))
             .pb_6()
-            .child(appearance::title().child(format!("{day}   星期{weekday}")))
+            .child(appearance::title().child(if locale::zh(cx) {
+                format!("{day}   星期{weekday}")
+            } else {
+                day.format("%A, %B %-d, %Y").to_string()
+            }))
             .child(
                 div()
                     .mt(px(32.))
                     .text_sm()
                     .text_color(rgb(0x526575))
-                    .child("今天"),
+                    .child(locale::label(cx, "今天")),
             );
         if self.disk.store.is_none() {
-            list = list.child(
-                div()
-                    .py_2()
-                    .child("尚未选择工作区。打开已有工作区，或在空文件夹中开始。"),
-            );
+            list = list.child(div().py_2().child(locale::label(
+                cx,
+                "尚未选择工作区。打开已有工作区，或在空文件夹中开始。",
+            )));
         }
-        for (i, (name, items)) in ["今日安排", "待办", "进行中"]
-            .into_iter()
-            .zip(self.agenda())
-            .enumerate()
+        for (i, (name, items)) in [
+            tr(cx, "Scheduled", "今日安排"),
+            tr(cx, "To do", "待办"),
+            tr(cx, "In progress", "进行中"),
+        ]
+        .into_iter()
+        .zip(self.agenda())
+        .enumerate()
         {
             list = list.child(
                 div()
@@ -349,7 +356,7 @@ impl Desktop {
                         .py_1()
                         .text_sm()
                         .text_color(rgb(0x536879))
-                        .child("暂无任务"),
+                        .child(locale::label(cx, "暂无任务")),
                 )
             }
             for item in items {
@@ -482,7 +489,7 @@ impl Desktop {
             .max_w(px(480.))
             .mx_auto()
             .child(head)
-            .child("↑ ↓ 选择相邻日 · 回车跳转 · Esc 取消");
+            .child(locale::label(cx, "↑ ↓ 选择相邻日 · 回车跳转 · Esc 取消"));
         let lead = start.weekday().num_days_from_monday() as i64;
         for week in 0..6 {
             let mut line = div().flex().w_full().items_center();

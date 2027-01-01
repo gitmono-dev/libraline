@@ -78,7 +78,8 @@ impl Desktop {
         Ok(match docs.as_slice() {
             [] => Page::Empty,
             [d] if d.title == name
-                && !self.disk.pending.contains_key(&d.id)
+                && (!self.disk.pending.contains_key(&d.id)
+                    || self.disk.automatic == Some(d.id))
                 && !self.disk.uncertain.contains(&d.id) =>
             {
                 Page::One(d.id)

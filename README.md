@@ -8,13 +8,15 @@
 
 LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-tools/libra) for developers who work across repositories with different coding agents. The question we want to answer is simple. **When a requirement changes but the code stays the same, can the next person or agent tell which work still applies?**
 
-**This is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data and save manually.
+**This is a local macOS test build.** The [desktop editor](crates/libraline-desktop/README.md) supports rich text, nested blocks, backlinks, workspace search and two editable panes sharing one draft and undo history. Use test data. Pages save automatically in the open workspace.
 
 **Default macOS writing interface.** The Roam-style layout opens automatically, including when Daily Notes is off. Open the document list with ⇧⌘B. Press F6 to reach buttons, Tab or Shift+Tab to move, Return to activate and Esc to go back. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. See [UI comparison and acceptance results](docs/ll-65-ui-acceptance.md).
 
+**Language.** Open **Graphs and Settings** from the graph menu or press ⇧⌘, to choose Follow system, English or 简体中文. Follow system uses Simplified Chinese for Chinese locales and English otherwise. Save applies the choice to all local graphs. Esc discards changes.
+
 **Graph Overview** maps page links and block references in the open workspace, including drafts. Search by title, hover to inspect connections, or click a node to open its page.
 
-**Daily Notes (macOS preview, on by default).** LibraLine creates or opens `~/.libraline` at startup. Click the workspace name to search recent local workspaces, open a folder or create a workspace. Choose **Graphs and Settings** to rename the current workspace. Press Return to save. The database stays in place. Today’s writing page appears automatically. Scroll down to edit older entries, or use ⌘/ → 跳转日期. A blank date stays virtual until you edit it, save it or explicitly create it. Save each draft with ⌘S. The title format `Daily · YYYY-MM-DD` is reserved in this mode. Existing notes with matching titles appear in the stream. Restart with `--no-daily-notes` for the task home and ordinary document editing. [Usage and verification limits](docs/ll-74-daily-acceptance.md).
+**Daily Notes (macOS preview, on by default).** LibraLine creates or opens `~/.libraline` at startup. Click the workspace name to search recent local workspaces, open a folder or create a workspace. Choose **Graphs and Settings** to rename the current workspace. Press Return to save. The database stays in place. Today’s writing page appears automatically. Scroll down to edit older entries, or use ⌘/ → Go to date. A blank date stays virtual until you edit it, save it or explicitly create it. Page edits save automatically. The title format `Daily · YYYY-MM-DD` is reserved in this mode. Existing notes with matching titles appear in the stream. Restart with `--no-daily-notes` for the task home and ordinary document editing. [Usage and verification limits](docs/ll-74-daily-acceptance.md).
 
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
@@ -34,7 +36,7 @@ open "$bundle"
 The ad hoc signed test app lives in a temporary directory. To keep it, copy it to your Applications folder in Finder. To uninstall, remove just the app and keep the workspace directories. For a debug session, run `cargo run --locked -p libraline-desktop`.
 
 1. **Create or open a workspace.** A workspace corresponds to a Roam graph. Create as many as needed in separate directories and open one at a time. Press ⌘/ and choose 新工作区 or press ⌘S on the initial draft and select a directory. Press ⌘O to reopen a directory. Its `workspace.redb` stores documents, blocks, references and local images.
-2. **Edit and save.** Use ⌘N for a document, ⌘R to rename it, ⌘D to split, ⌘J to switch panes and ⌘F to search. Press ⌘S in each edited document and wait for the footer to show 已保存 before closing.
+2. **Edit and save.** Use ⌘N for a document, ⌘R to rename it, ⌘D to split, ⌘J to switch panes and ⌘F to search. Click a regular page title to edit it in place. Press Return or click outside to apply, or Esc to cancel. Both panes share autosave. Quitting or switching workspaces waits for pending writes.
 3. **Export a readable copy.** Save the current document and press ⌘⇧M. Choose a destination for `LibraLine-<document ID>/note.md` and its relative images. References show a label or ID and omit the target content.
 4. **Back up and restore.** After saving all documents, press ⌘⇧S and choose a directory for the unencrypted `workspace.json`. Press ⌘⇧O, select the backup and choose an empty directory. Press ⌘O to open the restored workspace. IDs and revisions are preserved. The copies evolve independently. Exports refuse to overwrite existing files.
 

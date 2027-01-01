@@ -3194,6 +3194,7 @@ dependencies = [
  "ratex-parser",
  "ratex-render",
  "sha2",
+ "sys-locale",
  "tempfile",
  "unicode-segmentation",
 ]

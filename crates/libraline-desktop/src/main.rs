@@ -22,6 +22,8 @@ mod projection;
 use assets::{Assets, Raster};
 use std::{cell::RefCell, rc::Rc};
 mod home;
+mod locale;
+use locale::{Language, tr};
 mod ui;
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, Focusable, Window,
@@ -56,6 +58,7 @@ enum Op {
     SelectWorkspace(usize),
     CreateFound,
     Settings,
+    SetLanguage(Language),
     Star,
     Tools,
     BrowseDay(daily::Key),
@@ -97,7 +100,7 @@ enum Op {
     Delegate(delegation::Choice),
     Commands { typed_slash: bool },
     Execute(usize),
-    LiteralSlash(&'static str),
+    InsertTrigger(&'static str),
     CommandPage(bool),
     Search,
     SearchPage(bool),
@@ -116,7 +119,6 @@ enum Op {
     UpgradeEvidence,
     OpenWorkspace,
     CreateWorkspace,
-    SaveDirty,
     DiscardAll,
     CancelExit,
     Style(Format),
@@ -164,7 +166,8 @@ enum Op {
 struct Field {
     overview: Option<ui::overview::Map>,
     switcher: Option<home::Switcher>,
-    settings: bool,
+    title: bool,
+    settings: Option<Language>,
     excerpt: Option<disk::Excerpt>,
     memory: Option<collaboration::Browser>,
     date: Option<(Id, libraline_core::access::Schedule)>,
@@ -177,6 +180,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    autosave: bool,
     recents: home::Recents,
     prefs: home::Preferences,
     repo_evidence: bool,
@@ -269,6 +273,7 @@ impl Desktop {
             assets: Default::default(),
             prune: false,
             workspace: Workspace::default(),
+            autosave: false,
             tabs: vec![],
             tab: 0,
             side: 0,
@@ -313,6 +318,10 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.disk.store.is_none() && self.field.as_ref().is_some_and(|f| f.settings.is_some()) {
+            w.focus(&self.nav_focus, cx);
+            return;
+        }
         if self.daily.more.is_some() {
             w.focus(&self.nav_focus, cx);
             return;
@@ -356,6 +365,14 @@ impl Desktop {
         initial: Document,
         cx: &mut Context<Self>,
     ) -> Entity<RichDocumentView> {
+        self.styled_editor(initial, false, cx)
+    }
+    fn styled_editor(
+        &self,
+        initial: Document,
+        title: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<RichDocumentView> {
         let font = self.font;
         cx.new(move |cx| {
             let mut sheet = gpui_rich::model::style::StyleSheet::default();
@@ -364,8 +381,14 @@ impl Desktop {
                 .get_mut(&gpui_rich::model::style::StyleId::NORMAL)
                 .unwrap();
             normal.text = InlineStyle::default()
-                .with_font_size(10.5)
+                .with_font_size(if title { 27. } else { 10.5 })
                 .with_font_family(font.family);
+            if title {
+                normal.text.weight = Some(gpui_rich::model::style::FontWeight(500));
+                normal.line_height = gpui_rich::model::style::LineHeight::ExactPt(33.75);
+                normal.space_after_pt = 0.;
+                normal.space_before_pt = 0.;
+            }
             let config = ViewConfig::default()
                 .with_policy(InteractionPolicy::editable())
                 .with_open_external_links(false)
@@ -741,7 +764,7 @@ impl Desktop {
         if !matches!(op, Op::Delegate(_)) {
             self.delegation = None;
         }
-        if !matches!(op, Op::DiscardAll | Op::SaveDirty) {
+        if !matches!(op, Op::DiscardAll) {
             self.disk.confirm = None;
         }
         if !matches!(op, Op::Choose(_)) {
@@ -818,7 +841,7 @@ impl Desktop {
             if f.switcher.is_some() {
                 return self.switcher_action(op, w, cx);
             }
-            if f.settings {
+            if f.settings.is_some() {
                 return self.settings(op, w, cx);
             }
             // A delayed file picker from an ordinary pane must never target its
@@ -862,7 +885,7 @@ impl Desktop {
                     if search.composing || name.is_empty() || name.chars().any(char::is_control) {
                         return Err(Error::Range);
                     }
-                    if self.workspace.documents().any(|d| d.title == name) {
+                    if self.workspace.documents().any(|d| d.title.trim() == name) {
                         return Err(Error::Duplicate);
                     }
                     self.create_named(name, w, cx)?;
@@ -879,6 +902,9 @@ impl Desktop {
             match op {
                 Cancel => self.field = None,
                 Apply | Enter => {
+                    if f.title && f.view.read(cx).document().blocks().len() != 1 {
+                        return Err(Error::Range);
+                    }
                     let value = text(&f.view.read(cx).document().blocks()[0]);
                     let edit = if let Some(detail) = &f.detail {
                         detail.edit(value, self.workspace.session(self.active().id)?.doc())?
@@ -901,16 +927,14 @@ impl Desktop {
                         if value.trim().is_empty() {
                             return Err(Error::Range);
                         }
-                        self.daily
-                            .ordinary(&self.workspace.session(self.active().id)?.doc().title)?;
-                        self.daily.ordinary(value)?;
-                        if self.workspace.documents().any(|d| {
-                            d.title == value.trim()
-                                && d.id
-                                    != self.workspace.session(self.active().id).unwrap().doc().id
-                        }) {
-                            return Err(Error::Duplicate);
+                        let current = self.workspace.session(self.active().id)?.doc();
+                        if current.title == value && current.revision == f.revision {
+                            self.field = None;
+                            return Ok(());
                         }
+                        self.daily.ordinary(&current.title)?;
+                        self.daily.ordinary(value.trim())?;
+                        self.check_rename(current.id, value)?;
                         Edit::Rename(value.trim().into())
                     };
                     let result = self
@@ -992,7 +1016,7 @@ impl Desktop {
             op,
             Workspaces | Settings | Star | Tools | Sidebar | Overview
         ) {
-            if self.disk.store.is_none()
+            if (self.disk.store.is_none() && !matches!(op, Settings))
                 || self.disk.choosing
                 || self.active().marked
                 || self.repository.is_some()
@@ -1001,13 +1025,7 @@ impl Desktop {
             }
             match op {
                 Workspaces => self.show_switcher(w, cx),
-                Settings => {
-                    if self.calendar.visible {
-                        self.calendar.visible = false;
-                    }
-                    self.show_field(None, None, self.prefs.name.clone(), cx);
-                    self.field.as_mut().unwrap().settings = true;
-                }
+                Settings => self.show_settings(cx),
                 Star => {
                     if self.daily.unbound() || self.calendar.visible {
                         return Err(Error::Missing);
@@ -1051,7 +1069,7 @@ impl Desktop {
                 Show(i) if i == self.tab && self.daily.bound.is_some() => {
                     return self.push_stream();
                 }
-                New | Show(_) | SaveDirty => self.daily.leave(),
+                New | Show(_) => self.daily.leave(),
                 OpenWorkspace | CreateWorkspace | CancelExit | DiscardAll | Restore | Upgrade
                 | UpgradeEvidence | Backup => (),
                 Search => return self.start_search(w, cx),
@@ -1114,7 +1132,6 @@ impl Desktop {
                         return Ok(());
                     }
                 }
-                SaveDirty => self.calendar.visible = false,
                 OpenWorkspace | CreateWorkspace | Restore | Upgrade | UpgradeEvidence
                 | CancelExit | DiscardAll => (),
                 _ => return Err(Error::Stale),
@@ -1125,8 +1142,8 @@ impl Desktop {
                 return Err(Error::Composing);
             }
             let name = (self.tabs.len() + 1..)
-                .map(|n| format!("未命名 {n}"))
-                .find(|title| !self.workspace.documents().any(|d| d.title == *title))
+                .map(|n| format!("{} {n}", tr(cx, "Untitled", "未命名")))
+                .find(|title| !self.workspace.documents().any(|d| d.title.trim() == *title))
                 .unwrap();
             return self.create_named(name, w, cx);
         }
@@ -1183,9 +1200,9 @@ impl Desktop {
         match op {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
-            | Settings | Star | Tools | BrowseDay(_) | Sidebar | Overview | Graph(_) | PickDay
-            | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays
-            | JumpFocus | Diary | Visit(..) | Resume => {
+            | Settings | SetLanguage(_) | Star | Tools | BrowseDay(_) | Sidebar | Overview
+            | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_)
+            | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),
@@ -1239,20 +1256,17 @@ impl Desktop {
             }
             New => unreachable!(),
             Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
-            Execute(_) | LiteralSlash(_) | CommandPage(_) => return Err(Error::Stale),
+            Execute(_) | InsertTrigger(_) | CommandPage(_) => return Err(Error::Stale),
             Search => return self.start_search(w, cx),
             SearchPage(_) | Found(_) => return Err(Error::Stale),
             Choose(i) if self.is_day_choice(i) => return self.choose_day_link(w, cx),
             Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
                 return self.links(op, cx);
             }
-            Save | SaveDirty => {
-                if let Err(e) = if matches!(op, Save) {
-                    self.save_active(w, cx)
-                } else {
-                    self.save_dirty(w, cx)
-                } {
-                    self.status = format!("未保存 · {e:#}")
+            Save => {
+                if let Err(e) = self.save_active(w, cx) {
+                    let doc = self.workspace.session(self.active().id)?.doc().id;
+                    self.save_hint(doc, format!("未保存 · {e:#}"));
                 }
             }
             Export | Backup | Restore | Upgrade | UpgradeEvidence => self.exchange(op, w, cx),
@@ -1381,7 +1395,11 @@ impl Desktop {
                 } else {
                     d.title.clone()
                 };
-                self.show_field(source, None, value, cx);
+                if source.is_none() {
+                    self.show_title(value, cx);
+                } else {
+                    self.show_field(source, None, value, cx);
+                }
             }
             Apply | Cancel => {}
             Undo | Redo => {
@@ -1390,15 +1408,7 @@ impl Desktop {
                 {
                     self.daily.ordinary(title)?;
                     self.daily.ordinary(&d.title)?;
-                }
-                if let Some(title) = session.history_title(matches!(op, Undo))
-                    && title != d.title
-                    && self
-                        .workspace
-                        .documents()
-                        .any(|other| other.id != d.id && other.title == title)
-                {
-                    return Err(Error::Duplicate);
+                    self.check_rename(d.id, title)?;
                 }
                 self.workspace.history_step(id, rev, matches!(op, Undo))?;
                 self.tabs[self.tab][self.side].typing = None;
@@ -1670,6 +1680,7 @@ fn main() {
                     }
                     desktop.start_calendar(w, cx);
                     desktop.start_home(w, cx);
+                    desktop.start_autosave(w, cx);
                     desktop
                 })
             },

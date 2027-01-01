@@ -15,16 +15,190 @@ pub enum Intent {
 #[derive(Default)]
 pub struct Disk {
     pub(super) publishing: bool,
+    pub(super) automatic: Option<Id>,
+    placeholder: Option<Id>,
+    // Drafts created before the first directory choice have no consent to join
+    // the new graph until the user explicitly saves each one.
+    unbound: std::collections::BTreeSet<Id>,
+    // Use acknowledged names, never the current UI title, to order renames.
+    owners: BTreeMap<String, Id>,
+    in_flight_names: BTreeMap<Id, String>,
+    save_hint: Option<(Id, String)>,
+    waiting: BTreeMap<Id, (u64, u8)>,
+    drain: Option<(Intent, Vec<(Id, u64)>)>,
+
     pub store: Option<std::sync::Arc<Store>>,
     pub path: PathBuf,
     pub pending: BTreeMap<Id, Id>,
-    // Display only. Never used to decide whether to submit or acknowledge.
+    // A failed write needs explicit retry. It cannot acknowledge a revision.
     pub failed: std::collections::BTreeSet<Id>,
     pub uncertain: std::collections::BTreeSet<Id>,
     pub confirm: Option<Intent>,
     pub choosing: bool,
 }
 impl Desktop {
+    pub(super) fn save_hint(&mut self, doc: Id, message: String) {
+        self.disk.save_hint = Some((doc, message.clone()));
+        self.status = message;
+    }
+
+    fn owns_save_hint(&self, doc: Id) -> bool {
+        self.disk
+            .save_hint
+            .as_ref()
+            .is_some_and(|(owner, msg)| *owner == doc && self.status == *msg)
+    }
+
+    pub(super) fn check_rename(&self, id: Id, title: &str) -> Result<()> {
+        let title = title.trim();
+        if self
+            .workspace
+            .documents()
+            .any(|d| d.id != id && d.title.trim() == title)
+        {
+            return Err(Error::Duplicate);
+        }
+        // Refuse only the edge that would complete a cycle. Both outcomes
+        // of an in-flight write must leave a legal serial save order.
+        let mut todo = vec![(id, title)];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some((from, name)) = todo.pop() {
+            for owner in self.disk.owners.get(name).copied().into_iter().chain(
+                self.disk
+                    .in_flight_names
+                    .iter()
+                    .filter(|(_, n)| n.as_str() == name)
+                    .map(|(k, _)| *k),
+            ) {
+                if owner == from {
+                    continue;
+                }
+                if owner == id {
+                    return Err(Error::Duplicate);
+                }
+                if seen.insert(owner)
+                    && let Some(doc) = self.workspace.documents().find(|d| d.id == owner)
+                {
+                    todo.push((owner, doc.title.trim()));
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn needs_binding(&self, id: Id) -> bool {
+        self.disk.unbound.contains(&id)
+    }
+    // The initial blank pane is a navigation aid.
+    pub(super) fn unsaved(&self, view: ViewId) -> bool {
+        self.workspace.session(view).is_ok_and(|s| {
+            s.dirty() && !(Some(s.doc().id) == self.disk.placeholder && s.doc().revision == 1)
+        })
+    }
+    pub(super) fn start_autosave(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.autosave = true;
+        cx.observe_window_activation(w, |h, w, c| {
+            if !w.is_window_active() {
+                h.finish_title(w, c);
+                h.autosave_tick(true, w, c);
+            }
+        })
+        .detach();
+        cx.spawn_in(w, async move |weak, c| {
+            loop {
+                c.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                if weak
+                    .update_in(c, |h, w, c| h.autosave_tick(false, w, c))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    pub(super) fn autosave_tick(&mut self, flush: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.disk.store.is_none()
+            || self.disk.choosing
+            || self.disk.confirm.is_some()
+            || self.disk.publishing
+        {
+            return;
+        }
+        if let Some((_, before)) = &self.disk.drain
+            && (self.field.is_some()
+                || self.daily.composing
+                || self.tabs.iter().flatten().any(|p| p.marked)
+                || *before != self.revisions())
+        {
+            self.disk.drain = None;
+        }
+        if !self.disk.pending.is_empty() {
+            return;
+        }
+        let mut next = None;
+        let mut dirty = false;
+        for tab in &self.tabs {
+            let view = tab[0].id;
+            let Ok(session) = self.workspace.session(view) else {
+                continue;
+            };
+            let d = session.doc();
+            if !self.unsaved(view) {
+                self.disk.waiting.remove(&d.id);
+                continue;
+            }
+            dirty = true;
+            if self.disk.unbound.contains(&d.id)
+                || self
+                    .disk
+                    .owners
+                    .get(d.title.trim())
+                    .is_some_and(|owner| *owner != d.id)
+                || self.disk.store.as_ref().is_some_and(|s| s.stopped())
+                || self.disk.failed.contains(&d.id)
+                || self.disk.uncertain.contains(&d.id)
+                || tab.iter().any(|p| p.marked)
+                || (self.daily.bound == Some(d.id) && (self.daily.composing || self.daily.retained))
+            {
+                continue;
+            }
+            // Wait for a quiet interval, with a bounded delay for continuous typing.
+            let (prev, age) = self.disk.waiting.entry(d.id).or_insert((d.revision, 0));
+            let ready = flush
+                || self.disk.drain.is_some()
+                || *age >= 8
+                || (*age > 0 && *prev == d.revision);
+            *prev = d.revision;
+            *age = age.saturating_add(1);
+            if ready && next.is_none_or(|(_, _, old)| old < *age) {
+                next = Some((view, d.id, *age));
+            }
+        }
+        if let Some((view, doc, _)) = next {
+            self.disk.waiting.remove(&doc);
+            if let Err(e) = self.submit_page(view, true, cx) {
+                self.disk.failed.insert(doc);
+                self.status = format!(
+                    "{} · {e:#}",
+                    tr(
+                        cx,
+                        "Autosave failed. Draft retained. Retry with ⌘S",
+                        "自动保存失败，草稿已保留，按 ⌘S 重试"
+                    )
+                );
+            }
+            cx.notify();
+        } else if let Some((action, _)) = self.disk.drain.take() {
+            if dirty {
+                self.disk.confirm = Some(action);
+                cx.notify();
+            } else {
+                self.intent(action, false, w, cx);
+            }
+        }
+    }
     fn revisions(&self) -> Vec<(Id, u64)> {
         self.workspace
             .documents()
@@ -40,15 +214,13 @@ impl Desktop {
             || !self.disk.pending.is_empty()
     }
     fn dirty_tab(&self) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|tab| self.workspace.session(tab[0].id).unwrap().dirty())
+        self.tabs.iter().position(|tab| self.unsaved(tab[0].id))
     }
     pub(super) fn pristine(&self) -> bool {
         self.tabs.len() == 1
             && self.workspace.session(self.active().id).is_ok_and(|s| {
                 s.saved_revision().is_none()
-                    && s.doc().title == "未命名 1"
+                    && matches!(s.doc().title.as_str(), "未命名 1" | "Untitled 1")
                     && s.doc().revision == 1
                     && s.doc().blocks.len() == 1
                     && s.doc().blocks[0].content == Content::default()
@@ -64,11 +236,12 @@ impl Desktop {
     // Searching graphs and viewing an unchanged name have no edits to protect.
     // A pending rename or IME composition must still be resolved explicitly.
     fn dismiss_transient_ui_for_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.finish_title(w, cx);
         if self.daily.more.take().is_some() {
             self.focus(w, cx);
         }
         let Some(f) = &self.field else { return };
-        if f.switcher.is_none() && f.overview.is_none() && !f.settings {
+        if f.switcher.is_none() && f.overview.is_none() && f.settings.is_none() {
             return;
         }
         if f.view
@@ -77,9 +250,12 @@ impl Desktop {
         {
             return;
         }
-        if f.settings {
+        if let Some(lang) = f.settings {
             let blocks = f.view.read(cx).document().blocks();
-            if blocks.len() != 1 || text(&blocks[0]) != self.prefs.name {
+            if lang != locale::choice(cx)
+                || blocks.len() != 1
+                || text(&blocks[0]) != self.prefs.name
+            {
                 return;
             }
         }
@@ -103,12 +279,39 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A repeat shortcut while a confirmation is visible must not arm
+        // another deferred transition behind the modal.
+        self.disk.drain = None;
+        if !discard && self.disk.confirm.is_some() {
+            return;
+        }
         if action == Intent::Quit {
             self.dismiss_transient_ui_for_exit(w, cx);
         }
+        if self.autosave
+            && self.disk.store.is_some()
+            && !discard
+            && action != Intent::FirstSave
+            && !self.disk.choosing
+            && !self.disk.publishing
+            && self.field.is_none()
+            && !self.daily.composing
+            && !self.daily.retained
+            && !self.tabs.iter().flatten().any(|p| p.marked)
+            && (!self.disk.pending.is_empty() || self.dirty_tab().is_some())
+        {
+            self.disk.drain = Some((action, self.revisions()));
+            self.autosave_tick(true, w, cx);
+            return;
+        }
         if self.blocked() {
-            self.status = if self.field.as_ref().is_some_and(|f| f.settings) {
-                "请按回车保存工作区名称，或按 Esc 取消改名后退出".into()
+            self.status = if self.field.as_ref().is_some_and(|f| f.settings.is_some()) {
+                tr(
+                    cx,
+                    "Press Enter to save settings or Esc to cancel before quitting",
+                    "退出前请按回车保存设置，或按 Esc 取消",
+                )
+                .into()
             } else {
                 "请先完成输入、选择或在途保存".into()
             };
@@ -194,6 +397,13 @@ impl Desktop {
                         if action == Intent::FirstSave {
                             h.prefs = home::Preferences::load(&path);
                             h.recents.remember(&path, &h.prefs.name);
+                            let current = h.workspace.session(h.active().id)?.doc().id;
+                            h.disk.unbound = h
+                                .workspace
+                                .documents()
+                                .map(|d| d.id)
+                                .filter(|id| *id != current)
+                                .collect();
                             h.disk.path = path;
                             h.disk.store = Some(store.into());
                             h.watch_collaboration(cx);
@@ -221,6 +431,11 @@ impl Desktop {
     ) -> Fallible<()> {
         ensure!(!self.blocked(), "仍有未完成的操作");
         let snapshot = store.snapshot()?;
+        let owners = snapshot
+            .docs
+            .values()
+            .map(|d| (d.title.trim().to_owned(), d.id))
+            .collect();
         let workspace = snapshot.hydrate()?;
         let mut assets = Assets::default();
         for bytes in snapshot.images.into_values() {
@@ -229,8 +444,10 @@ impl Desktop {
         let ids: Vec<_> = workspace.documents().map(|d| d.id).collect();
         // Allocate the first empty draft before replacing the current workspace.
         let mut workspace = workspace;
+        let mut placeholder = None;
         if ids.is_empty() {
-            let doc = workspace.create("未命名 1")?;
+            let doc = workspace.create(tr(cx, "Untitled 1", "未命名 1"))?;
+            placeholder = Some(doc);
             let v = workspace.open(doc)?;
             workspace.edit(
                 v,
@@ -261,6 +478,8 @@ impl Desktop {
         self.recents.remember(&path, &self.prefs.name);
         self.disk = Disk {
             store: Some(store.into()),
+            placeholder,
+            owners,
             path,
             ..Default::default()
         };
@@ -278,16 +497,6 @@ impl Desktop {
         }
         self.sync(cx);
         self.focus(w, cx);
-        Ok(())
-    }
-    pub fn save_dirty(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Fallible<()> {
-        self.disk.confirm = None;
-        if let Some(i) = self.dirty_tab() {
-            self.tab = i;
-            self.side = 0;
-            self.sync(cx);
-            self.save_active(w, cx)?;
-        }
         Ok(())
     }
     fn reconnect(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Fallible<()> {
@@ -323,6 +532,12 @@ impl Desktop {
                         if saved != Some(r.revision) {
                             h.workspace.acknowledge(r.doc, base, r.revision)?;
                         }
+                        let snapshot = h.disk.store.as_ref().context("工作区未连接")?.snapshot()?;
+                        h.disk.owners = snapshot
+                            .docs
+                            .values()
+                            .map(|d| (d.title.trim().to_owned(), d.id))
+                            .collect();
                         h.disk.failed.remove(&r.doc);
                     }
                     let current = h.workspace.session(h.active().id)?.doc();
@@ -359,23 +574,44 @@ impl Desktop {
         let d = session.doc();
         let doc = d.id;
         if self.disk.pending.contains_key(&doc) {
-            self.status = "已在保存，未重复提交".into();
+            self.save_hint(doc, "已在保存，未重复提交".into());
             return Ok(());
         }
         if !session.dirty() {
             self.disk.failed.remove(&doc);
-            self.status = "已保存".into();
+            self.status.clear();
             return Ok(());
         }
-        let result = self.submit_active(cx);
+        ensure!(
+            self.disk
+                .owners
+                .get(d.title.trim())
+                .is_none_or(|owner| *owner == doc),
+            "请先保存占用此标题的页面或更换标题"
+        );
+        ensure!(
+            !self
+                .disk
+                .in_flight_names
+                .iter()
+                .any(|(owner, name)| *owner != doc && name == d.title.trim()),
+            "此标题仍在写入，请稍后重试"
+        );
+        self.disk.unbound.remove(&doc);
+        let result = self.submit_page(self.active().id, false, cx);
         if result.is_err() {
             self.disk.failed.insert(doc);
         }
         result
     }
-    fn submit_active(&mut self, cx: &mut Context<Self>) -> Fallible<()> {
+    fn submit_page(
+        &mut self,
+        view: ViewId,
+        automatic: bool,
+        cx: &mut Context<Self>,
+    ) -> Fallible<()> {
         let store = self.disk.store.as_ref().context("工作区未连接")?;
-        let session = self.workspace.session(self.active().id)?;
+        let session = self.workspace.session(view)?;
         let d = session.doc();
         let doc = d.id;
         let base = session.saved_revision();
@@ -393,11 +629,20 @@ impl Desktop {
             }
         }
         let request = q.id;
+        drop(images);
+        let submitted_title = d.title.trim().to_owned();
         let mut ticket = store.submit(q)?;
         let store = store.clone();
+        self.disk
+            .in_flight_names
+            .insert(doc, submitted_title.clone());
         self.disk.pending.insert(doc, request);
         self.disk.confirm = None;
-        self.status = "保存中…".into();
+        if automatic {
+            self.disk.automatic = Some(doc);
+        } else {
+            self.save_hint(doc, "保存中…".into());
+        }
         cx.spawn(async move |weak, cx| {
             loop {
                 // Confirmation can read redb and hash a large image payload.
@@ -418,6 +663,10 @@ impl Desktop {
                     if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
                         h.finished(doc, request, base, outcome);
+                        if !h.disk.failed.contains(&doc) {
+                            h.disk.owners.retain(|_, owner| *owner != doc);
+                            h.disk.owners.insert(submitted_title.clone(), doc);
+                        }
                         if h.calendar.visible && h.refresh_agenda().is_err() {
                             h.board.current = None;
                             h.board.queued = None;
@@ -436,7 +685,11 @@ impl Desktop {
                         return true;
                     }
                     if ticket.overdue() && h.disk.uncertain.insert(doc) {
-                        h.status = format!("结果待确认 · {request} · 已保留草稿");
+                        // An automatic write may outlive the UI that started it.
+                        // Keep intervening feedback (e.g. Settings validation).
+                        if h.owns_save_hint(doc) || h.status.is_empty() {
+                            h.save_hint(doc, format!("结果待确认 · {request} · 已保留草稿"));
+                        }
                         cx.notify();
                     }
                     false
@@ -460,7 +713,11 @@ impl Desktop {
         if self.disk.pending.get(&doc) != Some(&request) {
             return;
         }
+        self.disk.in_flight_names.remove(&doc);
         self.disk.pending.remove(&doc);
+        if self.disk.automatic == Some(doc) {
+            self.disk.automatic = None;
+        }
         let name = self
             .workspace
             .documents()
@@ -477,18 +734,23 @@ impl Desktop {
             self.workspace.acknowledge(doc, base, r.revision)?;
             Ok(r.revision)
         });
-        if outcome.is_ok() {
+        let Err(e) = outcome else {
             self.disk.failed.remove(&doc);
-        } else {
-            self.disk.failed.insert(doc);
-        }
-        self.status = match outcome {
-            Ok(rev) => format!("{name} · 已保存 r{rev}"),
-            Err(_) if self.disk.store.as_ref().is_some_and(|s| s.stopped()) => {
-                format!("{name} · 写入故障，草稿保留。恢复磁盘空间或权限后按 ⌘S 核对并重试")
+            // The live document may already have a new revision or title.
+            // Let the active session's indicator report whether it is clean.
+            if self.owns_save_hint(doc) {
+                self.disk.save_hint = None;
+                self.status.clear();
             }
-            Err(e) => format!("{name} · 保存失败，草稿保留 · {e:#}"),
-        }
+            return;
+        };
+        self.disk.failed.insert(doc);
+        let message = if self.disk.store.as_ref().is_some_and(|s| s.stopped()) {
+            format!("{name} · 写入故障，草稿保留。恢复磁盘空间或权限后按 ⌘S 核对并重试")
+        } else {
+            format!("{name} · 保存失败，草稿保留 · {e:#}")
+        };
+        self.save_hint(doc, message);
     }
 }
 

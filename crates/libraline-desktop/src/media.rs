@@ -163,13 +163,40 @@ impl Desktop {
         margins: (f32, f32),
         cx: &mut Context<Self>,
     ) {
+        self.make_field(source, detail, value, margins, false, cx);
+    }
+    pub(super) fn show_title(&mut self, value: String, cx: &mut Context<Self>) {
+        self.make_field(None, None, value, (0., 0.), true, cx);
+    }
+    pub(super) fn finish_title(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = self.field.as_ref().filter(|f| f.title)
+            && f.view
+                .update(cx, |v, c| v.marked_text_range(w, c))
+                .is_none()
+        {
+            self.act(Op::Apply, w, cx);
+        }
+    }
+    fn make_field(
+        &mut self,
+        source: Option<Id>,
+        detail: Option<Target>,
+        value: String,
+        margins: (f32, f32),
+        title: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut doc = Document::new();
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
         doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(margins.0, margins.1);
         let mut body = InlineContent::empty();
         body.push_text(&value, InlineStyle::default());
         let local = doc.add_paragraph(body, Default::default());
-        let view = editor(doc, cx);
+        let view = if title {
+            self.styled_editor(doc, true, cx)
+        } else {
+            editor(doc, cx)
+        };
         let sel = DocumentSelection::Text {
             anchor: DocPos::top_level(local, 0),
             focus: DocPos::top_level(local, value.len()),
@@ -181,9 +208,10 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            title,
             overview: None,
             switcher: None,
-            settings: false,
+            settings: None,
             excerpt: None,
             memory: None,
             date: None,

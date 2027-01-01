@@ -81,12 +81,12 @@ fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -
         .h(px(34.))
         .hover(|s| s.bg(rgb(0x253540)).text_color(rgb(0xd5e3ed)))
         .child(div().w(px(25.)).child(symbol(icon, 0x849eae)))
-        .child(label)
+        .child(locale::label(cx, label))
         .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
 }
 
 impl Desktop {
-    pub(super) fn sidebar_visible(&self, width: f32) -> bool {
+    pub(crate) fn sidebar_visible(&self, width: f32) -> bool {
         self.disk.store.is_some()
             && !self.prefs.collapsed
             && self.nav.is_none()
@@ -140,7 +140,7 @@ impl Desktop {
                     .hover(|s| s.bg(rgb(0xf6f9fa)))
                     .on_click(cx.listener(|h, _, w, c| h.act(Search, w, c)))
                     .child(symbol("search", 0x526575))
-                    .child("Find or Create Page"),
+                    .child(locale::label(cx, "Find or Create Page")),
             )
             .when(self.sidebar_visible(width), |s| {
                 s.child(tool("日历", "▦", PickDay, cx))
@@ -246,7 +246,7 @@ impl Desktop {
                     .hover(|s| s.bg(rgb(0x253540)))
                     .on_click(cx.listener(|h, _, w, c| h.toggle_nav(w, c)))
                     .child(div().w(px(25.)).child("≡"))
-                    .child("All Pages"),
+                    .child(locale::label(cx, "All Pages")),
             )
             .child(div().mx_3().my_2().h(px(1.)).bg(rgb(0x394b59)))
             .child(
@@ -257,7 +257,7 @@ impl Desktop {
                     .px_3()
                     .text_xs()
                     .font_weight(gpui_kit::FontWeight::BOLD)
-                    .child("★    SHORTCUTS")
+                    .child(locale::label(cx, "★    SHORTCUTS"))
                     .child(div().flex_1())
                     .when(!self.daily.unbound() && !self.calendar.visible, |s| {
                         let added = self
@@ -390,7 +390,7 @@ fn workspace_action(label: &'static str, op: Op, cx: &Context<Desktop>) -> impl 
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
         })
         .hover(|s| s.bg(rgb(0xe5eff5)))
-        .child(label)
+        .child(locale::label(cx, label))
         .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
 }
 
@@ -417,7 +417,13 @@ impl Desktop {
                 (f32::from(w.viewport_size().height) - 230.).clamp(52., 246.)
             ));
         if hits.is_empty() {
-            list = list.child(div().px_2().py_1().text_sm().child("No matching graphs"))
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .child(locale::label(cx, "No matching graphs")),
+            )
         }
         for (pos, &index) in hits.iter().enumerate() {
             let (path, name) = &self.recents.entries[index];
@@ -506,7 +512,7 @@ impl Desktop {
                     .text_xs()
                     .text_color(rgb(0x697e8d))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child("LOCAL GRAPHS"),
+                    .child(locale::label(cx, "LOCAL GRAPHS")),
             )
             .child(list)
             .child(div().my_2().h(px(1.)).bg(rgb(0xe3e9ed)))
@@ -632,7 +638,7 @@ impl Desktop {
                     .when(i == index, |s| s.bg(rgb(0xf0f5f8)))
                     .hover(|s| s.bg(rgb(0xe0ecf4)))
                     .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
-                    .child(label),
+                    .child(locale::label(cx, label)),
             );
         }
         overlay(body, popup, Op::Tools, cx)

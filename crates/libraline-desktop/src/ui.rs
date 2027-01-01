@@ -1,4 +1,5 @@
 pub(super) mod overview;
+mod settings;
 mod sidebar;
 use super::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -75,18 +76,16 @@ impl Desktop {
     pub(super) fn safety_bars(&self, mut root: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
         use Op::*;
         if self.disk.confirm.is_some() {
-            let dirty = self
-                .tabs
-                .iter()
-                .filter(|t| self.workspace.session(t[0].id).unwrap().dirty())
-                .count();
+            let dirty = self.tabs.iter().filter(|t| self.unsaved(t[0].id)).count();
             root = root.child(
                 bar()
                     .id("exit-choices")
                     .overflow_x_scroll()
                     .bg(rgb(0xfff6dc))
-                    .child(format!("未保存 {dirty} 份"))
-                    .child(button("保存一份并留在此处", SaveDirty, true, cx))
+                    .child(format!(
+                        "{dirty} {}",
+                        tr(cx, "unsaved documents", "份未保存")
+                    ))
                     .child(button("放弃全部并继续", DiscardAll, false, cx))
                     .child(button("取消 Esc", CancelExit, false, cx)),
             );
@@ -250,7 +249,11 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if cmd && key == "," && shift && self.field.is_none() && self.disk.store.is_some() {
+        if cmd
+            && ((key == "," && shift) || key == "<")
+            && self.nav.is_none()
+            && self.field.is_none()
+        {
             self.act(Op::Settings, w, cx);
             cx.stop_propagation();
             return;
@@ -416,7 +419,11 @@ impl Desktop {
                         && !k.modifiers.control
                         && f.palette.as_ref().is_some_and(|m| m.escape_armed) =>
                 {
-                    self.act(Op::LiteralSlash(if key == "/" { "/" } else { "／" }), w, cx)
+                    self.act(
+                        Op::InsertTrigger(if key == "/" { "/" } else { "／" }),
+                        w,
+                        cx,
+                    )
                 }
                 (false, "backspace") if f.palette.as_ref().is_some_and(|m| m.query.is_empty()) => {
                     self.act(Op::Cancel, w, cx)
@@ -425,6 +432,12 @@ impl Desktop {
                     self.cycle_menu(key == "down", cx)
                 }
                 (false, "escape") => self.act(Op::Cancel, w, cx),
+                (true, "s") if f.title => {
+                    self.finish_title(w, cx);
+                    if self.field.is_none() {
+                        self.act(Op::Save, w, cx);
+                    }
+                }
                 (_, "enter") => self.act(Op::Apply, w, cx),
                 (true, "v") => {
                     if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -608,7 +621,7 @@ pub(super) fn button(
         .text_sm()
         .hover(|s| s.bg(rgb(0xe0e9ef)))
         .on_click(cx.listener(move |this, _, w, cx| this.act(op, w, cx)))
-        .child(label)
+        .child(locale::label(cx, &label).to_owned())
 }
 pub(super) fn bar() -> gpui_kit::Div {
     div()
@@ -621,25 +634,41 @@ pub(super) fn bar() -> gpui_kit::Div {
 }
 impl Desktop {
     // AppKit also updates the Window menu. Publish only the final title for this frame.
-    pub(super) fn sync_title(&mut self, publish: impl FnOnce(&str)) {
+    pub(super) fn sync_title(&mut self, zh: bool, publish: impl FnOnce(&str)) {
         let title = if self.calendar.visible {
-            "今天 — LibraLine".to_owned()
+            if zh {
+                "今天 — LibraLine"
+            } else {
+                "Today — LibraLine"
+            }
+            .to_owned()
         } else if let Some(key) = self.daily.current {
             let composing = self.daily.composing || self.active().marked;
             format!(
-                "每日日记 · {} — LibraLine{}",
+                "{} · {} — LibraLine{}",
+                if zh { "每日日记" } else { "Daily Notes" },
                 key.1,
-                if composing { " · 拼音" } else { "" }
+                if composing {
+                    if zh { " · 拼音" } else { " · IME" }
+                } else {
+                    ""
+                }
             )
         } else {
             let pane = self.active();
             let doc = self.workspace.session(pane.id).unwrap().doc();
             format!(
-                "{} — LibraLine · r{} · {} 栏{}",
+                "{} — LibraLine · r{} · {}{}{}{}",
                 doc.title,
                 doc.revision,
+                if zh { "" } else { "Pane " },
                 self.side + 1,
-                if pane.marked { " · 拼音" } else { "" }
+                if zh { " 栏" } else { "" },
+                if pane.marked {
+                    if zh { " · 拼音" } else { " · IME" }
+                } else {
+                    ""
+                }
             )
         };
         if self.last_title != title {
@@ -658,7 +687,7 @@ impl Render for Desktop {
             self.board.flush();
         }
         self.prune_repository();
-        self.sync_title(|title| w.set_window_title(title));
+        self.sync_title(locale::zh(cx), |title| w.set_window_title(title));
         if let Some(f) = &self.field
             && let Some(map) = &f.overview
         {
@@ -739,9 +768,9 @@ impl Render for Desktop {
                     .cursor_pointer()
                     .on_click(cx.listener(|h, _, w, cx| h.act(Search, w, cx)))
                     .child(if width >= 640. {
-                        "⌕  查找文档或块   ⌘F"
+                        tr(cx, "⌕  Find a page   ⌘F", "⌕  查找文档或块   ⌘F")
                     } else {
-                        "查找"
+                        tr(cx, "Find", "查找")
                     }),
             )
             .child(button("新建", New, false, cx))
@@ -801,6 +830,20 @@ impl Render for Desktop {
                     h.cycle_menu(false, cx)
                 }
             }))
+            .capture_action(
+                cx.listener(|h, _: &gpui_rich::gpui::view::PageDown, w, cx| {
+                    if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
+                        cx.stop_propagation();
+                        h.act(Op::CommandPage(true), w, cx);
+                    }
+                }),
+            )
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::PageUp, w, cx| {
+                if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
+                    cx.stop_propagation();
+                    h.act(Op::CommandPage(false), w, cx);
+                }
+            }))
             .capture_action(cx.listener(Self::backspace))
             .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Indent, w, cx| {
@@ -842,41 +885,43 @@ impl Render for Desktop {
                     .child(preview.clone()),
             );
         }
-        if let Some(f) = self
-            .field
-            .as_ref()
-            .filter(|f| f.palette.is_none() && f.switcher.is_none())
-        {
+        if let Some(f) = self.field.as_ref().filter(|f| {
+            !f.title && f.settings.is_none() && f.palette.is_none() && f.switcher.is_none()
+        }) {
             root = root.child(
                 bar()
-                    .child(if f.settings {
-                        "Settings · 工作区名称"
-                    } else if let Some(browser) = &f.memory {
-                        browser.label()
-                    } else if self.daily.picker.is_some() {
-                        "跳转日期 · YYYY-MM-DD"
-                    } else if f.date.is_some() {
-                        "日期 YYYY-MM-DD · 留空取消安排"
-                    } else if let Some(r) = &f.review {
-                        r.label()
-                    } else if f.search.is_some() {
-                        "搜索工作区"
-                    } else if let Some(form) = self.daily.form {
-                        match form {
-                            Source => "类别 | 标签 | 位置",
-                            Formula => "公式源码 · LaTeX",
-                            Image => "图片替代文本",
-                            _ => "标签 | https://…",
-                        }
-                    } else if let Some(detail) = &f.detail {
-                        detail.label()
-                    } else if f.excerpt.is_some() {
-                        "资料行号 · 首行-末行 · 回车预览，再次确认保存"
-                    } else if f.source.is_some() {
-                        "类型 | 标签 | 定位符"
-                    } else {
-                        "文档标题"
-                    })
+                    .child(
+                        locale::label(
+                            cx,
+                            if let Some(browser) = &f.memory {
+                                browser.label()
+                            } else if self.daily.picker.is_some() {
+                                "跳转日期 · YYYY-MM-DD"
+                            } else if f.date.is_some() {
+                                "日期 YYYY-MM-DD · 留空取消安排"
+                            } else if let Some(r) = &f.review {
+                                r.label()
+                            } else if f.search.is_some() {
+                                "搜索工作区"
+                            } else if let Some(form) = self.daily.form {
+                                match form {
+                                    Source => "类别 | 标签 | 位置",
+                                    Formula => "公式源码 · LaTeX",
+                                    Image => "图片替代文本",
+                                    _ => "标签 | https://…",
+                                }
+                            } else if let Some(detail) = &f.detail {
+                                detail.label()
+                            } else if f.excerpt.is_some() {
+                                "资料行号 · 首行-末行 · 回车预览，再次确认保存"
+                            } else if f.source.is_some() {
+                                "类型 | 标签 | 定位符"
+                            } else {
+                                "文档标题"
+                            },
+                        )
+                        .to_owned(),
+                    )
                     .child(
                         gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(&f.view), false)
                             .flex_1()
@@ -894,9 +939,14 @@ impl Render for Desktop {
                     .px_3()
                     .text_sm()
                     .child(format!(
-                        "{} · {} 项   ↑↓ 选择   ↵ 确定   Esc 取消",
-                        m.heading,
-                        m.len()
+                        "{} · {} {}",
+                        locale::label(cx, m.heading),
+                        m.len(),
+                        tr(
+                            cx,
+                            "results   ↑↓ Select   ↵ Confirm   Esc Cancel",
+                            "项   ↑↓ 选择   ↵ 确定   Esc 取消"
+                        )
                     ));
                 for (i, (_, label, allowed)) in m
                     .items
@@ -949,7 +999,7 @@ impl Render for Desktop {
                 bar()
                     .id("make-day")
                     .overflow_x_scroll()
-                    .child(format!("{} 尚未建页", key.1))
+                    .child(format!("{} · {}", key.1, tr(cx, "No page yet", "尚未建页")))
                     .child(button(
                         if split {
                             "建立草稿并分栏"
@@ -966,11 +1016,16 @@ impl Render for Desktop {
         if let Some(search) = self.field.as_ref().and_then(|f| f.search.as_ref()) {
             let total = search.hits.len();
             let summary = if search.composing {
-                "正在输入".into()
+                locale::label(cx, "正在输入").into()
             } else if search.query.trim().is_empty() {
-                "输入标题或正文片段".into()
+                locale::label(cx, "输入标题或正文片段").into()
             } else if total == 0 {
-                "没有匹配项".into()
+                locale::label(cx, "没有匹配项").into()
+            } else if !locale::zh(cx) {
+                format!(
+                    "{} / {total}    ↑↓ Select   ↵ Open    Esc Cancel",
+                    search.index + 1
+                )
             } else {
                 format!(
                     "第 {} / {total} 项    ↑↓ 选择   ↵ 打开    Esc 取消",
@@ -1041,20 +1096,24 @@ impl Render for Desktop {
             };
             let idle = !hidden
                 && self.daily.unbound()
-                && self.field.is_none()
+                && self.field.as_ref().is_none_or(|f| f.palette.is_some())
                 && (self.status.is_empty() || self.status.starts_with("工作区已打开"));
             root = root.child(stream);
             if !idle {
                 root = root.child(
                     bar()
                         .text_sm()
-                        .child(button(format!("编辑 {}", key.1), JumpFocus, hidden, cx))
+                        .child(button(
+                            format!("{} {}", tr(cx, "Editing", "编辑"), key.1),
+                            JumpFocus,
+                            hidden,
+                            cx,
+                        ))
                         .child(div().flex_1().truncate().child(if hidden {
-                            "已离开编辑位置 · 点击日期跳回".into()
+                            locale::label(cx, "已离开编辑位置 · 点击日期跳回").into()
                         } else {
-                            status
-                        }))
-                        .child(button("保存", Save, false, cx)),
+                            locale::label(cx, &status).to_owned()
+                        })),
                 );
             }
             return self.shell(self.with_commands(root, false, w, cx), dock, w, cx);
@@ -1093,11 +1152,13 @@ impl Render for Desktop {
         if let Some(browser) = self.field.as_ref().and_then(|f| f.memory.as_ref()) {
             root = root.child(browser.panel(self.experimental, cx));
         }
-        if self
-            .field
-            .as_ref()
-            .is_some_and(|f| f.palette.is_none() && f.review.is_none() && f.switcher.is_none())
-        {
+        if self.field.as_ref().is_some_and(|f| {
+            !f.title
+                && f.settings.is_none()
+                && f.palette.is_none()
+                && f.review.is_none()
+                && f.switcher.is_none()
+        }) {
             return self.shell(
                 root.child(bar().text_sm().child(self.status.clone())),
                 dock,
@@ -1417,7 +1478,9 @@ impl Render for Desktop {
             let inset = appearance::inset(if single { width } else { 0. });
             let heading = div()
                 .id(("page-title", i))
-                .keyboard(format!("第 {} 栏 · 重命名", i + 1))
+                .when(!self.field.as_ref().is_some_and(|f| f.title), |s| {
+                    s.keyboard(format!("第 {} 栏 · 重命名", i + 1))
+                })
                 .flex_none()
                 .max_h(px(90.))
                 .mt(px(if single { 36. } else { 12. }))
@@ -1434,7 +1497,45 @@ impl Render for Desktop {
                         h.act(Rename, w, cx);
                     }
                 }))
-                .child(appearance::title().child(d.title.clone()));
+                .when_some(
+                    self.field.as_ref().filter(|f| f.title && i == self.side),
+                    |s, f| {
+                        s.cursor_text()
+                            .on_mouse_down_out(cx.listener(|h, _, w, c| {
+                                h.finish_title(w, c);
+                                if h.field.as_ref().is_some_and(|f| f.title) {
+                                    // GPUI dispatches outside press in capture before the body editor.
+                                    h.focus(w, c);
+                                    c.stop_propagation();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .relative()
+                                    // Keep the measured title height so the body stays under the pointer.
+                                    .child(
+                                        appearance::title()
+                                            .max_h(px(90.))
+                                            .invisible()
+                                            .child(d.title.clone()),
+                                    )
+                                    .child(
+                                        div().absolute().inset_0().child(
+                                            gpui_kit::base::FocusableExt::focus_ring(
+                                                RichEditor::new(&f.view),
+                                                false,
+                                            )
+                                            .size_full(),
+                                        ),
+                                    ),
+                            )
+                    },
+                )
+                .when(
+                    i != self.side || !self.field.as_ref().is_some_and(|f| f.title),
+                    |s| s.child(appearance::title().child(d.title.clone())),
+                );
             #[cfg(test)]
             let heading = heading.debug_selector(|| format!("page-title-{i}"));
             panes = panes.child(
@@ -1501,6 +1602,9 @@ impl Render for Desktop {
         } else {
             "已保存"
         };
+        let indicator = div().text_xs().text_color(rgb(0x768b99));
+        #[cfg(test)]
+        let indicator = indicator.debug_selector(|| state.into());
         let hint = if p.marked {
             "正在组合输入"
         } else if self.status.is_empty() {
@@ -1512,7 +1616,12 @@ impl Render for Desktop {
             bar()
                 .text_sm()
                 .text_color(rgb(0x536879))
-                .child(div().flex_1().truncate().child(hint.to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(locale::label(cx, hint).to_string()),
+                )
                 .when_some(
                     current.and_then(|b| {
                         self.board
@@ -1538,10 +1647,36 @@ impl Render for Desktop {
                     },
                 )
                 .when_some(current.filter(|b| b.depth > 7), |s, b| {
-                    s.child(format!("层级 {}", b.depth + 1))
+                    s.child(format!("{} {}", tr(cx, "Level", "层级"), b.depth + 1))
                 })
-                .child(format!("{} 块", d.blocks.len()))
-                .child(button(state, Save, session.dirty(), cx)),
+                .child(format!(
+                    "{} {}",
+                    d.blocks.len(),
+                    tr(
+                        cx,
+                        if d.blocks.len() == 1 {
+                            "block"
+                        } else {
+                            "blocks"
+                        },
+                        "块"
+                    )
+                ))
+                .child(indicator.child(if state == "保存失败 · 重试" {
+                    tr(cx, "Save failed · Retry with ⌘S", "保存失败 · ⌘S 重试")
+                } else if self.needs_binding(d.id) {
+                    tr(
+                        cx,
+                        "⌘S to add this draft to the graph",
+                        "按 ⌘S 将本草稿加入工作区",
+                    )
+                } else if state == "未保存" && self.unsaved(p.id) {
+                    tr(cx, "Unsaved", "未保存")
+                } else if state == "已保存" || state == "未保存" {
+                    ""
+                } else {
+                    locale::label(cx, state)
+                })),
         );
         self.shell(
             self.with_commands(root, split && !compact, w, cx),
@@ -1565,131 +1700,102 @@ impl Desktop {
         {
             let entries = commands.entries();
             let n = entries.len();
-            let (x, y, width, height) = commands.placement(
-                self.daily
-                    .blank
-                    .as_ref()
-                    .unwrap_or(&self.active().view)
-                    .read(cx),
-                w,
-                cx,
-                n,
-                self.side,
-                paired,
-            );
+            let pos = commands.placement(self, w, cx, n, paired);
             if commands.last.replace(Some(commands.index)) != Some(commands.index) {
-                commands.scroll.scroll_to_item(commands.index % 7);
+                commands.scroll.scroll_to_item(commands.index);
             }
             let list = div().id("commands");
             #[cfg(test)]
             let list = list.debug_selector(|| "palette".into());
             let mut list = list
                 .absolute()
-                .top(px(y))
-                .left(px(x))
-                .w(px(width))
-                .h(px(height))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xe0e5ea))
-                .rounded_lg()
-                .shadow_lg()
-                .occlude()
-                .p_2()
-                .gap_1()
-                .text_sm()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .child("/")
-                        .child(
-                            gpui_kit::base::FocusableExt::focus_ring(
-                                RichEditor::new(&f.view),
-                                false,
-                            )
-                            .flex_1()
-                            .h(px(42.)),
-                        )
-                        .child(button("Esc", Cancel, false, cx)),
-                );
-            let mut rows = div()
-                .id("command-items")
+                .left(px(pos.left))
+                .top(px(pos.top))
+                .w(px(pos.width))
+                .h(px(pos.height))
                 .overflow_y_scroll()
                 .track_scroll(&commands.scroll)
-                .min_h(px(34.))
-                .max_h(px((height - commands::Palette::chrome(n)).max(34.)));
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(0xd6dadd))
+                .shadow_lg()
+                .occlude()
+                .p(px(4.))
+                .text_size(px(14.))
+                .text_color(rgb(0x444444));
             if commands.composing || n == 0 {
-                rows = rows.child(div().p_2().child(if commands.composing {
-                    "正在输入"
+                list = list.child(div().px_2().py_1().child(if commands.composing {
+                    locale::label(cx, "正在输入")
                 } else {
-                    "没有匹配的命令"
+                    locale::label(cx, "没有匹配的命令")
                 }));
             } else {
-                for (i, (label, alias, _)) in entries
-                    .into_iter()
-                    .enumerate()
-                    .skip(commands.index / 7 * 7)
-                    .take(7)
-                {
-                    let selected = i == commands.index;
-                    rows = rows.child(
-                        div()
-                            .id(("cmd", i))
-                            .flex()
+                for (i, (label, _, action)) in entries.into_iter().enumerate() {
+                    let (name, shortcut, icon) = commands::command_row(label, action);
+                    let name = tr(cx, name, label);
+                    let row = div().id(("cmd", i));
+                    #[cfg(test)]
+                    let row = row.debug_selector(move || format!("slash-row-{i}"));
+                    list = list.child(
+                        row.flex()
                             .items_center()
-                            .rounded_md()
-                            .px_3()
-                            .h(px(34.))
+                            .h(px(commands::ROW))
+                            .px(px(6.))
+                            .gap_2()
+                            .rounded_sm()
                             .cursor_pointer()
-                            .when(selected, |s| s.border_l_2().border_color(rgb(0x146955)))
-                            .bg(rgb(if selected { 0xe5f3f0 } else { 0xffffff }))
-                            .hover(|s| s.bg(rgb(0xf0f5f7)))
-                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .when(i == commands.index, |s| s.bg(rgb(0xd5dade)))
+                            .when(i != commands.index, |s| s.hover(|s| s.bg(rgb(0xe8edf0))))
+                            .child(div().flex_1().min_w_0().truncate().child(name))
                             .child(
                                 div()
-                                    .max_w(px(width * 0.43))
-                                    .truncate()
-                                    .text_color(rgb(0x526575))
-                                    .child(alias),
+                                    .text_color(rgb(0x91a0ad))
+                                    .text_size(px(12.))
+                                    .child(shortcut),
                             )
-                            .on_click(cx.listener(move |h, _, w, cx| h.act(Execute(i), w, cx))),
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .flex()
+                                    .justify_center()
+                                    .text_color(rgb(0x8293a2))
+                                    .child(icon),
+                            )
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| {
+                                w.prevent_default()
+                            })
+                            .on_click(cx.listener(move |h, _, w, c| h.act(Execute(i), w, c))),
                     );
                 }
             }
-            list = list.child(rows);
-            if n > 7 && !commands.composing {
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(button("上一页", CommandPage(false), false, cx))
-                        .child(format!("{} / {}", commands.index / 7 + 1, n.div_ceil(7)))
-                        .child(button("下一页", CommandPage(true), false, cx)),
+            let query = div()
+                .absolute()
+                .left(px(pos.input_x))
+                .top(px(pos.input_y))
+                .w(px(pos.input_width))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .occlude()
+                .bg(rgb(0xffffff))
+                .text_size(px(14.))
+                .child("/")
+                .child(
+                    gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(&f.view), false)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full(),
                 );
-            }
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(rgb(0x536879))
-                    .child(format!(
-                        "↑↓ 选择   ↵ 执行   // 输入斜杠    {} / {n}",
-                        if n == 0 { 0 } else { commands.index + 1 }
-                    )),
-            );
             root = root
                 .child(div().absolute().inset_0().occlude().on_mouse_down(
                     gpui_kit::MouseButton::Left,
-                    cx.listener(|h, _, w, cx| h.act(Cancel, w, cx)),
+                    cx.listener(|h, _, w, c| {
+                        w.prevent_default();
+                        c.stop_propagation();
+                        h.act(Cancel, w, c)
+                    }),
                 ))
+                .child(query)
                 .child(list);
         }
         root
@@ -2197,7 +2303,7 @@ impl Desktop {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(0xe8eef3)))
             .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
-            .child("☰  文档")
+            .child(locale::label(cx, "☰  文档"))
     }
     fn shell(
         &self,
@@ -2223,14 +2329,21 @@ impl Desktop {
                     .text_sm()
                     .truncate()
                     .child(format!(
-                        "焦点  {label}    ·    Tab 切换    ↵ 执行    Esc 返回"
+                        "{}   ·   {}",
+                        locale::label(cx, &label),
+                        tr(
+                            cx,
+                            "Tab Next    ↵ Activate    Esc Back",
+                            "Tab 切换    ↵ 执行    Esc 返回"
+                        )
                     )),
             )
         });
         let Some(cursor) = self.nav else {
             let body = self.sidebar(body, w, cx);
             let body = self.more_popup(body, w, cx);
-            return self.workspace_popup(body, w, cx);
+            let body = self.workspace_popup(body, w, cx);
+            return self.settings_popup(body, w, cx);
         };
         let mut list = div()
             .id("notes")
@@ -2241,10 +2354,18 @@ impl Desktop {
         let extra = usize::from(self.diary_available());
         for row in 0..=self.tabs.len() + extra {
             let (id, label, current) = if row == 0 {
-                (None, "今天".to_string(), self.calendar.visible)
+                (
+                    None,
+                    locale::label(cx, "今天").to_string(),
+                    self.calendar.visible,
+                )
             } else {
                 if row == extra {
-                    (None, "每日日记".to_string(), self.daily.current.is_some())
+                    (
+                        None,
+                        locale::label(cx, "每日日记").to_string(),
+                        self.daily.current.is_some(),
+                    )
                 } else {
                     let row = row - extra;
                     let id = self.tabs[row - 1][0].id;
@@ -2314,7 +2435,7 @@ impl Desktop {
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
-                    .child("‹  本地文档   ⇧⌘B"),
+                    .child(locale::label(cx, "‹  本地文档   ⇧⌘B")),
             )
             .when(self.has_active_excerpts(), |s| {
                 s.child(button("锁定全部协作 ⌃⌘L", Op::CrossLock, false, cx))

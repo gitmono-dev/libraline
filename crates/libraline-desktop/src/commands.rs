@@ -20,6 +20,9 @@ pub(super) struct Palette {
 type Entry = (&'static str, &'static str, Op);
 const ENTRIES: &[Entry] = &[
     ("任务", "todo task done", Op::Task),
+    ("页面引用", "page reference [[", Op::InsertTrigger("[[")),
+    ("块引用", "block reference ((", Op::InsertTrigger("((")),
+    ("查找", "search view find", Op::Search),
     ("一级标题", "h1 heading 1", Op::Style(Format::H1)),
     ("二级标题", "h2 heading 2", Op::Style(Format::H2)),
     ("三级标题", "h3 heading 3", Op::Style(Format::H3)),
@@ -68,13 +71,11 @@ const ENTRIES: &[Entry] = &[
     ("粘贴纯文本", "plain", Op::Plain),
     ("撤销", "undo", Op::Undo),
     ("重做", "redo", Op::Redo),
-    ("查找", "search find", Op::Search),
     ("新建文档", "new page", Op::New),
     ("改名", "rename", Op::Rename),
     ("左右分栏", "split", Op::Split),
     ("关闭当前栏", "close pane", Op::Close),
     ("切换栏", "other", Op::Other),
-    ("保存", "save", Op::Save),
     ("新工作区", "create workspace", Op::CreateWorkspace),
     ("打开工作区", "open workspace", Op::OpenWorkspace),
     ("导出 Markdown", "export md", Op::Export),
@@ -123,8 +124,10 @@ impl Palette {
             .filter(|(_, _, op)| {
                 self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
             })
-            .filter(|(label, alias, _)| {
-                label.to_ascii_lowercase().contains(&q) || alias.contains(&q)
+            .filter(|(label, alias, op)| {
+                label.to_ascii_lowercase().contains(&q)
+                    || alias.contains(&q)
+                    || command_row(label, *op).0.to_ascii_lowercase().contains(&q)
             })
             .collect()
     }
@@ -207,7 +210,7 @@ impl Desktop {
             .unwrap_or(&p.view)
             .read(cx)
             .query(gpui_rich::gpui::view::CaretBounds);
-        self.show_field(None, None, String::new(), cx);
+        self.show_filter("", cx);
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
             diary: self.daily.enabled && self.disk.store.is_some(),
@@ -238,7 +241,7 @@ impl Desktop {
             if menu.escape_armed && !composing && matches!(query, "/" | "／") {
                 menu.composing = false;
                 h.act(
-                    Op::LiteralSlash(if query == "/" { "/" } else { "／" }),
+                    Op::InsertTrigger(if query == "/" { "/" } else { "／" }),
                     w,
                     cx,
                 );
@@ -249,6 +252,7 @@ impl Desktop {
                 menu.query = query.to_string();
                 menu.composing = composing;
                 menu.index = 0;
+                menu.last.set(None);
                 cx.notify()
             }
         })
@@ -289,10 +293,26 @@ impl Desktop {
             }
             return Ok(());
         }
-        if let Op::LiteralSlash(ch) = op {
-            self.field = None;
+        let action = match op {
+            Op::InsertTrigger(_) => op,
+            Op::Apply | Op::Enter | Op::Execute(_) => {
+                let index = if let Op::Execute(i) = op {
+                    i
+                } else {
+                    menu.index
+                };
+                let Some(&(_, _, action)) = menu.entries().get(index) else {
+                    return Ok(());
+                };
+                action
+            }
+            _ => return Err(Error::Range),
+        };
+        self.field = None;
+        if let Op::InsertTrigger(ch) = action {
             if self.daily.unbound() {
-                return self.materialize(ch, w, cx);
+                self.materialize(ch, w, cx)?;
+                return self.complete();
             }
             self.focus(w, cx);
             self.active().view.update(cx, |v, cx| {
@@ -301,88 +321,169 @@ impl Desktop {
             self.receive(self.side, false, None, cx)?;
             return Ok(());
         }
-        let index = match op {
-            Op::Apply | Op::Enter => menu.index,
-            Op::Execute(index) => index,
-            _ => return Err(Error::Range),
-        };
-        let Some(&(_, _, action)) = menu.entries().get(index) else {
-            return Ok(());
-        };
-        self.field = None;
         self.prune |= matches!(action, Op::Copy | Op::CopyTree | Op::CopyRef);
         self.run(action, w, cx)
     }
 }
 
+pub(super) struct Placement {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub input_x: f32,
+    pub input_y: f32,
+    pub input_width: f32,
+}
+
 impl Palette {
-    pub fn chrome(n: usize) -> f32 {
-        if n > 7 { 135. } else { 96. }
-    }
     pub fn placement(
         &self,
-        v: &RichDocumentView,
+        host: &Desktop,
         w: &mut Window,
         cx: &Context<Desktop>,
         n: usize,
-        side: usize,
         split: bool,
-    ) -> (f32, f32, f32, f32) {
+    ) -> Placement {
         use gpui_rich::gpui::view::{CaretBounds, ViewportBounds};
         let size = w.viewport_size();
-        // Layout queries are for the last frame. Refresh once after a resize.
         let first = self.window.replace(Some(size));
         if first != Some(size) {
             cx.on_next_frame(w, |_, _, cx| cx.notify());
         }
-        let Some(port) = v.query(ViewportBounds) else {
-            let column = if split {
-                (f32::from(size.width) - 8.).max(0.) / 2.
-            } else {
-                f32::from(size.width)
-            };
-            return (
-                if split && side == 1 {
-                    column + 8.
-                } else {
-                    (column - 800.).max(0.) / 2.
-                },
-                45.,
-                column.min(336.),
-                (f32::from(size.height) - 45.).max(0.),
-            );
+        let v = host
+            .daily
+            .blank
+            .as_ref()
+            .unwrap_or(&host.active().view)
+            .read(cx);
+        // Rich-editor geometry is window-relative. The popup lives inside the writing pane.
+        let rail = if host.sidebar_visible(size.width.into()) {
+            appearance::RAIL
+        } else {
+            0.
         };
-        let width = f32::from(port.size.width.min(size.width)).min(336.);
-        let left = f32::from(port.origin.x);
-        let top = f32::from(port.origin.y);
-        let end = f32::from(port.bottom().min(size.height));
+        let available = (f32::from(size.width) - rail).max(1.);
+        let column = if split {
+            (available - 8.) / 2.
+        } else {
+            available
+        };
+        let fallback = if split && host.side == 1 {
+            column + 8.
+        } else {
+            0.
+        };
+        let port = v.query(ViewportBounds);
+        let left = port
+            .map_or(fallback, |b| f32::from(b.origin.x) - rail)
+            .clamp(0., available - 1.);
+        let right = port
+            .map_or(fallback + column, |b| f32::from(b.right()) - rail)
+            .clamp(left + 1., available);
+        let width = (right - left).min(400.);
+        // A daily block can be only one line tall; use the entire stream for the popup.
+        let max_y = (f32::from(size.height) - 4.).max(1.);
+        let (top, end) = if host.daily.current.is_some() {
+            (
+                appearance::TOP.min(max_y),
+                (max_y - 36.).max(appearance::TOP.min(max_y)),
+            )
+        } else {
+            let top = port
+                .map_or(appearance::TOP, |b| f32::from(b.origin.y))
+                .clamp(0., max_y);
+            (
+                top,
+                port.map_or(max_y, |b| f32::from(b.bottom()))
+                    .clamp(top, max_y),
+            )
+        };
         let caret = v
             .query(CaretBounds)
-            .or(self.anchor.filter(|_| first.is_none()));
-        let Some(c) = caret.filter(|c| port.contains(&c.center())) else {
-            return (left, top, width, (end - top).clamp(0., 373.));
-        };
-        let x = f32::from(c.origin.x).clamp(left, (f32::from(port.right()) - width).max(left));
-        let line = v
-            .query(gpui_rich::model::query::SelectionState)
-            .active_block_id
-            .and_then(|id| v.query(gpui_rich::gpui::view::BlockBounds(id)))
-            .filter(|b| {
-                b.size.height <= px(21.1 * v.query(gpui_rich::gpui::view::ViewState).zoom)
-                    && b.contains(&c.center())
+            .or(self
+                .anchor
+                .filter(|_| first.is_none() || first == Some(size)))
+            .filter(|c| port.is_some_and(|p| p.contains(&c.center())));
+        let line = caret
+            .and_then(|c| {
+                v.query(gpui_rich::model::query::SelectionState)
+                    .active_block_id
+                    .and_then(|id| v.query(gpui_rich::gpui::view::BlockBounds(id)))
+                    .filter(|b| {
+                        b.size.height <= px(21.1 * v.query(gpui_rich::gpui::view::ViewState).zoom)
+                            && b.contains(&c.center())
+                    })
             })
-            .unwrap_or(c);
-        let above = (f32::from(line.origin.y) - 4. - top).max(0.);
-        let below = (end - f32::from(line.bottom()) - 4.).max(0.);
-        let want = Self::chrome(n) + 34. * n.clamp(1, 7) as f32;
-        if above.max(below) < 130. {
-            return (left, top, width, (end - top).max(0.).min(want));
-        }
-        if below < want && above > below {
-            let height = above.min(want);
-            (x, top + above - height, width, height)
+            .or(caret);
+        let x = caret.map_or(left, |c| f32::from(c.origin.x) - rail);
+        let start = line.map_or(top, |b| f32::from(b.origin.y)).clamp(top, end);
+        let finish = line
+            .map_or(top + 21., |b| f32::from(b.bottom()))
+            .clamp(start, end);
+        let above = (start - 4. - top).max(0.);
+        let below = (end - finish - 4.).max(0.);
+        let want = 10. + ROW * n.clamp(1, 9) as f32;
+        let (y, height) = if below < want && above > below {
+            let h = above.min(want);
+            (start - 4. - h, h)
         } else {
-            (x, f32::from(line.bottom()) + 4., width, below.min(want))
+            (finish + 4., below.min(want))
+        };
+        let input_width = (if self.composing {
+            width
+        } else {
+            32. + self.query.chars().count() as f32 * 16.
+        })
+        .min(width);
+        Placement {
+            left: (x + 4.).clamp(left, (right - width).max(left)),
+            top: y,
+            width,
+            height,
+            input_x: x.clamp(left, (right - input_width).max(left)),
+            input_y: ((start + finish) / 2. - 12.).max(0.),
+            input_width,
         }
+    }
+}
+
+pub(super) const ROW: f32 = 32.;
+pub(super) fn command_row(
+    label: &'static str,
+    op: Op,
+) -> (&'static str, &'static str, &'static str) {
+    use Op::*;
+    match op {
+        Task => ("TODO", "Cmd-enter", "✓"),
+        InsertTrigger("[[") => ("Page Reference", "[[", "⑂"),
+        InsertTrigger("((") => ("Block Reference", "((", "⊹"),
+        Search => ("Search View", "Cmd-f", "⌕"),
+        Style(Format::H1) => ("Heading 1", "Cmd-alt-1", "H₁"),
+        Style(Format::H2) => ("Heading 2", "Cmd-alt-2", "H₂"),
+        Style(Format::H3) => ("Heading 3", "Cmd-alt-3", "H₃"),
+        Style(Format::Body) => ("Normal Text", "Cmd-alt-0", "T"),
+        Paragraph => ("Paragraph", "", "¶"),
+        Proposal => ("Proposal", "", "◇"),
+        Decision => ("Decision", "", "◆"),
+        Source => ("Source", "", "≡"),
+        CodeBlock => ("Code Block", "Cmd-shift-e", "{}"),
+        Style(Format::Code) => ("Inline Code", "Cmd-e", "<>"),
+        Style(Format::Bold) => ("Bold", "Cmd-b", "B"),
+        Style(Format::Italic) => ("Italic", "Cmd-i", "I"),
+        Style(Format::Strike) => ("Strikethrough", "Cmd-shift-x", "S"),
+        Style(Format::Highlight) => ("Highlight", "Cmd-shift-h", "▰"),
+        Style(Format::Clear) => ("Clear Formatting", "Cmd-shift-k", "×"),
+        Link => ("Link", "Cmd-k", "↗"),
+        Image => ("Image", "", "▧"),
+        Formula => ("Formula", "", "∑"),
+        Alias => ("Alias", "", "Aa"),
+        Undo => ("Undo", "Cmd-z", "↶"),
+        Redo => ("Redo", "Cmd-shift-z", "↷"),
+        New => ("New Page", "Cmd-n", "+"),
+        Split => ("Split View", "Cmd-d", "◫"),
+        Diary => ("Daily Notes", "", "▦"),
+        PickDay => ("Go to Date", "", "▦"),
+        _ => (locale::english(label), "", "›"),
     }
 }
