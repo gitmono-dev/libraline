@@ -12,7 +12,7 @@ LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-to
 
 **Default macOS writing interface.** The Roam-style layout opens automatically, including when Daily Notes is off. Open the document list with ⇧⌘B. Press F6 to reach buttons, Tab or Shift+Tab to move, Return to activate and Esc to go back. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. See [UI comparison and acceptance results](docs/ll-65-ui-acceptance.md).
 
-**Language.** Open **Graphs and Settings** from the graph menu or press ⇧⌘, to choose Follow system, English or 简体中文. Follow system uses Simplified Chinese for Chinese locales and English otherwise. Save applies the choice to all local graphs. Esc discards changes.
+The desktop interface is English only. Open Graphs and Settings with ⇧⌘, to rename the graph. Existing language preferences are ignored. Notes and graph names can use any language.
 
 **Graph Overview** maps page links and block references in the open workspace, including drafts. Search by title, hover to inspect connections, or click a node to open its page.
 

@@ -292,13 +292,13 @@ impl Map {
             .overflow_x_scroll()
             .border_b_1()
             .border_color(rgb(0xe0e7eb))
-            .child(button("‹ 返回", Op::Cancel, false, cx))
+            .child(button("‹ Back", Op::Cancel, false, cx))
             .when(width > 720., |s| {
                 s.child(
                     div()
                         .flex_none()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(locale::label(cx, "Graph Overview")),
+                        .child("Graph Overview"),
                 )
             })
             .child(div().flex_1())
@@ -574,26 +574,22 @@ impl Map {
                     .justify_center()
                     .text_color(rgb(0x60788c))
                     .child(if self.nodes.is_empty() {
-                        locale::label(cx, "还没有页面。写下第一篇笔记后再来查看。")
+                        "Write your first note to see it here."
                     } else {
-                        locale::label(cx, "暂无跨页引用，点击 Linked only 显示所有页面。")
+                        "No links yet. Turn off Linked only to show all pages."
                     }),
             );
         }
         let detail = if !self.query.is_empty() && focus.is_none() {
-            locale::label(cx, "未找到匹配页面").to_owned()
+            "No matching pages".to_owned()
         } else if let Some(i) = hot {
             let n = &self.nodes[i];
             format!(
                 "{}   ·   {} {}   /   {} {}",
-                n.title,
-                n.incoming,
-                tr(cx, "incoming", "引入"),
-                n.outgoing,
-                tr(cx, "outgoing", "引出")
+                n.title, n.incoming, "incoming", n.outgoing, "outgoing"
             )
         } else {
-            locale::label(cx, "拖动画布平移，滚轮缩放，点击节点打开页面").into()
+            "Drag to pan, scroll to zoom, click a node to open its page".into()
         };
         let header = self.header(width, view, cx);
         div()
@@ -627,9 +623,9 @@ impl Map {
                     .child(div().flex_none().child(format!(
                         "{} {}   ·   {} {}",
                         count,
-                        tr(cx, "pages", "页"),
+                        "pages",
                         self.edges.len(),
-                        tr(cx, "links", "条链接")
+                        "links"
                     )))
                     .child(div().flex_1().min_w_0().truncate().child(detail)),
             )

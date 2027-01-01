@@ -28,7 +28,7 @@ impl Desktop {
         w: &Window,
         cx: &Context<Self>,
     ) -> gpui_kit::Div {
-        let Some((f, lang)) = self.field.as_ref().and_then(|f| Some((f, f.settings?))) else {
+        let Some(f) = self.field.as_ref().filter(|f| f.settings) else {
             return body;
         };
         let width = (f32::from(w.viewport_size().width) - 48.).clamp(240., 940.);
@@ -48,7 +48,7 @@ impl Desktop {
                     .py_2()
                     .text_sm()
                     .text_color(blue)
-                    .child(tr(cx, "SETTINGS", "设置")),
+                    .child("SETTINGS"),
             )
             .child(
                 div()
@@ -57,16 +57,8 @@ impl Desktop {
                     .bg(rgb(0x202b33))
                     .border_l_2()
                     .border_color(blue)
-                    .child(tr(cx, "Preferences", "偏好设置")),
+                    .child("Preferences"),
             );
-        let mut choices = div().flex().flex_wrap().gap_2();
-        for (option, label) in [
-            (Language::System, tr(cx, "Follow system", "跟随系统")),
-            (Language::English, "English"),
-            (Language::Chinese, "简体中文"),
-        ] {
-            choices = choices.child(choice(label, Op::SetLanguage(option), lang == option, cx));
-        }
         let divider = || div().my_5().h(px(1.)).bg(rgb(0x30404d));
         let mut content = div()
             .id("settings-content")
@@ -78,7 +70,7 @@ impl Desktop {
             .pb_3()
             .when(self.disk.store.is_some(), |panel| {
                 panel
-                    .child(tr(cx, "Graph name", "工作区名称"))
+                    .child("Graph name")
                     .child(
                         div()
                             .mt_2()
@@ -108,26 +100,11 @@ impl Desktop {
                     )
                     .child(divider())
             })
-            .when(locale::temporary(cx), |s| {
-                s.child(tr(
-                    cx,
-                    "No HOME directory. Language applies to this session only.",
-                    "HOME 目录不可用，语言仅在本次运行生效。",
-                ))
-            })
-            .child(tr(cx, "Language", "界面语言"))
-            .child(div().mt_1().mb_3().text_sm().text_color(blue).child(tr(
-                cx,
-                "Applies to all local graphs. Unsupported system languages use English.",
-                "对本机所有工作区生效。系统语言不受支持时使用英文。",
-            )))
-            .child(choices)
-            .child(divider())
-            .child(tr(cx, "Keyboard shortcuts", "快捷键"));
+            .child("Keyboard shortcuts");
         for (label, key) in [
-            (tr(cx, "Settings", "设置"), "⇧ ⌘ ,"),
-            (tr(cx, "Commands", "命令菜单"), "⌘ /"),
-            (tr(cx, "Find a page", "查找页面"), "⌘ F"),
+            ("Settings", "⇧ ⌘ ,"),
+            ("Commands", "⌘ /"),
+            ("Find a page", "⌘ F"),
         ] {
             content = content.child(
                 div()
@@ -156,11 +133,7 @@ impl Desktop {
                     .justify_between()
                     .pl(px(inset))
                     .pr_2()
-                    .child(if wide {
-                        ""
-                    } else {
-                        tr(cx, "Settings", "设置")
-                    })
+                    .child(if wide { "" } else { "Settings" })
                     .child(
                         div()
                             .id("close-settings")
@@ -174,25 +147,27 @@ impl Desktop {
                     ),
             )
             .child(content)
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(inset))
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(rgb(0xffba91))
-                            .child(self.status.clone()),
-                    )
-                    .child(choice(tr(cx, "Cancel", "取消"), Op::Cancel, false, cx))
-                    .child(choice(tr(cx, "Save", "保存"), Op::Apply, true, cx)),
-            );
+            .when(self.disk.store.is_some(), |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .px(px(inset))
+                        .py_3()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .text_color(rgb(0xffba91))
+                                .child(self.status.clone()),
+                        )
+                        .child(choice("Cancel", Op::Cancel, false, cx))
+                        .child(choice("Save", Op::Apply, true, cx)),
+                )
+            });
         let dialog = div().id("settings-dialog");
         #[cfg(test)]
         let dialog = dialog.debug_selector(|| "settings-dialog".into());

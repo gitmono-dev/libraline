@@ -6,7 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-sys-locale = "0.3.2"
 libraline-adapter = {path="../libraline-adapter"}
 tempfile = "3"
 libraline-service = { path = "../libraline-service" }

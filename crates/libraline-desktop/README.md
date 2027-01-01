@@ -6,7 +6,7 @@ macOS 默认使用对齐 Roam 的写作界面，由 GPUI Kit 和 gpui-rich 渲�
 
 启动时自动创建或重开 `~/.libraline/workspace.redb`。默认名称为 LibraLine。点击左上角工作区名，按名称搜索最近打开的本地工作区，按 ↑↓ 选择、回车切换，Esc 关闭。Open Graph… 打开已有工作区，New Graph… 在所选目录新建工作区。最近使用的名称和路径最多保存 12 条，退出应用后可删除 `~/.libraline/recent-workspaces.tsv` 清空历史。选择 Graphs and Settings，输入 1 到 64 个字符，回车保存，Esc 取消。改名只更新显示名称。名称和快捷方式写入当前工作区的 `libraline-settings.txt`，不包含在文档 JSON 备份中。默认目录非空却缺少数据库，或已有数据库无法打开时，会提示错误并保留手动打开入口。
 
-按 ⇧⌘, 打开独立设置弹窗。默认跟随系统，启动时读取首选语言，中文环境显示简体中文，其他环境回退英文。也可固定选择 English 或简体中文。选择保存在 `~/.libraline/language.txt`，对所有本地工作区生效。语言只影响显示，日记标题和正文保持原样。
+桌面界面仅使用英文。按 ⇧⌘, 打开 Graphs and Settings，可修改工作区名称。旧语言偏好不再生效。中文输入、页面内容和工作区名称仍然支持中文。
 
 宽窗口左侧显示 Daily Notes、今天 · 任务、Graph Overview、All Pages 和 Shortcuts。日记右上角的 … 菜单可切换前一天、后一天或跳转日期。已有内容的日记还可打开原件、添加或移除快捷方式。按 Esc 或点击菜单外部即可收起。点击 Graph Overview 打开页面关系图谱。打开页面后点击 Shortcuts 旁的加号固定当前页，减号取消固定。在 Find or Create Page 中输入名称后，可点「创建此页面」新建普通草稿。内容自动保存。切换到其他工作区只影响当前会话，下次启动仍打开默认工作区。
 

@@ -82,7 +82,8 @@ impl Desktop {
             revision: rev,
             ..Default::default()
         });
-        self.status = "千块测量 · 在首行末尾逐键输入 abcdefghij 共十轮".into();
+        self.status =
+            "1,000 blocks · Type abcdefghij ten times at the end of the first line".into();
         self.sync(cx);
     }
     pub(super) fn measure_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -161,7 +162,7 @@ impl Desktop {
                     || d.blocks[0].content.body.plain()
                         != format!("记录 0001 • 摘要{}", &"abcdefghij".repeat(10)[..n])
                 {
-                    h.status = format!("测量无效 · 第 {n} 次");
+                    h.status = format!("Invalid measurement · Key {n}");
                     eprintln!("LL10 invalid={n}");
                     h.measurement = None;
                     cx.notify();
@@ -185,7 +186,7 @@ impl Desktop {
                     }
                     eprintln!("LL10 samples_us={:?}", m.samples);
                     m.samples.sort_unstable();
-                    h.status = format!("100 次输入 · p95 {} µs", m.samples[94]);
+                    h.status = format!("100 keystrokes · p95 {} µs", m.samples[94]);
                     eprintln!("LL10 p95_us={}", m.samples[94]);
                     h.measurement = None;
                     cx.notify()
@@ -339,9 +340,9 @@ impl Desktop {
             last: Default::default(),
         });
         self.status = if ime {
-            "临时验收 · 输入 nihao 选择你好，撤销再重做"
+            "IME test · Type nihao, select the Chinese greeting, undo and redo"
         } else {
-            "临时验收 · 输入 abcdefghij 十轮"
+            "Input test · Type abcdefghij ten times"
         }
         .into();
         Ok(())

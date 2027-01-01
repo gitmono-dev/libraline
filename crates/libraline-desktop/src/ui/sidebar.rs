@@ -30,7 +30,7 @@ fn workspace_label(name: &str, cx: &Context<Desktop>) -> impl IntoElement {
     );
     div()
         .id("workspace-settings")
-        .keyboard("切换工作区")
+        .keyboard("Switch graph")
         .cursor_pointer()
         .flex()
         .items_center()
@@ -95,7 +95,7 @@ fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -
         .h(px(34.))
         .hover(|s| s.bg(rgb(0x253540)).text_color(rgb(0xd5e3ed)))
         .child(div().w(px(25.)).child(symbol(icon, 0x849eae)))
-        .child(locale::label(cx, label))
+        .child(label)
         .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
 }
 
@@ -125,11 +125,11 @@ impl Desktop {
 
     pub(crate) fn write_state(&self) -> &'static str {
         if !self.disk.uncertain.is_empty() {
-            "结果待确认"
+            "Pending confirmation"
         } else if !self.disk.failed.is_empty() {
-            "保存失败 · 重试"
+            "Save failed · Retry"
         } else if !self.disk.pending.is_empty() {
-            "保存中"
+            "Saving"
         } else if self.disk.store.is_none()
             || self.daily.composing
             || self.daily.retained
@@ -139,9 +139,9 @@ impl Desktop {
                 .flatten()
                 .any(|p| p.marked || self.unsaved(p.id))
         {
-            "未保存"
+            "Unsaved"
         } else {
-            "已保存"
+            "Saved"
         }
     }
 
@@ -166,7 +166,7 @@ impl Desktop {
             width,
             usize::from(expand) + usize::from(today) + usize::from(other),
         );
-        let find = div().id("find-note").keyboard("查找文档或块");
+        let find = div().id("find-note").keyboard("Find a page or block");
         #[cfg(test)]
         let find = find.debug_selector(|| "writing-search".into());
         let state = self.write_state();
@@ -175,8 +175,8 @@ impl Desktop {
             .size(px(10.))
             .rounded_full()
             .bg(rgb(match state {
-                "已保存" => 0x69b999,
-                "保存失败 · 重试" | "结果待确认" => 0xb64040,
+                "Saved" => 0x69b999,
+                "Save failed · Retry" | "Pending confirmation" => 0xb64040,
                 _ => 0x849eae,
             }));
         #[cfg(test)]
@@ -184,9 +184,13 @@ impl Desktop {
         appearance::header()
             .id("writing-bar")
             .gap(px(4.))
-            .when(expand, |s| s.child(tool("展开侧栏", "expand", Sidebar, cx)))
-            .when(today, |s| s.child(tool("回到今天", "today", Diary, cx)))
-            .when(other, |s| s.child(tool("切换栏", "switch", Other, cx)))
+            .when(expand, |s| {
+                s.child(tool("Show sidebar", "expand", Sidebar, cx))
+            })
+            .when(today, |s| {
+                s.child(tool("Back to today", "today", Diary, cx))
+            })
+            .when(other, |s| s.child(tool("Switch pane", "switch", Other, cx)))
             .child(div().flex_1().min_w_0())
             .child(dot)
             .child(
@@ -213,18 +217,18 @@ impl Desktop {
                         "Find or Create Page"
                     })),
             )
-            .when(layout.pair, |s| s.child(tool("新建", "new", New, cx)))
-            .child(tool("更多操作", "more", Tools, cx))
+            .when(layout.pair, |s| s.child(tool("New", "new", New, cx)))
+            .child(tool("More actions", "more", Tools, cx))
             .when(layout.pair, |s| {
                 s.child(if split {
-                    tool("关栏", "split", Close, cx)
+                    tool("Close pane", "split", Close, cx)
                 } else {
-                    tool("分栏", "split", Split, cx)
+                    tool("Split view", "split", Split, cx)
                 })
             })
             .when(layout.commands, |s| {
                 s.child(tool(
-                    "命令",
+                    "Commands",
                     "commands",
                     Commands { typed_slash: false },
                     cx,
@@ -301,7 +305,7 @@ impl Desktop {
                     .child(
                         div()
                             .id("collapse")
-                            .keyboard("收起侧栏")
+                            .keyboard("Hide sidebar")
                             .cursor_pointer()
                             .px_1()
                             .flex()
@@ -313,7 +317,7 @@ impl Desktop {
             .when(self.diary_available(), |s| {
                 s.child(row("Daily Notes", "calendar", Op::Diary, cx))
             })
-            .child(row("今天 · 任务", "tasks", Op::Daily, cx))
+            .child(row("Today · Tasks", "tasks", Op::Daily, cx))
             .child(row("Graph Overview", "graph", Op::Overview, cx))
             .child(
                 div()
@@ -327,7 +331,7 @@ impl Desktop {
                     .hover(|s| s.bg(rgb(0x253540)))
                     .on_click(cx.listener(|h, _, w, c| h.toggle_nav(w, c)))
                     .child(div().w(px(25.)).child("≡"))
-                    .child(locale::label(cx, "All Pages")),
+                    .child("All Pages"),
             )
             .child(div().mx_3().my_2().h(px(1.)).bg(rgb(0x394b59)))
             .child(
@@ -338,7 +342,7 @@ impl Desktop {
                     .px_3()
                     .text_xs()
                     .font_weight(gpui_kit::FontWeight::BOLD)
-                    .child(locale::label(cx, "★    SHORTCUTS"))
+                    .child("★    SHORTCUTS")
                     .child(div().flex_1())
                     .when(!self.daily.unbound() && !self.calendar.visible, |s| {
                         let added = self
@@ -348,7 +352,7 @@ impl Desktop {
                         s.child(
                             div()
                                 .id("pin-page")
-                                .keyboard("切换当前页快捷方式")
+                                .keyboard("Toggle shortcut")
                                 .cursor_pointer()
                                 .text_lg()
                                 .child(if added { "−" } else { "＋" })
@@ -505,7 +509,7 @@ fn workspace_action(label: &'static str, op: Op, cx: &Context<Desktop>) -> impl 
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
         })
         .hover(|s| s.bg(rgb(0xe5eff5)))
-        .child(locale::label(cx, label))
+        .child(label)
         .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
 }
 
@@ -532,13 +536,7 @@ impl Desktop {
                 (f32::from(w.viewport_size().height) - 230.).clamp(52., 246.)
             ));
         if hits.is_empty() {
-            list = list.child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .text_sm()
-                    .child(locale::label(cx, "No matching graphs")),
-            )
+            list = list.child(div().px_2().py_1().text_sm().child("No matching graphs"))
         }
         for (pos, &index) in hits.iter().enumerate() {
             let (path, name) = &self.recents.entries[index];
@@ -589,7 +587,7 @@ impl Desktop {
             .child(
                 div()
                     .id("clear-graph-query")
-                    .keyboard("清空搜索")
+                    .keyboard("Clear search")
                     .cursor_pointer()
                     .text_lg()
                     .text_color(rgb(0x8195a4))
@@ -627,7 +625,7 @@ impl Desktop {
                     .text_xs()
                     .text_color(rgb(0x697e8d))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(locale::label(cx, "LOCAL GRAPHS")),
+                    .child("LOCAL GRAPHS"),
             )
             .child(list)
             .child(div().my_2().h(px(1.)).bg(rgb(0xe3e9ed)))
@@ -664,21 +662,21 @@ impl Desktop {
         let Some(key) = self.daily.current else {
             return vec![];
         };
-        let mut items = vec![("跳转日期", Op::PickDay)];
+        let mut items = vec![("Go to date", Op::PickDay)];
         if let Some(day) = key.1.pred_opt() {
-            items.push(("前一天", Op::BrowseDay(self.daily.key(day))));
+            items.push(("Previous day", Op::BrowseDay(self.daily.key(day))));
         }
         if let Some(day) = key.1.succ_opt() {
-            items.push(("后一天", Op::BrowseDay(self.daily.key(day))));
+            items.push(("Next day", Op::BrowseDay(self.daily.key(day))));
         }
         if let Some(id) = self.daily.bound {
-            items.push(("打开原件", Op::Original(key, id)));
+            items.push(("Open original", Op::Original(key, id)));
             let pinned = self.prefs.stars.contains(&id.to_string());
             items.push((
                 if pinned {
-                    "从快捷方式移除"
+                    "Remove shortcut"
                 } else {
-                    "添加到快捷方式"
+                    "Add shortcut"
                 },
                 Op::Star,
             ));
@@ -690,23 +688,23 @@ impl Desktop {
         use Op::*;
         let mut items = self.day_actions();
         if self.diary_available() && self.daily.current.is_none() {
-            items.push(("跳转日期", PickDay));
+            items.push(("Go to date", PickDay));
         }
         if self.repository.is_none() {
             items.push(("All Pages", Pages));
             if self.disk.store.is_some() {
-                items.extend([("Graph Overview", Overview), ("工作区", Workspaces)]);
+                items.extend([("Graph Overview", Overview), ("Graph", Workspaces)]);
             }
         }
-        items.push(("新建", New));
+        items.push(("New", New));
         items.push(
             if self.daily.current.is_none() && self.tabs[self.tab].len() == 2 {
-                ("关栏", Close)
+                ("Close pane", Close)
             } else {
-                ("分栏", Split)
+                ("Split view", Split)
             },
         );
-        items.push(("命令", Commands { typed_slash: false }));
+        items.push(("Commands", Commands { typed_slash: false }));
         items
     }
 
@@ -777,7 +775,7 @@ impl Desktop {
                     .when(i == index, |s| s.bg(rgb(0xf0f5f8)))
                     .hover(|s| s.bg(rgb(0xe0ecf4)))
                     .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
-                    .child(locale::label(cx, label)),
+                    .child(label),
             );
         }
         overlay(body, popup, Op::Tools, cx)

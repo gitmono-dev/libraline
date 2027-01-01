@@ -47,7 +47,7 @@ impl Preferences {
     }
     fn save(&self, dir: &Path, name: &str, stars: &[String]) -> anyhow::Result<()> {
         let data = format!("{}\n{}", name, stars.join("\n"));
-        ensure!(data.len() <= 65536, "快捷方式已满");
+        ensure!(data.len() <= 65536, "Shortcut limit reached");
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(data.as_bytes())?;
         tmp.as_file().sync_all()?;
@@ -57,7 +57,7 @@ impl Preferences {
 }
 
 fn open(home: &Path, evidence: bool) -> anyhow::Result<(PathBuf, NoteService)> {
-    ensure!(home.is_absolute() && home.is_dir(), "HOME 不可用");
+    ensure!(home.is_absolute() && home.is_dir(), "HOME unavailable");
     let path = home.join(".libraline");
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -65,12 +65,12 @@ fn open(home: &Path, evidence: bool) -> anyhow::Result<(PathBuf, NoteService)> {
     if let Err(e) = builder.create(&path) {
         ensure!(
             e.kind() == std::io::ErrorKind::AlreadyExists && path.symlink_metadata()?.is_dir(),
-            "无法使用默认工作区 · {e}"
+            "Cannot use the default graph · {e}"
         );
     }
     let db = path.join(libraline_store::FILE);
     let store = if db.try_exists()? {
-        ensure!(db.symlink_metadata()?.is_file(), "数据库路径异常");
+        ensure!(db.symlink_metadata()?.is_file(), "Invalid database path");
         NoteService::open_for(&path, evidence)?
     } else {
         // Settings remain available even if the graph could not open.
@@ -78,9 +78,8 @@ fn open(home: &Path, evidence: bool) -> anyhow::Result<(PathBuf, NoteService)> {
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
             ensure!(
-                entry.file_name() == "language.txt"
-                    && locale::Locale::read_choice(&entry.path())?.is_some(),
-                "目录非空且未找到数据库"
+                entry.file_name() == "language.txt" && locale::legacy_preference(&entry.path())?,
+                "Folder is not empty and has no database"
             );
         }
         NoteService::create_for(&path, evidence)?
@@ -99,29 +98,23 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         let home = home.filter(|p| p.is_absolute() && p.is_dir());
-        if home.is_none() {
-            cx.set_global(locale::Locale::session_only());
-        }
         let result = home
-            .context("找不到 HOME")
-            .and_then(|home| {
-                let result = open(home, self.repo_evidence);
-                let dir = home.join(".libraline");
-                cx.set_global(locale::Locale::load(&dir));
-                result
-            })
+            .context("HOME not found")
+            .and_then(|home| open(home, self.repo_evidence))
             .and_then(|(path, store)| {
                 self.recents = Recents::load(&path);
                 self.attach(path, store, w, cx)
             });
         if let Err(e) = result {
-            self.status = format!("默认工作区未打开 · {e:#} · 可用 ⌘O 选择其他工作区");
+            self.status = format!(
+                "Could not open the default graph · {e:#} · Use ⌘O to choose another graph"
+            );
         }
     }
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.show_field_with_margins(None, None, self.prefs.name.clone(), (6., 3.), cx);
         let f = self.field.as_mut().unwrap();
-        f.settings = Some(locale::choice(cx));
+        f.settings = true;
         f.view.update(cx, |v, c| {
             v.set_theme_customizer(
                 Some(Rc::new(|theme, _| {
@@ -145,19 +138,9 @@ impl Desktop {
         }
         match op {
             Op::Cancel => self.field = None,
-            Op::SetLanguage(language) => self.field.as_mut().unwrap().settings = Some(language),
             Op::Apply | Op::Enter => {
-                let language = f.settings.ok_or(Error::Missing)?;
                 if self.disk.store.is_none() {
-                    match locale::save(language, cx) {
-                        Ok(()) => self.field = None,
-                        Err(e) => {
-                            self.status = format!(
-                                "{} · {e}",
-                                tr(cx, "Could not save language", "语言保存失败")
-                            )
-                        }
-                    }
+                    self.field = None;
                     return Ok(());
                 }
                 let blocks = f.view.read(cx).document().blocks();
@@ -168,42 +151,19 @@ impl Desktop {
                     .trim()
                     .to_owned();
                 if blocks.len() != 1 || !valid(&name) {
-                    self.status = tr(
-                        cx,
-                        "Use 1–64 characters on a single line.",
-                        "工作区名称需为 1–64 个字符，不能换行",
-                    )
-                    .into();
+                    self.status = "Use 1–64 characters on a single line.".into();
                     return Ok(());
                 }
                 let renamed = self.prefs.name != name;
                 if renamed {
                     if let Err(e) = self.prefs.save(&self.disk.path, &name, &self.prefs.stars) {
-                        self.status = format!(
-                            "{} · {e}",
-                            tr(cx, "Could not save graph name", "工作区名称保存失败")
-                        );
+                        self.status = format!("{} · {e}", "Could not save graph name");
                         return Ok(());
                     }
                     self.prefs.name = name;
                     self.recents.remember(&self.disk.path, &self.prefs.name);
                 }
-                if let Err(e) = locale::save(language, cx) {
-                    self.status = format!(
-                        "{} · {e}",
-                        if renamed {
-                            tr(
-                                cx,
-                                "Graph name saved. Could not save language",
-                                "工作区名称已保存，语言保存失败",
-                            )
-                        } else {
-                            tr(cx, "Could not save language", "语言保存失败")
-                        }
-                    );
-                } else {
-                    self.field = None;
-                }
+                self.field = None;
             }
             _ => return Err(Error::Stale),
         }
@@ -218,7 +178,7 @@ impl Desktop {
             stars.push(key)
         }
         if let Err(e) = self.prefs.save(&self.disk.path, &self.prefs.name, &stars) {
-            self.status = format!("快捷方式未保存 · {e}");
+            self.status = format!("Shortcut not saved · {e}");
         } else {
             self.prefs.stars = stars
         }
@@ -344,7 +304,7 @@ impl Desktop {
         });
     }
     pub fn show_switcher(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.show_filter(tr(cx, "Search", "搜索"), cx);
+        self.show_filter("Search", cx);
         let f = self.field.as_mut().unwrap();
         f.switcher = Some(Switcher::default());
         cx.observe_in(&f.view, w, |h, v, _, c| {

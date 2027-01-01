@@ -28,10 +28,10 @@ impl Target {
     }
     pub fn label(&self) -> &'static str {
         match self.kind {
-            Detail::Alias(_) => "别名 · 留空恢复动态名称",
-            Detail::Formula => "公式源码 · LaTeX",
-            Detail::Link => "标签 | https://…",
-            Detail::Image { .. } => "图片替代文本",
+            Detail::Alias(_) => "Alias · Clear to use the current name",
+            Detail::Formula => "LaTeX source",
+            Detail::Link => "Label | https://…",
+            Detail::Image { .. } => "Image description",
         }
     }
     pub fn edit(&self, value: &str, d: &libraline_core::Document) -> Result<Edit> {
@@ -211,7 +211,7 @@ impl Desktop {
             title,
             overview: None,
             switcher: None,
-            settings: None,
+            settings: false,
             excerpt: None,
             memory: None,
             date: None,
@@ -294,7 +294,7 @@ impl Desktop {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 PNG 或 JPEG".into()),
+            prompt: Some("Select a PNG or JPEG".into()),
         });
         cx.spawn_in(w, async move |weak, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -323,12 +323,12 @@ impl Desktop {
                         .and_then(|d| d.view(id))
                         .is_ok_and(|v| v.selection != Some(s))
                 {
-                    h.status = "编辑位置已变化，请重新选择图片".into()
+                    h.status = "Editing position changed. Choose the image again.".into()
                 } else if image
                     .and_then(|img| h.stage_image(s, img, alt, cx))
                     .is_err()
                 {
-                    h.status = "图片不可用，请选择有效的 PNG 或 JPEG".into()
+                    h.status = "Image unavailable. Select a valid PNG or JPEG.".into()
                 }
                 h.focus(w, cx);
                 cx.notify()

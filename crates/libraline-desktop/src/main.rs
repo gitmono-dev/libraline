@@ -23,7 +23,6 @@ use assets::{Assets, Raster};
 use std::{cell::RefCell, rc::Rc};
 mod home;
 mod locale;
-use locale::{Language, tr};
 mod ui;
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, Focusable, Window,
@@ -58,7 +57,6 @@ enum Op {
     SelectWorkspace(usize),
     CreateFound,
     Settings,
-    SetLanguage(Language),
     Star,
     Tools,
     Pages,
@@ -168,7 +166,7 @@ struct Field {
     overview: Option<ui::overview::Map>,
     switcher: Option<home::Switcher>,
     title: bool,
-    settings: Option<Language>,
+    settings: bool,
     excerpt: Option<disk::Excerpt>,
     memory: Option<collaboration::Browser>,
     date: Option<(Id, libraline_core::access::Schedule)>,
@@ -319,7 +317,7 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.disk.store.is_none() && self.field.as_ref().is_some_and(|f| f.settings.is_some()) {
+        if self.disk.store.is_none() && self.field.as_ref().is_some_and(|f| f.settings) {
             w.focus(&self.nav_focus, cx);
             return;
         }
@@ -430,7 +428,7 @@ impl Desktop {
                     .is_some_and(|f| f.review.is_some() || f.date.is_some() || f.memory.is_some())
                 {
                     this.field = None;
-                    this.status = "已返回正文，已取消确认".into();
+                    this.status = "Back in the editor. Confirmation canceled.".into();
                 }
                 if this.side != i {
                     this.menu = None;
@@ -515,7 +513,7 @@ impl Desktop {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    this.status = format!("未接受输入 · {e}");
+                    this.status = format!("Input rejected · {e}");
                     this.sync(cx)
                 }
             }
@@ -783,19 +781,19 @@ impl Desktop {
                 .is_ok_and(|s| s.history().1 > 0);
         if let Err(e) = self.run(op, w, cx) {
             self.status = match e {
-                Error::Dirty => "请先保存并等待写入结束".into(),
-                Error::Composing => "请先完成当前输入".into(),
-                Error::EmptyHistory => "没有更多历史记录".into(),
-                Error::Structure => "当前位置不支持该操作".into(),
-                Error::Range => "请检查选区或输入内容".into(),
+                Error::Dirty => "Save and wait for writing to finish".into(),
+                Error::Composing => "Finish composing first".into(),
+                Error::EmptyHistory => "No more history".into(),
+                Error::Structure => "Action unavailable here".into(),
+                Error::Range => "Check your selection or input".into(),
                 Error::Missing if matches!(op, Op::Follow | Op::Choose(_)) => {
-                    "引用失效或未选中链接".into()
+                    "Broken reference or no link selected".into()
                 }
                 Error::Duplicate if self.daily.enabled => {
-                    "重名或日记保留标题，请从日期入口打开，或关闭日记模式处理".into()
+                    "Duplicate or reserved daily title. Open by date or disable Daily Notes.".into()
                 }
-                Error::Duplicate => "标题已存在，请打开已有页面".into(),
-                _ => format!("未执行 · {e}"),
+                Error::Duplicate => "Title already exists. Open the existing page.".into(),
+                _ => format!("Action failed · {e}"),
             }
         }
         if let Some(doc) = self.daily.bound
@@ -847,7 +845,7 @@ impl Desktop {
             if f.switcher.is_some() {
                 return self.switcher_action(op, w, cx);
             }
-            if f.settings.is_some() {
+            if f.settings {
                 return self.settings(op, w, cx);
             }
             // A delayed file picker from an ordinary pane must never target its
@@ -1085,7 +1083,8 @@ impl Desktop {
                 }
                 // Keep this guard after navigation, recovery and emergency controls.
                 _ if self.daily.flow.borrow().hidden && !matches!(op, Save | Close) => {
-                    self.status = "编辑位置在屏幕外，请点击正文或跳回".into();
+                    self.status =
+                        "The caret is off screen. Click the text or return to editing.".into();
                     return Ok(());
                 }
                 Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
@@ -1116,7 +1115,7 @@ impl Desktop {
                     self.materialize("", w, cx)?;
                 }
                 _ if self.daily.unbound() => {
-                    self.status = "请先输入日记正文，或打开原件核对".into();
+                    self.status = "Enter a daily note or open the original first".into();
                     return Ok(());
                 }
                 Delegate(_) | Memory | Collaborate | Browse | Evidence(_) => self.push_stream()?,
@@ -1148,7 +1147,7 @@ impl Desktop {
                 return Err(Error::Composing);
             }
             let name = (self.tabs.len() + 1..)
-                .map(|n| format!("{} {n}", tr(cx, "Untitled", "未命名")))
+                .map(|n| format!("{} {n}", "Untitled"))
                 .find(|title| !self.workspace.documents().any(|d| d.title.trim() == *title))
                 .unwrap();
             return self.create_named(name, w, cx);
@@ -1206,9 +1205,9 @@ impl Desktop {
         match op {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
-            | Settings | SetLanguage(_) | Star | Tools | Pages | BrowseDay(_) | Sidebar
-            | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..)
-            | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            | Settings | Star | Tools | Pages | BrowseDay(_) | Sidebar | Overview | Graph(_)
+            | PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..)
+            | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),
@@ -1220,7 +1219,7 @@ impl Desktop {
                     .ok_or(Error::Dirty)?
                     .rebuild_recall()
                     .map_err(|_| Error::Stale)?;
-                self.status = "记忆索引已重建".into();
+                self.status = "Memory index rebuilt".into();
                 return Ok(());
             }
             Browse => {
@@ -1247,7 +1246,7 @@ impl Desktop {
                     .ok_or(Error::Missing)?
                     .unshare(doc, id)
                     .map_err(|_| Error::Stale)?;
-                self.status = "已停止分享，外部已有副本无法收回".into();
+                self.status = "Sharing stopped. External copies cannot be recalled.".into();
                 return self.open_board(doc, task);
             }
             HideBoard => self.board.task = None,
@@ -1272,7 +1271,7 @@ impl Desktop {
             Save => {
                 if let Err(e) = self.save_active(w, cx) {
                     let doc = self.workspace.session(self.active().id)?.doc().id;
-                    self.save_hint(doc, format!("未保存 · {e:#}"));
+                    self.save_hint(doc, format!("Not saved · {e:#}"));
                 }
             }
             Export | Backup | Restore | Upgrade | UpgradeEvidence => self.exchange(op, w, cx),
@@ -1396,7 +1395,7 @@ impl Desktop {
                             label,
                             locator,
                         } => format!("{category} | {label} | {locator}"),
-                        _ => "网页 | 标题 | 地址".to_owned(),
+                        _ => "Web | Title | URL".to_owned(),
                     }
                 } else {
                     d.title.clone()
@@ -1483,7 +1482,7 @@ impl Desktop {
                     tag.clone(),
                 ));
                 self.clipboard = Some((tag, f, !tree && range.anchor.block == range.focus.block));
-                self.status = "已复制".into();
+                self.status = "Copied".into();
             }
             Paste | Plain => {
                 let item = cx.read_from_clipboard();
@@ -1505,7 +1504,7 @@ impl Desktop {
                     None
                 } else if let Some((_, f, partial)) = local {
                     if !self.can_paste(f, d.id, !*partial || s.anchor.block != s.focus.block) {
-                        self.status = "请先保存来源或重选引用".into();
+                        self.status = "Save the source or select a reference again".into();
                         return Ok(());
                     }
                     Some((f.clone(), *partial))
@@ -1513,7 +1512,7 @@ impl Desktop {
                     match libraline_editor::html::read(&raw) {
                         Ok((f, lost)) => {
                             if lost {
-                                self.status = "部分格式已简化，外部图片未下载".into()
+                                self.status = "Some formatting was simplified. Remote images were not downloaded.".into()
                             }
                             let partial = f.rows.len() == 1
                                 && f.rows[0].2.kind == Kind::Paragraph
@@ -1522,7 +1521,7 @@ impl Desktop {
                         }
                         Err(e) if value.as_ref().is_none_or(String::is_empty) => return Err(e),
                         Err(_) => {
-                            self.status = "HTML 无法导入，已使用纯文本".into();
+                            self.status = "HTML import failed. Pasted plain text.".into();
                             None
                         }
                     }

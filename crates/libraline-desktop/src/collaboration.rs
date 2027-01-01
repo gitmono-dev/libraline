@@ -29,27 +29,27 @@ pub enum Intent {
 impl Confirmation {
     pub fn label(&self) -> &'static str {
         let action = match self.intent {
-            Intent::Share(_, _, _, None) => return "编辑脱敏摘要 · 回车预览",
-            Intent::Share(_, _, _, Some(_)) => return "回车批准所示摘要",
+            Intent::Share(_, _, _, None) => return "Edit the redacted summary · Enter to preview",
+            Intent::Share(_, _, _, Some(_)) => return "Press Enter to approve this summary",
             Intent::Review(_, action) => action,
             Intent::Transition(_, change) => {
                 return match change {
-                    Change::Complete => "完成并清空正文撤销历史 · 确认理由",
-                    Change::Reopen => "重开并清空正文撤销历史 · 确认理由",
-                    Change::Pause => "结束委派并暂停 · 原因",
-                    Change::Fail => "结束委派并标为失败 · 原因",
-                    Change::Resume => "重新启动 · 说明",
+                    Change::Complete => "Complete and clear undo history · Reason",
+                    Change::Reopen => "Reopen and clear undo history · Reason",
+                    Change::Pause => "End delegation and pause · Reason",
+                    Change::Fail => "End delegation and mark as failed · Reason",
+                    Change::Resume => "Restart · Explanation",
                 };
             }
         };
         match action {
-            Action::Reply => "私有答复 · 新委派可选",
-            Action::Changes => "要求修改 · 原提案将关闭",
-            Action::Resolve => "处理结论",
-            Action::Accept => "确认决定文字",
-            Action::Reject => "驳回理由",
-            Action::Withdraw => "撤回理由",
-            Action::Replace => "新版本决定文字",
+            Action::Reply => "Private reply · Optional for new delegations",
+            Action::Changes => "Request changes and close the original proposal",
+            Action::Resolve => "Resolution",
+            Action::Accept => "Confirm the decision text",
+            Action::Reject => "Reason for rejection",
+            Action::Withdraw => "Reason for withdrawal",
+            Action::Replace => "Revised decision",
         }
     }
 }
@@ -111,7 +111,10 @@ impl Desktop {
                         }
                         match result {
                             Ok(history) => h.board.queued = Some(history),
-                            Err(_) => h.status = "协作记录读取失败，请重新打开核对".into(),
+                            Err(_) => {
+                                h.status =
+                                    "Could not read collaboration history. Reopen to check.".into()
+                            }
                         }
                         cx.notify();
                     })
@@ -134,7 +137,9 @@ impl Desktop {
                 return Err(Error::Stale);
             }
             owner.suppress(doc, s).map_err(|_| Error::Stale)?;
-            self.status = "已撤回候选及重复摘录，原文和历史不变".into();
+            self.status =
+                "Candidate and duplicate excerpts removed. Original text and history unchanged."
+                    .into();
         }
         let h = owner.history(None).map_err(|_| Error::Missing)?;
         if !h.versions.contains_key(&doc) {
@@ -314,7 +319,8 @@ impl Desktop {
         if matches!(confirmation.intent, Intent::Review(_, Action::Changes))
             && libraline_core::workflow::reply_text(Action::Changes, &value).is_none()
         {
-            self.status = "修改要求无法交付，请去除斜线、路径和链接并缩短至 8177 字节以内".into();
+            self.status =
+                "Remove slashes, paths and links. Limit the request to 8177 bytes.".into();
             return Ok(());
         }
         if let Intent::Share(_, _, _, preview) = &confirmation.intent
@@ -323,7 +329,9 @@ impl Desktop {
             if libraline_core::access::safe_text(&value).as_ref() != Some(&value)
                 || value.chars().any(|c| c.is_control() && c != '\n')
             {
-                self.status = "请去除路径、链接和首尾空白，摘要最多 8192 字节".into();
+                self.status =
+                    "Remove paths, links and surrounding spaces. Limit the summary to 8192 bytes."
+                        .into();
                 return Ok(());
             }
             if let Intent::Share(_, _, _, shown) =
@@ -331,19 +339,20 @@ impl Desktop {
             {
                 *shown = Some(value);
             }
-            self.status = "请核对接收任务和全部文字。编辑后须再次预览".into();
+            self.status =
+                "Check the recipient task and all text. Preview again after editing.".into();
             return Ok(());
         }
         self.status = match &confirmation.intent {
             Intent::Share(card, target, rev, _) => {
                 match owner.share_at(doc, card, *target, rev.0, value, Some(rev.1)) {
-                    Ok(_) => "已批准摘要。请在新委派中明确选入".into(),
-                    Err(e) => format!("未分享，请重新核对 · {e:#}"),
+                    Ok(_) => "Summary approved. Select it explicitly in a new delegation.".into(),
+                    Err(e) => format!("Not shared. Please review · {e:#}"),
                 }
             }
             Intent::Review(card, action) => match owner.review(doc, card, body, *action, value) {
-                Ok(_) => "已记录审阅，正文未改动".into(),
-                Err(e) => format!("未确认，请重新核对 · {e:#}"),
+                Ok(_) => "Review recorded. Document unchanged.".into(),
+                Err(e) => format!("Not confirmed. Please review · {e:#}"),
             },
             Intent::Transition(expected, change) => {
                 match owner.transition(doc, task, *expected, *change, value) {
@@ -351,10 +360,12 @@ impl Desktop {
                         self.workspace
                             .adopt_checkbox(&h.snapshot.docs[&doc], task)?;
                         self.prune = true;
-                        "已同步任务勾选，两栏已更新，正文撤销历史已清空".into()
+                        "Task status synced across both panes. Undo history cleared.".into()
                     }
-                    Ok(_) => "已更新任务状态".into(),
-                    Err(e) => format!("请先处理未决项、结束写委派并核对最新状态 · {e:#}"),
+                    Ok(_) => "Task status updated".into(),
+                    Err(e) => format!(
+                        "Resolve pending items, end write delegations and check the latest state · {e:#}"
+                    ),
                 }
             }
         };
@@ -383,11 +394,11 @@ pub struct Browser {
 }
 impl Browser {
     pub fn label(&self) -> &'static str {
-        self.action.unwrap_or("检索记忆 · 回车查询")
+        self.action.unwrap_or("Search memory · Enter to search")
     }
     fn describe(&mut self, owner: &libraline_service::NoteService, h: &History) -> Result<()> {
         let Some(row) = self.rows.get(self.selected) else {
-            self.detail = "没有匹配项 · Tab 切换类别".into();
+            self.detail = "No matches · Tab to change category".into();
             return Ok(());
         };
         let doc = &h.snapshot.docs[&row.document];
@@ -395,18 +406,28 @@ impl Browser {
             doc.block(row.source)
                 .ok()
                 .map(|b| b.content.body.plain())
-                .unwrap_or_else(|| "来源已删除".into())
+                .unwrap_or_else(|| "Source deleted".into())
         };
         let why = row
             .match_reason(&doc.title, &self.query)
             .ok_or(Error::Stale)?
             .1;
+        let why = match why {
+            "全部" => "All",
+            "内容相同" => "Exact text",
+            "内容包含" => "Text contains query",
+            "范围相同" => "Exact scope",
+            "范围包含" => "Scope contains query",
+            "标题相同" => "Exact title",
+            "标题包含" => "Title contains query",
+            _ => "Match",
+        };
         let current = source(doc);
         let mut state = match row.kind {
-            MemoryKind::Current => "本人确认",
-            MemoryKind::Candidate => "自动候选 · 未确认",
-            MemoryKind::History => "历史 · 不可直接复用",
-            MemoryKind::Original => "原始记录 · 类型不代表批准",
+            MemoryKind::Current => "Confirmed by you",
+            MemoryKind::Candidate => "Automatic suggestion · Unconfirmed",
+            MemoryKind::History => "History · Cannot reuse directly",
+            MemoryKind::Original => "Original record · Type does not imply approval",
         };
         let mut deps = String::new();
         let original = if let Some(id) = row.decision {
@@ -415,13 +436,13 @@ impl Browser {
                 .find(|d| d.version == row.version)
                 .ok_or(Error::Stale)?;
             if d.withdrawn {
-                state = "已撤回"
+                state = "Withdrawn"
             } else if d.generation != self.generation {
-                state = "旧世代 · 待重新确认"
+                state = "Previous generation · Confirm again"
             } else if h.access.decisions[&id].last() != Some(d) {
-                state = "旧版"
+                state = "Older version"
             } else if row.kind == MemoryKind::History {
-                state = "依赖或来源已变化 · 待复核"
+                state = "Dependencies or source changed · Review required"
             }
             let pins = d
                 .dependencies
@@ -430,9 +451,9 @@ impl Browser {
                 .collect::<Vec<_>>()
                 .join("、");
             deps = format!(
-                "决定 {id} v{} · 依赖 {}",
+                "Decision {id} v{} · Dependencies {}",
                 d.version,
-                if pins.is_empty() { "无" } else { &pins }
+                if pins.is_empty() { "None" } else { &pins }
             );
             // Withdrawal has its own sequence, but retains the pinned source.
             // Read the last confirmation of that revision, not the withdrawal.
@@ -463,14 +484,14 @@ impl Browser {
             current.clone()
         };
         self.detail = format!(
-            "{} · {state} · {why} · {} r{}\n{}　{}\n{deps}\n当时　{original}\n现版　{}",
+            "{} · {state} · {why} · {} r{}\n{}  {}\n{deps}\nOriginal  {original}\nCurrent  {}",
             doc.title,
             row.source,
             row.revision,
             row.scope,
             row.text,
             if h.access.children.contains_key(&row.source) {
-                "原始协作记录".into()
+                "Original collaboration record".into()
             } else {
                 current
             }
@@ -489,7 +510,7 @@ impl Desktop {
         let h = owner.history(None).map_err(|_| Error::Missing)?;
         let Ok(mut rows) = owner.owner_memory(&query) else {
             self.field = None;
-            self.status = "检索不可用，请重建索引后重试".into();
+            self.status = "Search unavailable. Rebuild the index and try again.".into();
             return Ok(());
         };
         if owner.history(None).map_err(|_| Error::Missing)?.seq != h.seq {
@@ -562,7 +583,7 @@ impl Desktop {
         let h = owner.history(None).map_err(|_| Error::Missing)?;
         if h.seq != b.seq || owner.identity().generation != b.generation {
             self.field = None;
-            self.status = "记录已变，请重新检索".into();
+            self.status = "Record changed. Search again.".into();
             return Ok(());
         }
         if self.experimental && (matches!(op, Op::CrossPick) || !b.targets.is_empty()) {
@@ -597,10 +618,10 @@ impl Desktop {
                     }
                 }
                 if b.targets.is_empty() {
-                    self.status = "请在另一份文档保存未完成任务".into();
+                    self.status = "Save an unfinished task in another page first.".into();
                     return Ok(());
                 }
-                b.action = Some("填写纯文本摘录（含适用条件） · 回车预览");
+                b.action = Some("Enter a plain text excerpt with conditions · Enter to preview");
                 self.show_field(None, None, String::new(), cx);
             } else if let Op::MemoryNext(down) = op {
                 if b.preview.is_some() {
@@ -619,7 +640,7 @@ impl Desktop {
                     return Err(Error::Dirty);
                 }
                 if let Some(p) = &b.preview {
-                    if value != "批准" || !matches!(op, Op::Apply) {
+                    if value != "Approve" || !matches!(op, Op::Apply) {
                         return Err(Error::Range);
                     }
                     let id = p.record().id;
@@ -627,8 +648,10 @@ impl Desktop {
                     self.field = None;
                     self.board.current = owner.history(None).ok();
                     self.status = match result {
-                        Ok(_) => format!("已批准 {id} · 在目标任务的委派或交接中再次勾选"),
-                        Err(e) => format!("未批准，请重新核对来源和目标 · {e}"),
+                        Ok(_) => format!(
+                            "Approved {id} · Select again for delegation or handoff in the target task"
+                        ),
+                        Err(e) => format!("Not approved. Check the source and target · {e}"),
                     };
                     return Ok(());
                 }
@@ -646,17 +669,17 @@ impl Desktop {
                             || x.target_seq != h.note_revisions[&doc]
                         {
                             self.field = None;
-                            self.status = "来源或目标已更新，请重新选择".into();
+                            self.status = "Source or target updated. Select again.".into();
                             return Ok(());
                         }
                         b.preview = Some(preview);
                     }
                     Err(e) => {
-                        self.status = format!("无法预览 · {e}");
+                        self.status = format!("Preview unavailable · {e}");
                         return Ok(());
                     }
                 }
-                b.action = Some("核对下方摘录 · 输入「批准」并回车");
+                b.action = Some("Review the excerpt below, type 'Approve' and press Enter");
                 self.show_field(None, None, String::new(), cx);
             }
             self.field.as_mut().unwrap().memory = Some(b);
@@ -691,7 +714,7 @@ impl Desktop {
             )?;
             self.field = None;
             self.board.memory = None;
-            self.status = "已定位来源 · ⌘, 返回原选区".into();
+            self.status = "Source located · ⌘, to return to your selection".into();
             return Ok(());
         }
         if self.tabs.iter().flatten().any(|p| p.marked) {
@@ -725,16 +748,19 @@ impl Desktop {
         let v = &h.versions[&doc];
         if let Op::MemoryEdit(remove) = op {
             let (action, initial) = if remove && row.candidate.is_some() {
-                ("隐藏候选及重复摘录 · 输入「隐藏」", String::new())
+                (
+                    "Hide suggestion and duplicates · Type 'Hide'",
+                    String::new(),
+                )
             } else if remove
                 && row.decision.is_some()
                 && prior.is_some_and(|d| d.proposal.is_none())
             {
-                ("撤回决定 · 输入「撤回」", String::new())
+                ("Withdraw decision · Type 'Withdraw'", String::new())
             } else if remove || row.candidate.is_some() {
                 return Err(Error::Structure);
             } else if old && row.decision.is_some() {
-                ("重新确认旧版 · 输入「确认」", String::new())
+                ("Reconfirm older version · Type 'Confirm'", String::new())
             } else {
                 if prior.is_some_and(|d| d.proposal.is_some())
                     || h.snapshot.docs[&doc].block(row.source)?.content.kind != Kind::Decision
@@ -751,12 +777,12 @@ impl Desktop {
                             .join(",")
                     })
                     .unwrap_or_default();
-                let scope = prior.map_or("本任务", |d| d.scope.as_str());
+                let scope = prior.map_or("This task", |d| d.scope.as_str());
                 (
                     if prior.is_some() {
-                        "替代 · 范围 | 摘要 | 依赖块 ID"
+                        "Supersede · Scope | Summary | Dependent block IDs"
                     } else {
-                        "确认 · 范围 | 摘要 | 依赖块 ID"
+                        "Confirm · Scope | Summary | Dependent block IDs"
                     },
                     format!("{scope} | {} | {ids}", row.text),
                 )
@@ -768,18 +794,18 @@ impl Desktop {
         }
         let action = b.action.ok_or(Error::Stale)?;
         if let Some(key) = row.candidate {
-            if value != "隐藏" {
+            if value != "Hide" {
                 return Err(Error::Range);
             }
             owner.suppress(doc, key).map_err(|_| Error::Stale)?;
         } else {
-            let change = if action.starts_with("撤回") {
-                if value != "撤回" {
+            let change = if action.starts_with("Withdraw") {
+                if value != "Withdraw" {
                     return Err(Error::Range);
                 }
                 DecisionChange::Withdraw
-            } else if action.starts_with("重新") {
-                if value != "确认" {
+            } else if action.starts_with("Reconfirm") {
+                if value != "Confirm" {
                     return Err(Error::Range);
                 }
                 DecisionChange::Reaffirm
@@ -826,7 +852,7 @@ impl Desktop {
         }
         self.field = None;
         self.board.current = owner.history(None).ok();
-        self.status = "已记录 · 原文未改动".into();
+        self.status = "Recorded. Original text unchanged.".into();
         Ok(())
     }
 }
@@ -859,7 +885,7 @@ impl Desktop {
                             return;
                         }
                         if result.is_err() {
-                            h.status = "授权已冻结 · 请重试撤回".into();
+                            h.status = "Access frozen · Retry withdrawal".into();
                             cx.notify();
                         }
                         if h.field
@@ -877,7 +903,7 @@ impl Desktop {
                                 h.field = None;
                                 h.focus(w, cx);
                             }
-                            h.status = "摘录预览已到期，请重新选择".into();
+                            h.status = "Excerpt preview expired. Select again.".into();
                             cx.notify();
                         }
                         let expired = match &h.delegation {
@@ -887,7 +913,7 @@ impl Desktop {
                         };
                         if expired {
                             h.delegation = None;
-                            h.status = "委派预览已到期，请重新选择".into();
+                            h.status = "Delegation preview expired. Select again.".into();
                             cx.notify();
                         }
                     })

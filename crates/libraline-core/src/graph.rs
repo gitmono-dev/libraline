@@ -90,7 +90,11 @@ impl<'a> Graph<'a> {
     }
     pub fn label(&self, t: Target, alias: &str) -> String {
         if !self.exists(t) {
-            return format!("失效引用 · {} {}", alias, t.block.unwrap_or(t.document));
+            return format!(
+                "Broken reference · {} {}",
+                alias,
+                t.block.unwrap_or(t.document)
+            );
         }
         if !alias.is_empty() {
             return alias.to_owned();
@@ -103,13 +107,13 @@ impl<'a> Graph<'a> {
             .0
             .iter()
             .map(|s| match Target::of(s) {
-                Some(n) if !self.exists(n) => "失效引用".to_owned(),
+                Some(n) if !self.exists(n) => "Broken reference".to_owned(),
                 Some(n) if s.label().is_empty() => self.docs[&n.document].title.clone(),
                 _ => s.label().to_owned(),
             })
             .collect();
         if content.is_empty() {
-            "空块".into()
+            "Empty block".into()
         } else {
             content
         }
@@ -222,7 +226,7 @@ mod tests {
         left.blocks.pop();
         let graph = Graph::new([&left, &right].into_iter());
         assert!(!graph.exists(target));
-        assert!(graph.label(target, "别名").contains("失效"));
+        assert!(graph.label(target, "别名").contains("Broken reference"));
     }
 }
 

@@ -62,50 +62,50 @@ fn preview(text: &[u8]) -> String {
                 c => c.to_string(),
             })
             .collect(),
-        Err(_) => format!("原始字节 · {}", bytes.escape_ascii()),
+        Err(_) => format!("Raw bytes · {}", bytes.escape_ascii()),
     };
     if text.len() > 4096 {
-        s.push_str("…（截断）");
+        s.push_str("… (truncated)");
     }
     s
 }
 pub(super) fn git_status(bytes: &[u8]) -> Read<String> {
     if bytes.is_empty() {
-        return Ok("未发现变更".into());
+        return Ok("No changes found".into());
     }
     let mut lines = Vec::new();
     let records = bytes
         .strip_suffix(&[0])
-        .ok_or_else(|| anyhow::anyhow!("状态不完整"))?;
+        .ok_or_else(|| anyhow::anyhow!("Incomplete status"))?;
     for record in records.split(|x| *x == 0) {
         if lines.len() >= 100 {
-            lines.push("…（只列前 100 项）".into());
+            lines.push("… (first 100 items)".into());
             break;
         }
         let (kind, path) = if let Some(path) = record.strip_prefix(b"? ") {
-            ("未跟踪".to_owned(), path)
+            ("Untracked".to_owned(), path)
         } else {
             let (n, conflict) = match record.first() {
                 Some(b'1') => (9, false),
                 Some(b'u') => (11, true),
-                _ => anyhow::bail!("未知状态"),
+                _ => anyhow::bail!("Unknown status"),
             };
             let parts = record.splitn(n, |b| *b == b' ').collect::<Vec<_>>();
-            anyhow::ensure!(parts.len() == n && parts[1].len() == 2, "未知状态");
+            anyhow::ensure!(parts.len() == n && parts[1].len() == 2, "Unknown status");
             let xy = parts[1];
             let label = if conflict {
-                "冲突"
+                "Conflict"
             } else {
                 match (xy[0] == b'.', xy[1] == b'.') {
-                    (true, false) => "未暂存",
-                    (false, true) => "已暂存",
-                    (false, false) => "已暂存及未暂存",
-                    _ => "其他变化",
+                    (true, false) => "Unstaged",
+                    (false, true) => "Staged",
+                    (false, false) => "Staged and unstaged",
+                    _ => "Other changes",
                 }
             };
             (format!("{label} {}", xy.escape_ascii()), parts[n - 1])
         };
-        anyhow::ensure!(!path.is_empty(), "无路径");
+        anyhow::ensure!(!path.is_empty(), "No path");
         lines.push(format!("{kind} · {}", preview(path).replace('\n', "\\n")));
     }
     Ok(lines.join("\n"))
@@ -113,22 +113,22 @@ pub(super) fn git_status(bytes: &[u8]) -> Read<String> {
 fn label(r: &EvidenceRef) -> String {
     let EvidenceRef::V1 { origin, .. } = r;
     match origin {
-        Origin::Manual => "本人记录，未核验 · 见任务正文".into(),
-        Origin::Temporal { .. } => "仅时间关联".into(),
+        Origin::Manual => "Personal note, unverified · See task".into(),
+        Origin::Temporal { .. } => "Time correlation only".into(),
         Origin::Observed { target, .. } => match target.as_ref() {
-            Target::Commit { oid } => format!("提交 {}", oid.hex()),
-            Target::ExactDiffV1 { base, tip, .. } => format!("差异 {} → {}", base.hex(), tip.hex()),
-            Target::Session(f) => format!("会话 {}", f.key.as_str()),
+            Target::Commit { oid } => format!("Commit {}", oid.hex()),
+            Target::ExactDiffV1 { base, tip, .. } => format!("Diff {} → {}", base.hex(), tip.hex()),
+            Target::Session(f) => format!("Session {}", f.key.as_str()),
             Target::Checkpoint {
                 checkpoint,
                 session,
                 ..
             } => format!(
-                "检查点 {} · 所属会话 {}",
+                "Checkpoint {} · Session {}",
                 checkpoint.key.as_str(),
                 session.as_str()
             ),
-            _ => "当前版本不支持".into(),
+            _ => "Unsupported in this version".into(),
         },
     }
 }
@@ -159,7 +159,7 @@ fn page(source: &Bound) -> Read<Page> {
             let base = Oid::new(Algorithm::Blake3, a.into())?;
             let tip = Oid::new(Algorithm::Blake3, b.into())?;
             for oid in [base.clone(), tip.clone()] {
-                add(Target::Commit { oid }, "预置".into())?;
+                add(Target::Commit { oid }, "Preset".into())?;
             }
             add(
                 Target::ExactDiffV1 {
@@ -168,21 +168,21 @@ fn page(source: &Bound) -> Read<Page> {
                     before: None,
                     after: None,
                 },
-                "固定两端".into(),
+                "Fixed endpoints".into(),
             )?;
         }
         let sessions = source.episode(None)?;
         for row in sessions.observations {
             add(row.target, format!("r{}", row.source_revision))?;
         }
-        "Libra · redb 合成仓 · 仅部分首屏。状态、历史、运行与产物未开放。选择会话查看检查点。"
+        "Libra · Synthetic redb repository · Partial snapshot. Status, history, runs and artifacts unavailable. Choose a session for checkpoints."
             .into()
     } else {
         let data = source.git_snapshot(20)?;
         let head = match data.head {
-            git::Head::Unborn(name) => format!("分支 {} · 尚无提交", preview(&name)),
-            git::Head::Branch(name, id) => format!("分支 {} · HEAD {}", preview(&name), id.hex()),
-            git::Head::Detached(id) => format!("游离 HEAD {}", id.hex()),
+            git::Head::Unborn(name) => format!("Branch {} · No commits yet", preview(&name)),
+            git::Head::Branch(name, id) => format!("Branch {} · HEAD {}", preview(&name), id.hex()),
+            git::Head::Detached(id) => format!("Detached HEAD {}", id.hex()),
         };
         let mut limited = data.more;
         for c in data.commits {
@@ -199,32 +199,32 @@ fn page(source: &Bound) -> Read<Page> {
                         before: None,
                         after: None,
                     },
-                    format!("与第 {} 个父提交比较", n + 1),
+                    format!("Compare with parent {}", n + 1),
                 )?;
             }
         }
         format!(
-            "Git · 本次绑定 {} · {}\n{head}\n最近 20 条以内{}{}\n工作区快照（不含子模块，未跟踪目录合并显示）\n{}\n未暂存差异\n{}\n已暂存差异\n{}",
+            "Git · Current binding {} · {}\n{head}\nUp to 20 recent commits{}{}\nWorking tree snapshot (submodules excluded, untracked directories grouped)\n{}\nUnstaged diff\n{}\nStaged diff\n{}",
             &source.binding().id.to_string()[..8],
             chrono::Local::now().format("%F %T"),
             if limited {
-                " · 部分，最多展示 8 个父提交"
+                " · Partial, up to 8 parents"
             } else {
                 ""
             },
             if data.shallow {
-                " · 浅仓，边界之前未读取"
+                " · Shallow repository, earlier history unavailable"
             } else {
                 ""
             },
             git_status(&data.status)?,
             if data.unstaged.is_empty() {
-                "无".into()
+                "None".into()
             } else {
                 preview(&data.unstaged)
             },
             if data.staged.is_empty() {
-                "无".into()
+                "None".into()
             } else {
                 preview(&data.staged)
             }
@@ -246,7 +246,7 @@ fn inspect(b: &Bound, r: &EvidenceRef) -> Read<(String, Vec<EvidenceRef>)> {
         let o = b.capture_resolve(r)?;
         if let Target::Session(f) = &o.target {
             let snap = b.episode(Some(&f.key))?;
-            anyhow::ensure!(snap.observations.contains(&o), "会话已更新");
+            anyhow::ensure!(snap.observations.contains(&o), "Session updated");
             for row in snap.observations {
                 if matches!(row.target, Target::Checkpoint { .. }) {
                     children.push(EvidenceRef::V1 {
@@ -262,12 +262,12 @@ fn inspect(b: &Bound, r: &EvidenceRef) -> Read<(String, Vec<EvidenceRef>)> {
             }
         }
         format!(
-            "首屏观测 · r{} · 时间 {} · 不保证完整，不作为批准依据",
+            "Snapshot · r{} · Time {} · May be incomplete. Do not use as approval.",
             o.source_revision, o.source_time
         )
     } else {
         match b.libra_resolve(r)? {
-            libra::Resolved::Commit(c) => format!("树 {} · {} 个父提交", c.tree, c.parents.len()),
+            libra::Resolved::Commit(c) => format!("Tree {} · {} parents", c.tree, c.parents.len()),
             libra::Resolved::Diff(files) => files
                 .into_iter()
                 .map(|f| preview(f.path.bytes()))
@@ -277,7 +277,7 @@ fn inspect(b: &Bound, r: &EvidenceRef) -> Read<(String, Vec<EvidenceRef>)> {
     };
     Ok((
         format!(
-            "{}\n{detail}\n核对时间 {}",
+            "{}\n{detail}\nChecked at {}",
             label(r),
             chrono::Local::now().format("%F %T")
         ),
@@ -345,7 +345,7 @@ impl Panel {
             .filter(|t| t.active())
             .map(|tool| tool::Diagnostic {
                 status: ToolStatus::Ready,
-                version: Some("本次会话".into()),
+                version: Some("This session".into()),
                 tool: Some(tool),
             });
         Ok(Self {
@@ -361,7 +361,7 @@ impl Panel {
                 .collect(),
             page: None,
             checkpoints: vec![],
-            detail: "仅本人可见 · 仓库内容按外部文本处理".into(),
+            detail: "Private · Repository contents treated as external text".into(),
             confirm: None,
             busy: false,
             token: fresh()?,
@@ -400,11 +400,11 @@ impl Panel {
     ) {
         self.busy = false;
         if std::time::Instant::now() >= end {
-            self.detail = "工具检测超时，请重试。".into();
+            self.detail = "Tool detection timed out. Retry.".into();
             return;
         }
         let Some(result) = result else {
-            self.detail = "已取消，保留原选择。".into();
+            self.detail = "Canceled. Previous selection kept.".into();
             return;
         };
         if kind == ToolKind::Git {
@@ -413,21 +413,21 @@ impl Panel {
                 .replace_git_until(result.tool.clone(), end)
                 .is_err()
             {
-                self.detail = "工具选择已过期。".into();
+                self.detail = "Tool selection expired.".into();
                 return;
             }
             self.page = None;
         }
         if std::time::Instant::now() >= end {
             self.tools[usize::from(kind == ToolKind::Libra)] = None;
-            self.detail = "工具检测超时，请重试。".into();
+            self.detail = "Tool detection timed out. Retry.".into();
             return;
         }
         let slot = &mut self.tools[usize::from(kind == ToolKind::Libra)];
         if let Some(old) = slot.replace(result).and_then(|d| d.tool) {
             old.revoke()
         }
-        self.detail = "诊断完成，未读取仓库。".into();
+        self.detail = "Diagnostics complete. No repository read.".into();
     }
     fn valid(&self, h: &Desktop) -> bool {
         h.repo_evidence
@@ -463,20 +463,20 @@ impl Panel {
             .text_sm()
             .child(
                 ui::bar()
-                    .child("任务证据")
+                    .child("Task evidence")
                     .id("evidence-header")
                     .overflow_x_scroll()
-                    .child(button("返回文档".into(), Close)),
+                    .child(button("Back to page".into(), Close)),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(0x42596b))
-                    .child("Esc 返回 · 关闭取消待处理的选择和诊断，保留本次已授权来源。⌃⌘L 锁定。"),
+                    .child("Esc to return · Closing cancels pending selections and checks. Authorized sources remain available this session. ⌃⌘L to lock."),
             )
             .child(div().py_2().child(self.detail.clone()));
         if self.busy {
-            return col.child("正在读取或保存…");
+            return col.child("Reading or saving…");
         }
         if self.show_tools {
             for (i, (name, kind)) in [("Git", ToolKind::Git), ("Libra", ToolKind::Libra)]
@@ -484,19 +484,19 @@ impl Panel {
                 .enumerate()
             {
                 let label = match self.tools[i].as_ref() {
-                    None => "未检测".to_owned(),
+                    None => "Not checked".to_owned(),
                     Some(d) => match d.status {
                         ToolStatus::Ready => {
                             format!(
-                                "已验证 · {} · {}",
+                                "Verified · {} · {}",
                                 d.tool.as_ref().map_or("", |t| t.source()),
                                 d.version.as_deref().unwrap_or("")
                             )
                         }
-                        ToolStatus::Missing => "未找到，可选择已安装程序".into(),
-                        ToolStatus::Untrusted => "未获信任，未启动".into(),
-                        ToolStatus::Unsupported => "此构建不在兼容清单".into(),
-                        ToolStatus::Failed => "验证失败，请重试".into(),
+                        ToolStatus::Missing => "Not found. Select an installed application.".into(),
+                        ToolStatus::Untrusted => "Untrusted. Did not launch.".into(),
+                        ToolStatus::Unsupported => "Build not on the compatibility list".into(),
+                        ToolStatus::Failed => "Verification failed. Try again.".into(),
                     },
                 };
                 col = col.child(format!("{name} · {label}")).child(
@@ -505,33 +505,36 @@ impl Panel {
                             format!(
                                 "{} {name}",
                                 if self.tools[i].is_some() {
-                                    "重试"
+                                    "Retry"
                                 } else {
-                                    "检测"
+                                    "Detect"
                                 }
                             ),
                             Diagnose(kind, false),
                         ))
-                        .child(button(format!("指定 {name} 程序"), Diagnose(kind, true))),
+                        .child(button(
+                            format!("Choose {name} executable"),
+                            Diagnose(kind, true),
+                        )),
                 );
             }
             col = col
-                .child("重选 Git 程序会撤销相关仓库许可。普通包未开放 Libra 只读接口。")
-                .child(button("稍后 · 继续使用文档或 Git".into(), Later));
+                .child("Changing Git revokes related repository access. The standard build does not include read-only Libra access.")
+                .child(button("Later · Continue with pages or Git".into(), Later));
         }
         if self.confirm.is_some() {
             col = col
-                .child(button("确认本次变更".into(), Confirm))
-                .child(button("放弃".into(), Open));
+                .child(button("Confirm changes".into(), Confirm))
+                .child(button("Discard".into(), Open));
         }
         col = col.child(
             ui::bar()
-                .child(button("选择 Git".into(), Choose(false)))
-                .child(button("选择 Libra".into(), Choose(true)))
-                .child(button("记录手填依据".into(), Manual)),
+                .child(button("Choose Git".into(), Choose(false)))
+                .child(button("Choose Libra".into(), Choose(true)))
+                .child(button("Record manual evidence".into(), Manual)),
         );
         if self.active.is_empty() {
-            col = col.child("尚无关联");
+            col = col.child("No association");
         }
         for (i, r) in self.active.iter().enumerate() {
             let EvidenceRef::V1 {
@@ -542,15 +545,15 @@ impl Panel {
                     .py_2()
                     .child(label(r))
                     .child(format!(
-                        " · 记录于 {}",
+                        " · Recorded at {}",
                         i64::try_from(observed_utc_ms.get())
                             .ok()
                             .and_then(chrono::DateTime::from_timestamp_millis)
                             .map(|t| t.with_timezone(&chrono::Local).format("%F %T").to_string())
-                            .unwrap_or_else(|| "时间未知".into())
+                            .unwrap_or_else(|| "Unknown time".into())
                     ))
-                    .child(button(format!("重验 {}", i + 1), Verify(i)))
-                    .child(button(format!("解绑 {}", i + 1), Detach(i))),
+                    .child(button(format!("Recheck {}", i + 1), Verify(i)))
+                    .child(button(format!("Unlink {}", i + 1), Detach(i))),
             );
         }
         if let Some(p) = &self.page {
@@ -559,7 +562,7 @@ impl Panel {
         {
             for (i, (name, _)) in self.entries().enumerate() {
                 if i == self.page.as_ref().map_or(0, |p| p.items.len()) {
-                    col = col.child(div().py_2().child("当前会话的检查点 · 仅部分首屏"));
+                    col = col.child(div().py_2().child("Session checkpoints · Partial snapshot"));
                 }
                 col = col.child(div().py_1().child(button(
                     format!(
@@ -619,13 +622,16 @@ impl Desktop {
             Open | Close => unreachable!(),
             Later => {
                 r.show_tools = false;
-                r.detail = "本次跳过。重新打开任务证据可再检测。".into();
+                r.detail = "Skipped this time. Reopen task evidence to check again.".into();
             }
             Diagnose(kind, manual) => {
                 let ticket = r.probe.ticket();
                 let automatic = (!manual).then(libraline_adapter::reader::request_deadline);
                 let picker = manual.then(|| {
-                    cx.prompt_for_paths(disk::picker(true, "选择已安装程序 · 仅检查受信任版本"))
+                    cx.prompt_for_paths(disk::picker(
+                        true,
+                        "Choose an installed application · Only trusted versions will be checked",
+                    ))
                 });
                 r.busy = true;
                 cx.spawn_in(w, async move |weak, cx| {
@@ -670,7 +676,7 @@ impl Desktop {
                 .detach();
             }
             Manual => {
-                r.detail = "将当前任务正文标为本人记录，未核验。不会读取正文中的路径。".into();
+                r.detail = "Mark the task text as your unverified note. Paths in the text will not be read.".into();
                 r.confirm = Some(EvidenceChange::Attach {
                     project: anchor.document,
                     reference: Box::new(EvidenceRef::V1 {
@@ -683,7 +689,10 @@ impl Desktop {
             }
             Detach(i) => {
                 let item = r.active.get(i).ok_or(Error::Stale)?;
-                r.detail = format!("解绑 {}？相关授权将失效，历史仍保留。", label(item));
+                r.detail = format!(
+                    "Unlink {}? Related access will end. History will be retained.",
+                    label(item)
+                );
                 r.confirm = Some(EvidenceChange::Detach(item.id()));
             }
             Confirm => {
@@ -708,9 +717,9 @@ impl Desktop {
                         if h.repository.as_ref().is_some_and(|r| r.token == token) {
                             h.repository = Panel::load(h, block).ok();
                             h.status = if result.is_ok() {
-                                "已记录证据变更"
+                                "Evidence change recorded"
                             } else {
-                                "未确认写入，请重新核对记录"
+                                "Write not confirmed. Check the record again."
                             }
                             .into();
                             cx.notify();
@@ -720,8 +729,10 @@ impl Desktop {
                 .detach();
             }
             Choose(libra) => {
-                let picker =
-                    cx.prompt_for_paths(disk::picker(false, "选择本地仓库 · 仅本次会话只读"));
+                let picker = cx.prompt_for_paths(disk::picker(
+                    false,
+                    "Select a local repository · Read-only for this session",
+                ));
                 r.busy = true;
                 r.page = None;
                 let ticket = r.probe.ticket();
@@ -734,10 +745,10 @@ impl Desktop {
                     let choice=weak.update_in(cx,|h,_,cx|{
                         h.prune_repository();
                         let r=h.repository.as_mut().filter(|r|r.token==token)?;
-                        if std::time::Instant::now()>=end{r.busy=false;r.detail="读取超时，请重选".into();cx.notify();return None}
+                        if std::time::Instant::now()>=end{r.busy=false;r.detail="Read timed out. Select again.".into();cx.notify();return None}
                         if let Some(d)=diagnostic{
                             if owner.replace_git_until(d.tool.clone(),end).is_err() || std::time::Instant::now()>=end {
-                                r.busy=false;r.detail="工具选择已过期。".into();cx.notify();return None
+                                r.busy=false;r.detail="Tool selection expired.".into();cx.notify();return None
                             }
                             r.tools[0]=Some(d);
                         }
@@ -748,7 +759,7 @@ impl Desktop {
                         });
                         if let Some(selection)=selection{r.pending=Some(selection.cancellation());return Some(selection)}
                         owner.check_selected_git();
-                        r.busy=false;r.detail="已取消，或来源不可用。可在任务中手填。".into();cx.notify();None
+                        r.busy=false;r.detail="Canceled or source unavailable. Enter evidence manually in the task.".into();cx.notify();None
                     }).ok().flatten();
                     let Some(choice)=choice else{return};
                     let result=cx.background_executor().spawn(async move{
@@ -762,8 +773,8 @@ impl Desktop {
                         if let Some(r)=h.repository.as_mut().filter(|r|r.token==token){
                             r.busy=false;
                             if let Ok((source,list))=result && let Ok(bound)=owner.register_repository(source) && owner.publish_in_time(&bound,end){
-                                r.pending=None;r.page=Some(list);r.detail="选择一项核对。列表为本次读取，不能证明完整历史。".into()
-                            }else{r.detail=if libra{"来源不可用或未通过只读检查。Libra 仅支持获准的 redb 测试包。可在任务中手填。"}else{"Git 状态未知。仓库已变化、超限或只读检查未通过，请重选或手填。"}.into()}
+                                r.pending=None;r.page=Some(list);r.detail="Select an item to check. The list shows this read only and may omit earlier records.".into()
+                            }else{r.detail=if libra{"Source unavailable or failed read-only checks. Libra supports only approved redb test builds. Enter evidence manually in the task."}else{"Git status unknown. The repository changed, exceeded a limit or failed read-only checks. Select again or enter manually."}.into()}
                             cx.notify()
                         }
                     });
@@ -783,11 +794,11 @@ impl Desktop {
                     r.page = None;
                 }
                 let Some(binding) = item.binding() else {
-                    r.detail = "本人记录，未核验。请核对任务正文。".into();
+                    r.detail = "Unverified personal note. Check the task text.".into();
                     return Ok(());
                 };
                 let Some(source) = owner.registered_source(binding.id) else {
-                    r.detail = "没有本次会话读取许可。请重新选仓并建立新关联。".into();
+                    r.detail = "No read permission for this session. Select the repository and link it again.".into();
                     return Ok(());
                 };
                 let end = libraline_adapter::reader::request_deadline();
@@ -831,7 +842,7 @@ impl Desktop {
                                 }
                             } else {
                                 r.detail =
-                                    "无法验证当前版本。关联的批准已冻结，请重选来源。".into();
+                                    "Cannot verify this version. Related approvals frozen. Select the source again.".into();
                                 r.page = None;
                             }
                             cx.notify()

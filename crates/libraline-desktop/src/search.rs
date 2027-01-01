@@ -89,7 +89,7 @@ impl Desktop {
         if !Graph::new(self.workspace.documents()).exists(target) {
             search.hits = Graph::new(self.workspace.documents()).search(&search.query);
             search.index = 0;
-            self.status = "原目标已失效，已刷新查找结果".into();
+            self.status = "The original target is unavailable. Search results refreshed.".into();
             return Ok(());
         }
         self.jump(target, cx)?;

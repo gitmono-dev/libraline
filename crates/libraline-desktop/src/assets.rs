@@ -102,7 +102,7 @@ impl Assets {
         };
         match s {
             Span::Image { asset, alt } => self.images.get(asset).map_or_else(
-                || missing(format!("图片不可用 · {alt}")),
+                || missing(format!("Image unavailable · {alt}")),
                 |r| r.object(alt, false),
             ),
             Span::Formula(source) => self
@@ -118,7 +118,7 @@ impl Assets {
                 })
                 .as_ref()
                 .map_or_else(
-                    || missing(format!("公式错误 · {source}")),
+                    || missing(format!("Formula error · {source}")),
                     |r| r.object(source, true),
                 ),
             _ => missing(

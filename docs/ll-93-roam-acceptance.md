@@ -18,3 +18,12 @@ The updated brief removes Pages and Calendar from the header, the LibraLine labe
 
 - In an isolated HOME, the offline locked desktop suite passed 192 tests with one ignored. shared_writing_toolbar switches Daily Notes and pages three times at each of 680, 727, 728, 1150 and 1745 points and cycles the sidebar at docked widths. It checks the 200 × 30 search control, 28 × 28 buttons in order, menu access and unchanged content. save_warning_belongs_to_its_page checks that a different page never suggests retrying the wrong save. workspace_header_alignment, controls_keyboard, controls_keyboard_protects_input, daily_more_overlay_keeps_page_in_place and disk_reconnect_after_full_disk passed. These are GPUI tests. Native visual and IME checks remain separate.
 - The previous version reopened both closed v3 and v4 fixture copies, compared snapshots with restored backups, reproduced both backup digests and denied delivery. Revert the toolbar changes to restore the old controls without writing an earlier database over saved content.
+
+## English-only desktop
+
+The user requested English throughout the interface. This supersedes the system language picker and dual-language UI checks for future candidates. Open Graphs and Settings with ⇧⌘, to rename the graph. Use More → Go to date or ⇧⌘B for navigation. Text input, search and IME support remain multilingual. The original graph schema, Markdown export format and existing user content are unchanged.
+
+- With a temporary HOME, locked offline dependencies and synthetic data, 191 desktop tests and 43 core tests passed. One desktop test was ignored. english_settings_ignore_legacy_preference, legacy_preference_survives_default_store_failure and shortcuts_available_without_graph check legacy startup, renaming in Chinese and keyboard access. The previous code opened the v3 and v4 copies and verified both backups and denied delivery.
+- A signed Release launched offline in an isolated HOME with a zh-Hans legacy preference. The English Daily Notes screen retained the graph name and sidebar navigation. The window had no Pages or Calendar icons in the toolbar, sidebar footer or editor status strip. The language file was unchanged and the test process exited. This is a startup check only.
+
+操作说明（验收文档）　点击左上角工作区名称，选择 Graphs and Settings 修改工作区名称。工具栏的更多菜单可用 Go to date 跳转日期，侧栏的 All Pages 可查看页面。界面固定为英文，保留中文输入、搜索和已有内容。旧版语言偏好无需删除。

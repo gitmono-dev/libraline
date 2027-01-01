@@ -4,6 +4,8 @@ use libraline_service::NoteService as Store;
 use libraline_store::Receipt;
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub(super) const GRAPH_OPENED: &str = "Graph opened · Collaboration is off by default. Use /Lock collaboration to review prior grants.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
     Recent(usize),
@@ -182,11 +184,7 @@ impl Desktop {
                 self.disk.failed.insert(doc);
                 self.status = format!(
                     "{} · {e:#}",
-                    tr(
-                        cx,
-                        "Autosave failed. Draft retained. Retry with ⌘S",
-                        "自动保存失败，草稿已保留，按 ⌘S 重试"
-                    )
+                    "Autosave failed. Draft retained. Retry with ⌘S"
                 );
             }
             cx.notify();
@@ -241,7 +239,7 @@ impl Desktop {
             self.focus(w, cx);
         }
         let Some(f) = &self.field else { return };
-        if f.switcher.is_none() && f.overview.is_none() && f.settings.is_none() {
+        if f.switcher.is_none() && f.overview.is_none() && !f.settings {
             return;
         }
         if f.view
@@ -250,12 +248,9 @@ impl Desktop {
         {
             return;
         }
-        if let Some(lang) = f.settings {
+        if f.settings && self.disk.store.is_some() {
             let blocks = f.view.read(cx).document().blocks();
-            if lang != locale::choice(cx)
-                || blocks.len() != 1
-                || text(&blocks[0]) != self.prefs.name
-            {
+            if blocks.len() != 1 || text(&blocks[0]) != self.prefs.name {
                 return;
             }
         }
@@ -305,22 +300,17 @@ impl Desktop {
             return;
         }
         if self.blocked() {
-            self.status = if self.field.as_ref().is_some_and(|f| f.settings.is_some()) {
-                tr(
-                    cx,
-                    "Press Enter to save settings or Esc to cancel before quitting",
-                    "退出前请按回车保存设置，或按 Esc 取消",
-                )
-                .into()
+            self.status = if self.field.as_ref().is_some_and(|f| f.settings) {
+                "Press Enter to save settings or Esc to cancel before quitting".into()
             } else {
-                "请先完成输入、选择或在途保存".into()
+                "Finish typing, choosing or saving first".into()
             };
             return;
         }
         if action != Intent::FirstSave && !discard && self.dirty_tab().is_some() && !self.pristine()
         {
             self.disk.confirm = Some(action);
-            self.status = "工作区有未保存的文档".into();
+            self.status = "The graph contains unsaved pages".into();
             return;
         }
         self.disk.confirm = None;
@@ -349,11 +339,11 @@ impl Desktop {
                 multiple: false,
                 prompt: Some(
                     if action == Intent::Open {
-                        "打开工作区目录"
+                        "Open graph folder"
                     } else if evidence {
-                        "在此目录新建 v4 实验工作区，旧版无法打开"
+                        "Create a v4 experimental graph here. Earlier versions cannot open it."
                     } else {
-                        "在此目录新建工作区"
+                        "Create a graph in this folder"
                     }
                     .into(),
                 ),
@@ -391,7 +381,7 @@ impl Desktop {
             let _ = weak.update_in(cx, |h, w, cx| {
                 h.disk.choosing = false;
                 if h.blocked() || h.revisions() != before || original_tab != h.tab {
-                    h.status = "编辑期间取消切换，当前文档已保留".into();
+                    h.status = "Switch canceled during editing. Your page was retained.".into();
                 } else {
                     let result = result.and_then(|(path, store)| {
                         if action == Intent::FirstSave {
@@ -413,7 +403,7 @@ impl Desktop {
                         }
                     });
                     if let Err(e) = result {
-                        h.status = format!("工作区操作失败 · {e:#}")
+                        h.status = format!("Graph operation failed · {e:#}")
                     }
                 }
                 h.sync(cx);
@@ -429,7 +419,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Fallible<()> {
-        ensure!(!self.blocked(), "仍有未完成的操作");
+        ensure!(!self.blocked(), "Some operations are still pending");
         let snapshot = store.snapshot()?;
         let owners = snapshot
             .docs
@@ -439,14 +429,14 @@ impl Desktop {
         let workspace = snapshot.hydrate()?;
         let mut assets = Assets::default();
         for bytes in snapshot.images.into_values() {
-            assets.insert(Raster::decode(bytes).context("图片损坏")?);
+            assets.insert(Raster::decode(bytes).context("Damaged image")?);
         }
         let ids: Vec<_> = workspace.documents().map(|d| d.id).collect();
         // Allocate the first empty draft before replacing the current workspace.
         let mut workspace = workspace;
         let mut placeholder = None;
         if ids.is_empty() {
-            let doc = workspace.create(tr(cx, "Untitled 1", "未命名 1"))?;
+            let doc = workspace.create("Untitled 1")?;
             placeholder = Some(doc);
             let v = workspace.open(doc)?;
             workspace.edit(
@@ -491,27 +481,30 @@ impl Desktop {
         }
         self.daily.switched();
         self.calendar.switched();
-        self.status = "工作区已打开 · 协作默认关闭，使用 /锁定协作 核对旧授权".into();
+        self.status = GRAPH_OPENED.into();
         if self.daily.enabled && self.open_diary(w, cx).is_err() {
-            self.status = "日记暂不可用，请从文档导航重试".into();
+            self.status = "Daily Notes unavailable. Retry from All Pages.".into();
         }
         self.sync(cx);
         self.focus(w, cx);
         Ok(())
     }
     fn reconnect(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Fallible<()> {
-        ensure!(self.disk.pending.is_empty(), "请等待在途保存结束再重试");
+        ensure!(
+            self.disk.pending.is_empty(),
+            "Wait for the pending save before retrying"
+        );
         let selected = self.workspace.session(self.active().id)?.doc();
         let target = (selected.id, selected.revision);
-        let mut store = self.disk.store.take().context("未打开工作区")?;
+        let mut store = self.disk.store.take().context("No graph open")?;
         self.disk.choosing = true;
-        self.status = "正在恢复工作区并核对保存回执".into();
+        self.status = "Reconnecting and checking save receipts".into();
         cx.spawn_in(w, async move |weak, cx| {
             let (store, result) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = std::sync::Arc::get_mut(&mut store)
-                        .context("工作区仍在使用，请稍后重试")
+                        .context("Graph in use. Try again later.")
                         .and_then(Store::recover);
                     (store, result)
                 })
@@ -527,12 +520,17 @@ impl Desktop {
                             .iter()
                             .filter_map(|t| h.workspace.session(t[0].id).ok())
                             .find(|s| s.doc().id == r.doc)
-                            .context("无法定位原文档")?
+                            .context("Original page not found")?
                             .saved_revision();
                         if saved != Some(r.revision) {
                             h.workspace.acknowledge(r.doc, base, r.revision)?;
                         }
-                        let snapshot = h.disk.store.as_ref().context("工作区未连接")?.snapshot()?;
+                        let snapshot = h
+                            .disk
+                            .store
+                            .as_ref()
+                            .context("Graph disconnected")?
+                            .snapshot()?;
                         h.disk.owners = snapshot
                             .docs
                             .values()
@@ -543,12 +541,12 @@ impl Desktop {
                     let current = h.workspace.session(h.active().id)?.doc();
                     ensure!(
                         (current.id, current.revision) == target,
-                        "重连时文档已切换或更改，请重新保存"
+                        "Page switched or changed during reconnection. Save again."
                     );
                     h.save_active(w, cx)
                 });
                 if let Err(e) = retry {
-                    h.status = format!("草稿已保留 · {e:#}");
+                    h.status = format!("Draft retained · {e:#}");
                 }
                 cx.notify();
             });
@@ -561,7 +559,7 @@ impl Desktop {
             !self.disk.choosing
                 && self.field.is_none()
                 && !self.tabs[self.tab].iter().any(|p| p.marked),
-            "请先完成当前输入"
+            "Finish composing first"
         );
         let Some(store) = &self.disk.store else {
             self.intent(Intent::FirstSave, false, w, cx);
@@ -574,7 +572,7 @@ impl Desktop {
         let d = session.doc();
         let doc = d.id;
         if self.disk.pending.contains_key(&doc) {
-            self.save_hint(doc, "已在保存，未重复提交".into());
+            self.save_hint(doc, "Save already in progress".into());
             return Ok(());
         }
         if !session.dirty() {
@@ -587,7 +585,7 @@ impl Desktop {
                 .owners
                 .get(d.title.trim())
                 .is_none_or(|owner| *owner == doc),
-            "请先保存占用此标题的页面或更换标题"
+            "Save the page using this title first, or choose another title"
         );
         ensure!(
             !self
@@ -595,7 +593,7 @@ impl Desktop {
                 .in_flight_names
                 .iter()
                 .any(|(owner, name)| *owner != doc && name == d.title.trim()),
-            "此标题仍在写入，请稍后重试"
+            "This title is being saved. Try again later."
         );
         self.disk.unbound.remove(&doc);
         let result = self.submit_page(self.active().id, false, cx);
@@ -610,7 +608,7 @@ impl Desktop {
         automatic: bool,
         cx: &mut Context<Self>,
     ) -> Fallible<()> {
-        let store = self.disk.store.as_ref().context("工作区未连接")?;
+        let store = self.disk.store.as_ref().context("Graph disconnected")?;
         let session = self.workspace.session(view)?;
         let d = session.doc();
         let doc = d.id;
@@ -624,7 +622,12 @@ impl Desktop {
             {
                 q.images.insert(
                     asset.clone(),
-                    images.images.get(asset).context("缺少图片")?.bytes.clone(),
+                    images
+                        .images
+                        .get(asset)
+                        .context("Missing image")?
+                        .bytes
+                        .clone(),
                 );
             }
         }
@@ -641,7 +644,7 @@ impl Desktop {
         if automatic {
             self.disk.automatic = Some(doc);
         } else {
-            self.save_hint(doc, "保存中…".into());
+            self.save_hint(doc, "Saving…".into());
         }
         cx.spawn(async move |weak, cx| {
             loop {
@@ -670,7 +673,8 @@ impl Desktop {
                         if h.calendar.visible && h.refresh_agenda().is_err() {
                             h.board.current = None;
                             h.board.queued = None;
-                            h.status.push_str(" · 日历刷新失败，请重新打开核对");
+                            h.status
+                                .push_str(" · Calendar refresh failed. Reopen to check.");
                         }
                         if h.board.memory == Some(doc) && h.memory(doc, None).is_err() {
                             h.board.memory = None;
@@ -688,7 +692,10 @@ impl Desktop {
                         // An automatic write may outlive the UI that started it.
                         // Keep intervening feedback (e.g. Settings validation).
                         if h.owns_save_hint(doc) || h.status.is_empty() {
-                            h.save_hint(doc, format!("结果待确认 · {request} · 已保留草稿"));
+                            h.save_hint(
+                                doc,
+                                format!("Pending confirmation · {request} · Draft retained"),
+                            );
                         }
                         cx.notify();
                     }
@@ -729,7 +736,7 @@ impl Desktop {
                 r.id == request
                     && r.doc == doc
                     && Some(r.identity) == self.disk.store.as_deref().map(Store::identity),
-                "回执不匹配"
+                "Receipt mismatch"
             );
             self.workspace.acknowledge(doc, base, r.revision)?;
             Ok(r.revision)
@@ -746,9 +753,11 @@ impl Desktop {
         };
         self.disk.failed.insert(doc);
         let message = if self.disk.store.as_ref().is_some_and(|s| s.stopped()) {
-            format!("{name} · 写入故障，草稿保留。恢复磁盘空间或权限后按 ⌘S 核对并重试")
+            format!(
+                "{name} · Write failed. Draft retained. Restore disk space or permissions and retry with ⌘S."
+            )
         } else {
-            format!("{name} · 保存失败，草稿保留 · {e:#}")
+            format!("{name} · Save failed. Draft retained · {e:#}")
         };
         self.save_hint(doc, message);
     }
@@ -765,30 +774,34 @@ pub(super) fn picker(file: bool, prompt: &'static str) -> gpui_kit::PathPromptOp
 impl Desktop {
     pub fn exchange(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked() || !self.disk.uncertain.is_empty() {
-            self.status = "请先完成输入或确认保存结果".into();
+            self.status = "Finish typing or confirm the save result".into();
             return;
         }
         let store = self.disk.store.clone();
         let session = self.workspace.session(self.active().id).unwrap();
         let id = session.doc().id;
         let prompt = match op {
-            Op::UpgradeEvidence if self.repo_evidence => "选择三期工作区，另存为 v4 证据实验副本",
+            Op::UpgradeEvidence if self.repo_evidence => {
+                "Choose a phase 3 graph to copy as a v4 evidence graph"
+            }
             Op::UpgradeEvidence => {
-                self.status = "请使用 --repo-evidence 启动".into();
+                self.status = "Start with --repo-evidence".into();
                 return;
             }
-            Op::Upgrade => "选择一期或二期工作区目录，保留原件",
-            Op::Restore => "选择工作区 JSON 备份",
-            Op::Export if store.is_some() && !session.dirty() => "导出当前已保存文档到此目录",
+            Op::Upgrade => "Choose a phase 1 or 2 graph folder. The original will be kept.",
+            Op::Restore => "Choose a graph JSON backup",
+            Op::Export if store.is_some() && !session.dirty() => {
+                "Export the saved page to this folder"
+            }
             Op::Backup if store.is_some() && self.dirty_tab().is_none() => {
-                "备份全部已保存文档与私有历史，包括证据定位信息"
+                "Back up all saved pages and private history, including evidence locations"
             }
             Op::Export => {
-                self.status = "请先保存当前文档".into();
+                self.status = "Save this page first".into();
                 return;
             }
             _ => {
-                self.status = "请先保存所有文档".into();
+                self.status = "Save all pages first".into();
                 return;
             }
         };
@@ -803,7 +816,7 @@ impl Desktop {
                 };
                 let dest = if matches!(op, Op::Restore | Op::Upgrade | Op::UpgradeEvidence) {
                     let next = weak.update(cx, |_, cx| {
-                        cx.prompt_for_paths(picker(false, "恢复到空目录"))
+                        cx.prompt_for_paths(picker(false, "Restore to an empty folder"))
                     })?;
                     let Some(dir) = next.await??.and_then(|v| v.into_iter().next()) else {
                         return Ok(None);
@@ -823,7 +836,7 @@ impl Desktop {
                             }
                             return Store::restore_backup(&path, &dir).map(Some);
                         }
-                        let store = store.context("未打开工作区")?;
+                        let store = store.context("No graph open")?;
                         if matches!(op, Op::Export) {
                             store.export_markdown(id, &path)
                         } else {
@@ -837,14 +850,17 @@ impl Desktop {
             let _ = weak.update_in(cx, |h, w, cx| {
                 h.disk.choosing = false;
                 h.status = match result {
-                    Ok(None) => "已取消".into(),
+                    Ok(None) => "Canceled".into(),
                     Ok(Some(p))
                         if matches!(op, Op::Restore | Op::Upgrade | Op::UpgradeEvidence) =>
                     {
-                        format!("恢复成功，⌘O 打开其所在目录 · {}", p.display())
+                        format!("Restored. Use ⌘O to open the folder · {}", p.display())
                     }
-                    Ok(Some(p)) => format!("已导出操作开始时的保存版本 · {}", p.display()),
-                    Err(e) => format!("文件操作失败 · {e:#}"),
+                    Ok(Some(p)) => format!(
+                        "Exported the version saved when the operation began · {}",
+                        p.display()
+                    ),
+                    Err(e) => format!("File operation failed · {e:#}"),
                 };
                 h.focus(w, cx);
                 cx.notify()
@@ -857,7 +873,7 @@ impl Desktop {
 impl Desktop {
     pub fn export_handoff(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.blocked() || !self.disk.uncertain.is_empty() {
-            self.status = "请先完成输入或保存".into();
+            self.status = "Finish typing or saving first".into();
             return;
         }
         let Some(delegation::Panel::Handoff(draft, None, _)) = &self.delegation else {
@@ -869,7 +885,10 @@ impl Desktop {
         }
         let draft = draft.clone();
         self.disk.choosing = true;
-        let choice = cx.prompt_for_paths(picker(false, "将预览的交接文件写入此目录（不覆盖）"));
+        let choice = cx.prompt_for_paths(picker(
+            false,
+            "Write the previewed handoff here without overwriting files",
+        ));
         cx.spawn_in(w,async move|weak,cx|{
             let path=choice.await;
             let _=weak.update(cx,|h,cx|{
@@ -877,13 +896,13 @@ impl Desktop {
                 let result=(||->Fallible<_>{
                     let Some(dir)=path??.and_then(|paths|paths.into_iter().next()) else{return Ok(None)};
                     ensure!(!h.blocked() && h.disk.uncertain.is_empty() &&
-                        matches!(&h.delegation,Some(delegation::Panel::Handoff(current,None,_)) if current.markdown()==draft.markdown()),"交接已取消或内容变化");
+                        matches!(&h.delegation,Some(delegation::Panel::Handoff(current,None,_)) if current.markdown()==draft.markdown()),"Handoff canceled or content changed");
                     let session=h.workspace.session(h.active().id)?;
-                    ensure!(session.doc().id==draft.document() && !session.dirty(),"请先保存并重新预览");
+                    ensure!(session.doc().id==draft.document() && !session.dirty(),"Save and preview again");
                     h.validate_sources(draft.document(),draft.task(),Some(draft.clips()))?;
-                    h.disk.store.as_ref().context("工作区已关闭")?.export_handoff(&draft,&dir).map(Some)
+                    h.disk.store.as_ref().context("Graph closed")?.export_handoff(&draft,&dir).map(Some)
                 })();
-                h.status=match result{Ok(Some(path))=>format!("已导出 {} · 副本无法收回",path.display()),Ok(None)=>"已取消".into(),Err(e)=>format!("未导出 · {e:#}")};
+                h.status=match result{Ok(Some(path))=>format!("Exported {} · Copies cannot be recalled",path.display()),Ok(None)=>"Canceled".into(),Err(e)=>format!("Export failed · {e:#}")};
                 cx.notify();
             });
         }).detach();
@@ -921,7 +940,7 @@ impl Desktop {
             return Err(Error::Dirty);
         }
         self.disk.choosing = true;
-        let choice = cx.prompt_for_paths(picker(true, "选取 UTF-8 文本或 Markdown 文件"));
+        let choice = cx.prompt_for_paths(picker(true, "Choose a UTF-8 text or Markdown file"));
         cx.spawn_in(w, async move |weak, cx| {
             let selected = choice
                 .await
@@ -954,7 +973,7 @@ impl Desktop {
                     }
                     h.focus(w, cx);
                 } else {
-                    h.status = "未导入资料 · 已取消、文件无效或文档已变化".into()
+                    h.status = "Source not imported. Canceled, invalid file or page changed.".into()
                 }
                 cx.notify();
             });
@@ -992,13 +1011,17 @@ impl Desktop {
         if x.range.as_ref() != Some(&range) {
             let old = &d.block(x.target)?.content;
             let prior = if let Kind::ExcerptV1(meta) = &old.kind {
-                format!("原选段 {:02x?}\n{}", meta.file_digest, old.body.plain())
+                format!(
+                    "Original excerpt {:02x?}\n{}",
+                    meta.file_digest,
+                    old.body.plain()
+                )
             } else {
-                "将新增资料子块".into()
+                "A source block will be added".into()
             };
             let next = x.preview.selected(range.clone())?;
             x.comparison = Some(format!(
-                "{prior}\n新选段 · 字节 {}..{} · SHA-256 {:02x?}\n{next}",
+                "{prior}\nNew excerpt · Bytes {}..{} · SHA-256 {:02x?}\n{next}",
                 range.start, range.end, x.preview.digest
             ));
             x.range = Some(range);
@@ -1030,7 +1053,7 @@ impl Desktop {
         let store = store.clone();
         self.disk.publishing = true;
         self.disk.pending.insert(doc, request);
-        self.status = "正在保存选段…".into();
+        self.status = "Saving excerpt…".into();
         // submit and confirm can synchronously drain expired grants. Keep
         // the complete operation off both the UI and GPUI test executors.
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -1041,7 +1064,7 @@ impl Desktop {
                     let ticket = store.submit(q.clone())?;
                     match ticket.recv_blocking() {
                         Ok(Ok(receipt)) => Ok(receipt),
-                        _ => store.confirm(&q)?.context("未提交"),
+                        _ => store.confirm(&q)?.context("Not submitted"),
                     }
                 })();
                 let _ = sender.send(result);
@@ -1058,7 +1081,7 @@ impl Desktop {
                 match receiver.try_recv() {
                     Ok(result) => break result,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        break Err(anyhow::anyhow!("保存中断"));
+                        break Err(anyhow::anyhow!("Save interrupted"));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
@@ -1066,7 +1089,8 @@ impl Desktop {
                     && weak
                         .update(cx, |h, cx| {
                             if h.disk.uncertain.insert(doc) {
-                                h.status = "资料选段回执待确认，编辑暂时冻结".into();
+                                h.status =
+                                    "Editing paused while the excerpt save is pending".into();
                                 cx.notify();
                             }
                         })
@@ -1092,12 +1116,12 @@ impl Desktop {
                             && Some(r.identity) == h.disk.store.as_deref().map(Store::identity) =>
                     {
                         if h.workspace.publish_excerpt(stage, r.revision).is_ok() {
-                            "资料选段已保存"
+                            "Source excerpt saved"
                         } else {
-                            "已保存，请重新打开工作区核对"
+                            "Saved. Reopen the graph to verify."
                         }
                     }
-                    _ => "未能确认资料选段，已保留原文，请重新打开核对",
+                    _ => "Excerpt not confirmed. Original retained. Reopen to check.",
                 }
                 .into();
                 h.sync(cx);

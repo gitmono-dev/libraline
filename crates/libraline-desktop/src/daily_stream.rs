@@ -317,7 +317,7 @@ impl Desktop {
             _ => self.daily.current == Some(key) && self.daily.bound == doc && doc.is_some(),
         };
         if !matches {
-            self.status = "日期已变化或仍在保存，请重新定位".into();
+            self.status = "Date changed or save pending. Locate the day again.".into();
             self.focus(w, cx);
             cx.notify();
             return;
@@ -446,11 +446,7 @@ impl Desktop {
                 .child(
                     appearance::title()
                         .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .child(if locale::zh(cx) {
-                            row.day.format("%Y年%-m月%-d日").to_string()
-                        } else {
-                            date_label(row.day)
-                        }),
+                        .child(date_label(row.day)),
                 );
             let mut note = String::new();
             let mut body = div()
@@ -464,15 +460,15 @@ impl Desktop {
                 let p = &self.tabs[index][0];
                 let s = self.workspace.session(p.id).unwrap();
                 note.push_str(if self.disk.uncertain.contains(&id) {
-                    "结果待确认"
+                    "Pending confirmation"
                 } else if self.disk.pending.contains_key(&id) {
-                    "保存中"
+                    "Saving"
                 } else if self.disk.failed.contains(&id) {
-                    "保存失败"
+                    "Save failed"
                 } else if s.dirty() {
-                    "未保存"
+                    "Unsaved"
                 } else {
-                    "已保存"
+                    "Saved"
                 });
                 // A long day has a moving editor viewport. The outer offset
                 // alone drives the slice, including over nested rich text.
@@ -533,7 +529,7 @@ impl Desktop {
                             .top_0()
                             .text_sm()
                             .text_color(rgb(0xa6b8c4))
-                            .child(tr(cx, HINT, "点击此处开始书写，输入 / 查看命令。")),
+                            .child(HINT),
                     );
                 }
                 stack = stack.child(
@@ -555,7 +551,7 @@ impl Desktop {
                             .text_color(rgb(0xa6b8c4))
                             .cursor_pointer()
                             .child(div().w(px(16.)).text_color(rgb(0x394b59)).child("•"))
-                            .child(tr(cx, HINT, "点击此处开始书写，输入 / 查看命令。"))
+                            .child(HINT)
                     }
                     result => {
                         conflict = true;
@@ -564,11 +560,11 @@ impl Desktop {
                             Ok(daily::Page::One(id)) => vec![id],
                             _ => vec![],
                         };
-                        note.push_str("标题冲突或保存待核对");
+                        note.push_str("Title conflict or save needs review");
                         body = body.flex_col();
                         for id in ids {
                             body = body.child(ui::button(
-                                format!("核对原件 {id}"),
+                                format!("Check original {id}"),
                                 Op::Original(day, id),
                                 false,
                                 cx,
@@ -598,15 +594,10 @@ impl Desktop {
                         .bg(rgb(0x8395a1)),
                 );
             }
-            if note == "已保存" {
+            if note == "Saved" {
                 note.clear();
             }
-            heading = heading.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x536879))
-                    .child(locale::label(cx, &note).to_owned()),
-            );
+            heading = heading.child(div().text_xs().text_color(rgb(0x536879)).child(note));
             body = body.top(px(top + local)).h(px(size));
             #[cfg(test)]
             {
@@ -636,7 +627,7 @@ impl Desktop {
                         .top(px(y + row.extent() - TAIL))
                         .left(px(inset))
                         .text_sm()
-                        .child(locale::label(cx, "已到最早记录")),
+                        .child("Start of history"),
                 );
             }
         }

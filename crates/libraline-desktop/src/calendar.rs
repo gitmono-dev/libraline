@@ -216,7 +216,7 @@ impl Desktop {
             owner.schedule(doc, change).map_err(|_| Error::Stale)?;
             self.field = None;
             self.board.current = Some(owner.history(None).map_err(|_| Error::Stale)?);
-            self.status = "已更新任务日期".into();
+            self.status = "Task date updated".into();
         }
         self.field = None;
         Ok(())
@@ -244,27 +244,27 @@ impl Desktop {
                         .unwrap_or(State::Pending)
                 };
                 let (group, label) = match state {
-                    State::Pending => (1, "待办"),
-                    State::Running => (2, "进行中"),
-                    State::Question => (2, "待答复"),
-                    State::Review => (2, "待审阅"),
-                    State::Paused => (1, "已暂停"),
-                    State::Failed => (1, "失败"),
-                    State::Done => (0, "已完成"),
+                    State::Pending => (1, "To do"),
+                    State::Running => (2, "In progress"),
+                    State::Question => (2, "Awaiting a reply"),
+                    State::Review => (2, "Awaiting review"),
+                    State::Paused => (1, "Paused"),
+                    State::Failed => (1, "Failed"),
+                    State::Done => (0, "Done"),
                 };
                 let title = b.content.body.plain();
                 groups[if today { 0 } else { group }].push(Item {
                     op: Op::Visit(d.id, b.id, self.calendar.epoch),
                     title: if title.trim().is_empty() {
-                        "未命名任务".into()
+                        "Untitled task".into()
                     } else {
                         title
                     },
                     context: format!(
                         "{}{}  ·  {label}  ·  {}",
                         d.title,
-                        if s.dirty() { " • 未保存" } else { "" },
-                        day.map_or("未安排".into(), ToString::to_string)
+                        if s.dirty() { " • Unsaved" } else { "" },
+                        day.map_or("Unscheduled".into(), ToString::to_string)
                     ),
                 });
             }
@@ -274,8 +274,6 @@ impl Desktop {
     pub fn daily_view(&self, width: f32, rail: bool, cx: &Context<Self>) -> gpui_kit::Div {
         use Op::*;
         let day = self.calendar.today;
-        let weekday = ["一", "二", "三", "四", "五", "六", "日"]
-            [day.weekday().num_days_from_monday() as usize];
         let mut root = div()
             .size_full()
             .flex()
@@ -291,17 +289,17 @@ impl Desktop {
                     .overflow_x_scroll()
                     .children(
                         self.diary_available()
-                            .then(|| button("每日日记", Diary, false, cx)),
+                            .then(|| button("Daily Notes", Diary, false, cx)),
                     )
                     .when(self.disk.store.is_none(), |s| {
-                        s.child(button("打开工作区", OpenWorkspace, true, cx))
-                            .child(button("新建工作区", CreateWorkspace, false, cx))
+                        s.child(button("Open graph", OpenWorkspace, true, cx))
+                            .child(button("New Graph", CreateWorkspace, false, cx))
                     })
                     .when(self.disk.store.is_some() && !rail, |s| {
-                        s.child(button("工作区", Workspaces, false, cx))
+                        s.child(button("Graph", Workspaces, false, cx))
                     })
-                    .child(button("新建文档", New, false, cx))
-                    .child(button("回到编辑器 Esc", Resume, false, cx)),
+                    .child(button("New page", New, false, cx))
+                    .child(button("Back to editor Esc", Resume, false, cx)),
             );
         root = self.safety_bars(root, cx);
         let mut list = div()
@@ -315,32 +313,25 @@ impl Desktop {
             .px(px(appearance::inset(width)))
             .pt(px(36.))
             .pb_6()
-            .child(appearance::title().child(if locale::zh(cx) {
-                format!("{day}   星期{weekday}")
-            } else {
-                day.format("%A, %B %-d, %Y").to_string()
-            }))
+            .child(appearance::title().child(day.format("%A, %B %-d, %Y").to_string()))
             .child(
                 div()
                     .mt(px(32.))
                     .text_sm()
                     .text_color(rgb(0x526575))
-                    .child(locale::label(cx, "今天")),
+                    .child("Today"),
             );
         if self.disk.store.is_none() {
-            list = list.child(div().py_2().child(locale::label(
-                cx,
-                "尚未选择工作区。打开已有工作区，或在空文件夹中开始。",
-            )));
+            list = list.child(
+                div()
+                    .py_2()
+                    .child("Open an existing graph or start in an empty folder."),
+            );
         }
-        for (i, (name, items)) in [
-            tr(cx, "Scheduled", "今日安排"),
-            tr(cx, "To do", "待办"),
-            tr(cx, "In progress", "进行中"),
-        ]
-        .into_iter()
-        .zip(self.agenda())
-        .enumerate()
+        for (i, (name, items)) in ["Scheduled", "To do", "In progress"]
+            .into_iter()
+            .zip(self.agenda())
+            .enumerate()
         {
             list = list.child(
                 div()
@@ -355,7 +346,7 @@ impl Desktop {
                         .py_1()
                         .text_sm()
                         .text_color(rgb(0x536879))
-                        .child(locale::label(cx, "暂无任务")),
+                        .child("No tasks"),
                 )
             }
             for item in items {
@@ -436,7 +427,7 @@ impl Desktop {
             Op::Apply | Op::Enter => {
                 let raw = text(&f.view.read(cx).document().blocks()[0]);
                 let Some(day) = daily::parse(&format!("Daily · {raw}")) else {
-                    self.status = "日期无效，请输入 YYYY-MM-DD 格式的有效公历日期".into();
+                    self.status = "Enter a valid date in YYYY-MM-DD format".into();
                     return Ok(());
                 };
                 self.daily.key(day)
@@ -453,13 +444,16 @@ impl Desktop {
         let day = key.1;
         let start = day.with_day(1).unwrap();
         let mut head = bar().id("month-move").overflow_x_scroll().child(format!(
-            "{} 年 {} 月",
+            "{}-{:02}",
             day.year(),
             day.month()
         ));
         for (name, target) in [
-            ("上月", day.checked_sub_months(chrono::Months::new(1))),
-            ("下月", day.checked_add_months(chrono::Months::new(1))),
+            (
+                "Previous month",
+                day.checked_sub_months(chrono::Months::new(1)),
+            ),
+            ("Next month", day.checked_add_months(chrono::Months::new(1))),
         ] {
             if let Some(target) = target.filter(|d| (1..=9999).contains(&d.year())) {
                 head = head.child(button(
@@ -471,8 +465,8 @@ impl Desktop {
             }
         }
         for (name, target) in [
-            ("今天", Some(self.calendar.today)),
-            ("昨天", self.calendar.today.pred_opt()),
+            ("Today", Some(self.calendar.today)),
+            ("Yesterday", self.calendar.today.pred_opt()),
         ] {
             if let Some(target) = target.filter(|d| (1..=9999).contains(&d.year())) {
                 head = head.child(button(
@@ -488,7 +482,7 @@ impl Desktop {
             .max_w(px(480.))
             .mx_auto()
             .child(head)
-            .child(locale::label(cx, "↑ ↓ 选择相邻日 · 回车跳转 · Esc 取消"));
+            .child("↑ ↓ Change day · Enter to go · Esc to cancel");
         let lead = start.weekday().num_days_from_monday() as i64;
         for week in 0..6 {
             let mut line = div().flex().w_full().items_center();

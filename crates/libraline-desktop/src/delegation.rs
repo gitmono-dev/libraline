@@ -46,9 +46,9 @@ impl Desktop {
         if matches!(choice, Log) {
             ensure!(
                 self.experimental,
-                "跨文档实验未启用 · 请使用 --cross-memory 启动"
+                "Start with --cross-memory to use cross-page memory"
             );
-            let owner = self.disk.store.as_ref().context("请先保存工作区")?;
+            let owner = self.disk.store.as_ref().context("Save the graph first")?;
             let h = owner.history(None)?;
             let mut items = Vec::new();
             for (id, (seq, x)) in &h.access.cross {
@@ -56,30 +56,30 @@ impl Desktop {
                 let at = end.map(|n| owner.history(Some(*n))).transpose()?;
                 let event = at.as_ref().unwrap_or(&h);
                 let reason = if x.generation != owner.identity().generation {
-                    "旧世代 · 不交付"
+                    "Old generation · Delivery blocked"
                 } else if event
                     .access
                     .cross
                     .values()
                     .any(|(_, next)| next.previous == Some(*id))
                 {
-                    "已被替代"
+                    "Superseded"
                 } else if event.versions[&x.target].block(x.task) != Some(x.revision)
                     || event.access.stopped(x.task)
                 {
-                    "目标已变更或停止"
+                    "Target changed or stopped"
                 } else if event
                     .access
                     .current_decision(x.decision, x.generation, &event.versions[&x.source])
                     .is_none_or(|d| d.version != x.version)
                 {
-                    "来源、依赖或决定已变更"
+                    "Source, dependencies or decision changed"
                 } else if end.is_some() {
-                    "已终止 · 撤回、过期、锁定或重启"
+                    "Ended · Revoked, expired, locked or restarted"
                 } else if h.access.frozen.contains(id) {
-                    "已冻结 · 核对索引或重试撤回"
+                    "Frozen · Check the index or retry withdrawal"
                 } else {
-                    "仅供目标任务再次勾选"
+                    "Only the target task may select this again"
                 };
                 items.push((
                     *seq,
@@ -87,7 +87,7 @@ impl Desktop {
                         *id,
                         end.is_none(),
                         format!(
-                            "{reason} · 截止 {}\n{} {} · 决定 {} v{} → {} {} · 任务 {} r{}\n{}",
+                            "{reason} · Expires {}\n{} {} · Decision {} v{} → {} {} · Task {} r{}\n{}",
                             cutoff(x.expires),
                             h.snapshot.docs[&x.source].title,
                             x.source,
@@ -109,7 +109,7 @@ impl Desktop {
         }
         if matches!(choice, Lock) {
             self.delegation = None;
-            let service = self.disk.store.as_ref().context("没有工作区")?;
+            let service = self.disk.store.as_ref().context("No graph")?;
             self.repository = None;
             service.lock_access();
             let h = service.history(None)?;
@@ -121,34 +121,39 @@ impl Desktop {
                     .map(|g| (g.id, g.task))
                     .collect(),
             ));
-            self.status = "连接均已停用。请核对历史委派，撤销后再重新授权".into();
+            self.status = "Connections disabled. Review previous delegations and revoke them before granting access again.".into();
             return Ok(());
         }
         if let End(id) = choice {
             self.disk
                 .store
                 .as_ref()
-                .context("没有工作区")?
+                .context("No graph")?
                 .revoke(id)
-                .context("连接已停用，请核对撤权是否保存")?;
+                .context("Connections disabled. Verify that revocation was saved.")?;
             self.delegation = None;
-            self.status = "已撤销".into();
+            self.status = "Revoked".into();
             return Ok(());
         }
         ensure!(
             !self.disk.choosing
                 && self.disk.pending.is_empty()
                 && self.tabs.iter().flatten().all(|p| !p.marked),
-            "请完成输入或等待保存"
+            "Finish typing or wait for saving to complete"
         );
         let view = self.active().id;
         let s = self.workspace.session(view)?;
         let d = s.doc();
-        let task = s.view(view)?.selection.context("请定位任务")?.focus.block;
+        let task = s
+            .view(view)?
+            .selection
+            .context("Select a task")?
+            .focus
+            .block;
         let b = d.block(task)?;
         ensure!(
             !matches!(b.content.style, libraline_core::Style::Code { .. }),
-            "代码块不能委派"
+            "Code blocks cannot be delegated"
         );
         if matches!(choice, Start) {
             self.delegation = None;
@@ -161,7 +166,7 @@ impl Desktop {
             ensure!(
                 matches!(self.delegation,Some(Panel::Convert(doc,id,r)) if doc==d.id && id==task && r==d.revision)
                     && b.content.kind == Kind::Paragraph,
-                "段落已变化"
+                "Paragraph changed"
             );
             self.workspace.edit(
                 view,
@@ -169,12 +174,15 @@ impl Desktop {
                 vec![Edit::SetKind(task, Kind::Task { done: false })],
             )?;
             self.delegation = None;
-            self.status = "已转为任务。请按 ⌘S 保存后再委派".into();
+            self.status = "Converted to a task. Save with ⌘S before delegating.".into();
             return Ok(());
         }
-        ensure!(!s.dirty(), "请先保存当前文档");
-        let service = self.disk.store.as_ref().context("请先保存")?;
-        ensure!(self.disk.uncertain.is_empty(), "请先查证保存结果");
+        ensure!(!s.dirty(), "Save this page first");
+        let service = self.disk.store.as_ref().context("Save first")?;
+        ensure!(
+            self.disk.uncertain.is_empty(),
+            "Check the save result first"
+        );
         let selected = match (&self.delegation, choice) {
             (Some(Panel::Handoff(draft, ..)), Approve | Connect) => Some(draft.clips()),
             (Some(Panel::Task { preview, .. }), Approve) => Some(preview.grant().clips.as_slice()),
@@ -194,7 +202,7 @@ impl Desktop {
         if let Some(Panel::Handoff(draft, pair, write)) = &mut self.delegation {
             ensure!(
                 draft.document() == d.id && draft.task() == task,
-                "请定位原任务"
+                "Locate the original task"
             );
             match choice {
                 Toggle(index) if pair.is_none() => draft.toggle(index)?,
@@ -202,23 +210,23 @@ impl Desktop {
                 Connect => *pair = Some(Pairing::start(service)?),
                 Refresh => {}
                 Approve => {
-                    let p = pair.take().context("请先连接")?;
+                    let p = pair.take().context("Connect first")?;
                     let mut preview = draft.bind(p.preview(d.id, task)?)?;
                     if *write {
                         preview.toggle_write()
                     }
                     let id = p.approve(preview)?;
                     self.delegation = None;
-                    self.status = format!("已按预览交接 · {id}");
+                    self.status = format!("Handoff completed as previewed · {id}");
                 }
-                _ => anyhow::bail!("请重新预览"),
+                _ => anyhow::bail!("Preview again"),
             }
             return Ok(());
         }
         if matches!(choice, Connect) {
             ensure!(
                 matches!(b.content.kind, Kind::Task { done: false }),
-                "请定位未完成任务"
+                "Select an unfinished task"
             );
             self.delegation = Some(Panel::Pending(Pairing::start(service)?, d.id, task));
             return Ok(());
@@ -229,9 +237,9 @@ impl Desktop {
         if matches!(choice, Start | Match) {
             let (preview, pair) = if matches!(choice, Match) {
                 let Some(Panel::Pending(p, doc, id)) = self.delegation.take() else {
-                    anyhow::bail!("请重新连接")
+                    anyhow::bail!("Reconnect")
                 };
-                ensure!(doc == d.id && id == task, "目标已切换");
+                ensure!(doc == d.id && id == task, "Target switched");
                 (p.preview(doc, id)?, Some(p))
             } else {
                 let peer = service.register_peer()?;
@@ -253,11 +261,11 @@ impl Desktop {
             return Ok(());
         }
         let Some(Panel::Task { preview, .. }) = &mut self.delegation else {
-            anyhow::bail!("请重新预览")
+            anyhow::bail!("Preview again")
         };
         ensure!(
             preview.grant().document == d.id && preview.grant().task == task,
-            "请选择原任务"
+            "Select the original task"
         );
         match choice {
             Toggle(index) => preview.toggle(index)?,
@@ -269,13 +277,16 @@ impl Desktop {
                 };
                 if let Some(p) = pair {
                     let id = p.approve(preview)?;
-                    self.status = format!("已批准连接 · {id} · /锁定协作 可断开");
+                    self.status = format!(
+                        "Connection approved · {id} · Use /Lock collaboration to disconnect"
+                    );
                 } else {
                     let id = service.approve(preview)?;
-                    self.status = format!("本地委派已记录 · {id} · 未连接外部 Agent");
+                    self.status =
+                        format!("Local delegation recorded · {id} · No external agent connected");
                 }
             }
-            _ => anyhow::bail!("请重新打开委派预览"),
+            _ => anyhow::bail!("Reopen the delegation preview"),
         }
         Ok(())
     }
@@ -288,7 +299,7 @@ pub fn cutoff(seconds: u64) -> String {
                 .format("%m-%d %H:%M:%S")
                 .to_string()
         })
-        .unwrap_or_else(|| "时间不可用".into())
+        .unwrap_or_else(|| "Time unavailable".into())
 }
 impl Desktop {
     pub fn saved_endpoint(&self, doc: Id) -> bool {
@@ -306,7 +317,7 @@ impl Desktop {
         task: Id,
         clips: Option<&[libraline_core::access::Clip]>,
     ) -> anyhow::Result<()> {
-        ensure!(self.saved_endpoint(doc), "请先保存目标文档");
+        ensure!(self.saved_endpoint(doc), "Save the target page first");
         if !self.experimental {
             return Ok(());
         }
@@ -314,7 +325,7 @@ impl Desktop {
             .disk
             .store
             .as_ref()
-            .context("没有工作区")?
+            .context("No graph")?
             .history(None)?;
         for (_, x) in h.access.cross.values() {
             if x.target == doc
@@ -324,7 +335,7 @@ impl Desktop {
             {
                 ensure!(
                     self.saved_endpoint(x.source),
-                    "来源有未保存修改，请保存后重新预览"
+                    "The source has unsaved changes. Save and preview again."
                 );
             }
         }
@@ -345,9 +356,9 @@ impl Desktop {
             owner.flush_expired()
         };
         self.status = if result.is_ok() {
-            "已停用 · 发出的副本无法收回"
+            "Disabled · Copies already sent cannot be recalled"
         } else {
-            "已冻结 · 终止记录未保存，请重试撤回"
+            "Frozen · Could not save termination. Retry withdrawal."
         }
         .into();
         if let Ok(h) = owner.history(None) {

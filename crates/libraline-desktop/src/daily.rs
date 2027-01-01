@@ -169,7 +169,9 @@ impl Desktop {
                 self.daily.bound = Some(id);
             }
             Page::Empty => self.init_blank(key, w, cx),
-            Page::Conflict(_) => self.status = "标题冲突或保存待确认，请核对原件".into(),
+            Page::Conflict(_) => {
+                self.status = "Title conflict or pending save. Check the original.".into()
+            }
         }
         self.calendar.visible = false;
         self.board.task = None;
@@ -246,7 +248,7 @@ impl Desktop {
                 }
                 Err(e) => {
                     h.daily.retained = true;
-                    h.status = format!("首笔未写入，请保留输入并重试 · {e}");
+                    h.status = format!("First edit failed. Keep your draft and retry · {e}");
                     c.notify()
                 }
             }
@@ -367,7 +369,7 @@ impl Desktop {
         self.daily.engaged = true;
         if matches!(op, Op::Image) {
             let origin = self.daily.blank.clone().ok_or(Error::Stale)?;
-            let chosen = cx.prompt_for_paths(disk::picker(true, "选择 PNG 或 JPEG"));
+            let chosen = cx.prompt_for_paths(disk::picker(true, "Select a PNG or JPEG"));
             cx.spawn_in(w, async move |weak, cx| {
                 let Ok(Ok(Some(paths))) = chosen.await else {
                     return;
@@ -401,7 +403,7 @@ impl Desktop {
                         h.show_field(None, None, alt, c);
                         h.focus(w, c);
                     } else {
-                        h.status = "图片不可用，请选择有效的 PNG 或 JPEG".into();
+                        h.status = "Image unavailable. Select a valid PNG or JPEG.".into();
                     }
                     c.notify();
                 });
@@ -414,7 +416,7 @@ impl Desktop {
                 None,
                 match op {
                     Op::Link => " | https://",
-                    Op::Source => "网页 | 标题 | 地址",
+                    Op::Source => "Web | Title | URL",
                     _ => "",
                 }
                 .into(),

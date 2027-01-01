@@ -82,12 +82,9 @@ impl Desktop {
                     .id("exit-choices")
                     .overflow_x_scroll()
                     .bg(rgb(0xfff6dc))
-                    .child(format!(
-                        "{dirty} {}",
-                        tr(cx, "unsaved documents", "份未保存")
-                    ))
-                    .child(button("放弃全部并继续", DiscardAll, false, cx))
-                    .child(button("取消 Esc", CancelExit, false, cx)),
+                    .child(format!("{dirty} {}", "unsaved documents"))
+                    .child(button("Discard all and continue", DiscardAll, false, cx))
+                    .child(button("Cancel Esc", CancelExit, false, cx)),
             );
         }
 
@@ -102,7 +99,7 @@ impl Desktop {
                 .overflow_x_scroll()
                 .bg(rgb(0xfff6dc))
                 .text_sm()
-                .child("⌃⌘L · 组字时用快捷键");
+                .child("⌃⌘L · Use the shortcut while composing");
             if let Some(h) = &self.board.current {
                 for g in h
                     .access
@@ -111,12 +108,12 @@ impl Desktop {
                     .filter(|g| !h.access.ended.contains(&g.id))
                 {
                     let state = if h.access.frozen.contains(&g.id) {
-                        "冻结 · 请重试"
+                        "Frozen · Try again"
                     } else {
-                        "任务许可"
+                        "Task access"
                     };
                     strip = strip.child(format!(
-                        "{state} · {} · 截止 {}",
+                        "{state} · {} · Expires {}",
                         g.task,
                         delegation::cutoff(g.expires)
                     ));
@@ -127,14 +124,14 @@ impl Desktop {
                     })
                 {
                     let status = if h.access.frozen.contains(id) {
-                        "冻结 · 重试"
+                        "Frozen · Retry"
                     } else {
-                        "撤回"
+                        "Withdraw"
                     };
                     strip = strip
                         .child(button(format!("{status} {id}"), CrossStop(*id), false, cx))
                         .child(format!(
-                            "{} → {} · 任务 {} · 截止 {}",
+                            "{} → {} · Task {} · Expires {}",
                             h.snapshot.docs[&x.source].title,
                             h.snapshot.docs[&x.target].title,
                             x.task,
@@ -145,7 +142,7 @@ impl Desktop {
             root = root.child(
                 bar()
                     .bg(rgb(0xfff6dc))
-                    .child(button("锁定全部协作", CrossLock, false, cx))
+                    .child(button("Lock all collaboration", CrossLock, false, cx))
                     .child(strip),
             );
         }
@@ -621,7 +618,7 @@ pub(super) fn button(
         .text_sm()
         .hover(|s| s.bg(rgb(0xe0e9ef)))
         .on_click(cx.listener(move |this, _, w, cx| this.act(op, w, cx)))
-        .child(locale::label(cx, &label).to_owned())
+        .child(label)
 }
 pub(super) fn bar() -> gpui_kit::Div {
     div()
@@ -634,41 +631,26 @@ pub(super) fn bar() -> gpui_kit::Div {
 }
 impl Desktop {
     // AppKit also updates the Window menu. Publish only the final title for this frame.
-    pub(super) fn sync_title(&mut self, zh: bool, publish: impl FnOnce(&str)) {
+    pub(super) fn sync_title(&mut self, publish: impl FnOnce(&str)) {
         let title = if self.calendar.visible {
-            if zh {
-                "今天 — LibraLine"
-            } else {
-                "Today — LibraLine"
-            }
-            .to_owned()
+            "Today — LibraLine".to_owned()
         } else if let Some(key) = self.daily.current {
             let composing = self.daily.composing || self.active().marked;
             format!(
                 "{} · {} — LibraLine{}",
-                if zh { "每日日记" } else { "Daily Notes" },
+                "Daily Notes",
                 key.1,
-                if composing {
-                    if zh { " · 拼音" } else { " · IME" }
-                } else {
-                    ""
-                }
+                if composing { " · IME" } else { "" }
             )
         } else {
             let pane = self.active();
             let doc = self.workspace.session(pane.id).unwrap().doc();
             format!(
-                "{} — LibraLine · r{} · {}{}{}{}",
+                "{} — LibraLine · r{} · Pane {}{}",
                 doc.title,
                 doc.revision,
-                if zh { "" } else { "Pane " },
                 self.side + 1,
-                if zh { " 栏" } else { "" },
-                if pane.marked {
-                    if zh { " · 拼音" } else { " · IME" }
-                } else {
-                    ""
-                }
+                if pane.marked { " · IME" } else { "" }
             )
         };
         if self.last_title != title {
@@ -687,7 +669,7 @@ impl Render for Desktop {
             self.board.flush();
         }
         self.prune_repository();
-        self.sync_title(locale::zh(cx), |title| w.set_window_title(title));
+        self.sync_title(|title| w.set_window_title(title));
         if let Some(f) = &self.field
             && let Some(map) = &f.overview
         {
@@ -800,7 +782,7 @@ impl Render for Desktop {
             .child(self.writing_bar(width, split, cx));
         root = self.safety_bars(root, cx);
         if !self.status.is_empty()
-            && !self.status.starts_with("工作区已打开")
+            && self.status != disk::GRAPH_OPENED
             && self
                 .field
                 .as_ref()
@@ -831,41 +813,40 @@ impl Render for Desktop {
                     .child(preview.clone()),
             );
         }
-        if let Some(f) = self.field.as_ref().filter(|f| {
-            !f.title && f.settings.is_none() && f.palette.is_none() && f.switcher.is_none()
-        }) {
+        if let Some(f) = self
+            .field
+            .as_ref()
+            .filter(|f| !f.title && !f.settings && f.palette.is_none() && f.switcher.is_none())
+        {
             root = root.child(
                 bar()
                     .child(
-                        locale::label(
-                            cx,
-                            if let Some(browser) = &f.memory {
-                                browser.label()
-                            } else if self.daily.picker.is_some() {
-                                "跳转日期 · YYYY-MM-DD"
-                            } else if f.date.is_some() {
-                                "日期 YYYY-MM-DD · 留空取消安排"
-                            } else if let Some(r) = &f.review {
-                                r.label()
-                            } else if f.search.is_some() {
-                                "搜索工作区"
-                            } else if let Some(form) = self.daily.form {
-                                match form {
-                                    Source => "类别 | 标签 | 位置",
-                                    Formula => "公式源码 · LaTeX",
-                                    Image => "图片替代文本",
-                                    _ => "标签 | https://…",
-                                }
-                            } else if let Some(detail) = &f.detail {
-                                detail.label()
-                            } else if f.excerpt.is_some() {
-                                "资料行号 · 首行-末行 · 回车预览，再次确认保存"
-                            } else if f.source.is_some() {
-                                "类型 | 标签 | 定位符"
-                            } else {
-                                "文档标题"
-                            },
-                        )
+                        (if let Some(browser) = &f.memory {
+                            browser.label()
+                        } else if self.daily.picker.is_some() {
+                            "Go to date · YYYY-MM-DD"
+                        } else if f.date.is_some() {
+                            "Date YYYY-MM-DD · Clear to unschedule"
+                        } else if let Some(r) = &f.review {
+                            r.label()
+                        } else if f.search.is_some() {
+                            "Search graph"
+                        } else if let Some(form) = self.daily.form {
+                            match form {
+                                Source => "Category | Label | Location",
+                                Formula => "LaTeX source",
+                                Image => "Image description",
+                                _ => "Label | https://…",
+                            }
+                        } else if let Some(detail) = &f.detail {
+                            detail.label()
+                        } else if f.excerpt.is_some() {
+                            "Source lines · First-last · Enter to preview, then confirm to save"
+                        } else if f.source.is_some() {
+                            "Type | Label | Locator"
+                        } else {
+                            "Page title"
+                        })
                         .to_owned(),
                     )
                     .child(
@@ -873,8 +854,8 @@ impl Render for Desktop {
                             .flex_1()
                             .h(px(48.)),
                     )
-                    .child(button("确定 ↵", Apply, true, cx))
-                    .child(button("取消", Cancel, false, cx)),
+                    .child(button("Confirm ↵", Apply, true, cx))
+                    .child(button("Cancel", Cancel, false, cx)),
             );
         } else {
             if let Some(m) = &self.menu {
@@ -886,13 +867,9 @@ impl Render for Desktop {
                     .text_sm()
                     .child(format!(
                         "{} · {} {}",
-                        locale::label(cx, m.heading),
+                        m.heading,
                         m.len(),
-                        tr(
-                            cx,
-                            "results   ↑↓ Select   ↵ Confirm   Esc Cancel",
-                            "项   ↑↓ 选择   ↵ 确定   Esc 取消"
-                        )
+                        "results   ↑↓ Select   ↵ Confirm   Esc Cancel"
                     ));
                 for (i, (_, label, allowed)) in m
                     .items
@@ -945,36 +922,31 @@ impl Render for Desktop {
                 bar()
                     .id("make-day")
                     .overflow_x_scroll()
-                    .child(format!("{} · {}", key.1, tr(cx, "No page yet", "尚未建页")))
+                    .child(format!("{} · {}", key.1, "No page yet"))
                     .child(button(
                         if split {
-                            "建立草稿并分栏"
+                            "Create draft and split"
                         } else {
-                            "建立单日草稿"
+                            "Create daily draft"
                         },
                         MakeDay(key),
                         true,
                         cx,
                     ))
-                    .child(button("取消 Esc", Cancel, false, cx)),
+                    .child(button("Cancel Esc", Cancel, false, cx)),
             );
         }
         if let Some(search) = self.field.as_ref().and_then(|f| f.search.as_ref()) {
             let total = search.hits.len();
             let summary = if search.composing {
-                locale::label(cx, "正在输入").into()
+                "Composing".into()
             } else if search.query.trim().is_empty() {
-                locale::label(cx, "输入标题或正文片段").into()
+                "Search by page title or text".into()
             } else if total == 0 {
-                locale::label(cx, "没有匹配项").into()
-            } else if !locale::zh(cx) {
-                format!(
-                    "{} / {total}    ↑↓ Select   ↵ Open    Esc Cancel",
-                    search.index + 1
-                )
+                "No results".into()
             } else {
                 format!(
-                    "第 {} / {total} 项    ↑↓ 选择   ↵ 打开    Esc 取消",
+                    "{} / {total}    ↑↓ Select   ↵ Open    Esc Cancel",
                     search.index + 1
                 )
             };
@@ -991,12 +963,12 @@ impl Render for Desktop {
                     .documents()
                     .any(|d| d.title == search.query.trim())
             {
-                header = header.child(button("创建此页面", CreateFound, false, cx));
+                header = header.child(button("Create page", CreateFound, false, cx));
             }
             if total > 8 {
                 header = header
-                    .child(button("上一页", SearchPage(false), false, cx))
-                    .child(button("下一页", SearchPage(true), false, cx))
+                    .child(button("Previous", SearchPage(false), false, cx))
+                    .child(button("Next", SearchPage(true), false, cx))
             }
             if search.last.replace(Some(search.index)) != Some(search.index) {
                 search.scroll.scroll_to_item(search.index % 8);
@@ -1033,7 +1005,7 @@ impl Render for Desktop {
             let stream = self.stream(key, width, w, cx);
             let hidden = self.daily.flow.borrow().hidden;
             if self.daily.flow.borrow().failed {
-                root = root.child(bar().child(button("加载失败 · 重试", RetryDays, true, cx)));
+                root = root.child(bar().child(button("Load failed · Retry", RetryDays, true, cx)));
             }
             if hidden {
                 root = root.child(bar().child(button(
@@ -1060,7 +1032,7 @@ impl Render for Desktop {
                     .px_4()
                     .py_2()
                     .child(format!(
-                        "决定 v{} → 仅限 {} r{} · {}",
+                        "Decision v{} → Only {} r{} · {}",
                         card.reviews.len(),
                         target,
                         rev,
@@ -1068,13 +1040,9 @@ impl Render for Desktop {
                             .map(|b| b.content.body.plain())
                             .unwrap_or_default()
                     ))
-                    .child(
-                        div().child(
-                            preview
-                                .clone()
-                                .unwrap_or_else(|| "仅交付脱敏文字，请先删除敏感内容".into()),
-                        ),
-                    ),
+                    .child(div().child(preview.clone().unwrap_or_else(|| {
+                        "Only redacted text will be shared. Remove sensitive details first.".into()
+                    }))),
             );
         }
         if let Some(browser) = self.field.as_ref().and_then(|f| f.memory.as_ref()) {
@@ -1082,7 +1050,7 @@ impl Render for Desktop {
         }
         if self.field.as_ref().is_some_and(|f| {
             !f.title
-                && f.settings.is_none()
+                && !f.settings
                 && f.palette.is_none()
                 && f.review.is_none()
                 && f.switcher.is_none()
@@ -1111,7 +1079,7 @@ impl Render for Desktop {
         if let Some(panel) = &self.delegation {
             use delegation::{Choice as C, Panel};
             let mut header = bar().id("grant-header").overflow_x_scroll().child(button(
-                "取消委派预览",
+                "Cancel delegation preview",
                 Delegate(C::Cancel),
                 false,
                 cx,
@@ -1124,9 +1092,9 @@ impl Render for Desktop {
                         .max_h(px(280.))
                         .px_4()
                         .text_sm()
-                        .child("仅本人可见 · 已导出副本无法收回");
+                        .child("Private · Exported copies cannot be recalled");
                     if items.is_empty() {
-                        list = list.child(div().child("暂无交付记录"));
+                        list = list.child(div().child("No deliveries yet"));
                     }
                     for (id, active, description) in items {
                         list = list.child(
@@ -1134,7 +1102,7 @@ impl Render for Desktop {
                                 .py_2()
                                 .when(*active, |el| {
                                     el.child(button(
-                                        format!("停止交付 {id}"),
+                                        format!("Stop delivery {id}"),
                                         CrossStop(*id),
                                         false,
                                         cx,
@@ -1148,43 +1116,48 @@ impl Render for Desktop {
                 Panel::Handoff(draft, pair, write) => {
                     use libraline_service::ipc::Stage;
                     header = header.child(format!(
-                        "交接 · 截止 {} · 导出的副本无法收回",
+                        "Handoff · Expires {} · Exported copies cannot be recalled",
                         delegation::cutoff(draft.expires())
                     ));
                     if let Some(pair) = pair {
-                        header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));
+                        header = header.child(button(
+                            "Refresh connection",
+                            Delegate(C::Refresh),
+                            false,
+                            cx,
+                        ));
                         header = match pair.stage() {
                             Stage::Listening => header.child(format!(
-                                "私密终端运行 libraline-mcp host {}",
+                                "Run libraline-mcp host {} in a private terminal",
                                 pair.path().display()
                             )),
                             Stage::Check { label, proof } => header.child(format!(
-                                "在对应终端核对 {} 并输入 {}",
+                                "Verify {} and enter {} in that terminal",
                                 String::from_utf8_lossy(&label),
                                 String::from_utf8_lossy(&proof)
                             )),
                             Stage::Matched => header.child(button(
                                 if *write {
-                                    "确认交接并允许追加"
+                                    "Confirm handoff and allow appends"
                                 } else {
-                                    "确认只读交接"
+                                    "Confirm read-only handoff"
                                 },
                                 Delegate(C::Approve),
                                 true,
                                 cx,
                             )),
-                            _ => header.child(button("重新连接", Delegate(C::Connect), false, cx)),
+                            _ => header.child(button("Reconnect", Delegate(C::Connect), false, cx)),
                         };
                     } else {
                         header = header
                             .child(button(
-                                "导出 Markdown",
+                                "Export Markdown",
                                 Delegate(C::ExportHandoff),
                                 false,
                                 cx,
                             ))
-                            .child(button("允许追加", Delegate(C::Write), *write, cx))
-                            .child(button("连接接手者", Delegate(C::Connect), true, cx));
+                            .child(button("Allow appends", Delegate(C::Write), *write, cx))
+                            .child(button("Connect recipient", Delegate(C::Connect), true, cx));
                     }
                     let mut options = div()
                         .id("handoff-options")
@@ -1192,7 +1165,7 @@ impl Render for Desktop {
                         .min_w_0()
                         .h(px(216.))
                         .overflow_y_scroll()
-                        .child("按已保存版本勾选资料。跨文档摘录须再次勾选。");
+                        .child("Select saved sources. Select cross-page excerpts again to include them.");
                     if pair.is_none() {
                         for (i, c) in draft.options().iter().enumerate() {
                             if c.block != draft.task() {
@@ -1236,38 +1209,43 @@ impl Render for Desktop {
                 }
                 Panel::Pending(pair, _, task) => {
                     use libraline_service::ipc::Stage;
-                    header = header.child(button("刷新连接", Delegate(C::Refresh), false, cx));
+                    header = header.child(button(
+                        "Refresh connection",
+                        Delegate(C::Refresh),
+                        false,
+                        cx,
+                    ));
                     match pair.stage() {
                         Stage::Listening => {
                             header = header.child(format!(
-                                "私密终端运行 libraline-mcp host {}",
+                                "Run libraline-mcp host {} in a private terminal",
                                 pair.path().display()
                             ))
                         }
                         Stage::Check { label, proof } => {
                             header = header.child(format!(
-                                "核对终端 {} · 仅在该终端输入 {} · 60 秒内完成授权",
+                                "Verify terminal {} · Enter {} only there · Authorize within 60 seconds",
                                 String::from_utf8_lossy(&label),
                                 String::from_utf8_lossy(&proof)
                             ))
                         }
                         Stage::Matched => {
                             header = header.child(button(
-                                format!("确认配对并预览任务 {task}"),
+                                format!("Confirm pairing and preview task {task}"),
                                 Delegate(C::Match),
                                 true,
                                 cx,
                             ))
                         }
-                        _ => header = header.child("连接已关闭，请重试"),
+                        _ => header = header.child("Connection closed. Retry."),
                     }
                     root = root.child(header);
                 }
                 Panel::Locked(grants) => {
-                    header = header.child("已锁定 · 待核对的历史授权");
+                    header = header.child("Locked · Review previous grants");
                     for (id, task) in grants {
                         header = header.child(button(
-                            format!("撤销 {id} · 任务 {task}"),
+                            format!("Revoke {id} · Task {task}"),
                             Delegate(C::End(*id)),
                             false,
                             cx,
@@ -1277,8 +1255,8 @@ impl Render for Desktop {
                 }
                 Panel::Convert(..) => {
                     header = header
-                        .child("保留原文、位置与 ID，保存后再授权")
-                        .child(button("确认转为任务", Delegate(C::Convert), true, cx));
+                        .child("Keep the text, position and ID. Save before granting access.")
+                        .child(button("Convert to task", Delegate(C::Convert), true, cx));
                     root = root.child(header);
                 }
                 Panel::Task {
@@ -1289,17 +1267,18 @@ impl Render for Desktop {
                     let g = preview.grant();
                     header = header
                         .child(format!(
-                            "{} · {} · 任务 {}",
+                            "{} · {} · Task {}",
                             if pair.is_some() {
-                                "已核对"
+                                "Verified"
                             } else {
-                                "仅本机"
+                                "Local only"
                             },
                             g.actor,
                             g.task
                         ))
-                        .child(button("允许追加", Delegate(C::Write), g.write, cx));
-                    for (seconds, label) in [(600, "10 分钟"), (1800, "30 分钟"), (3600, "1 小时")]
+                        .child(button("Allow appends", Delegate(C::Write), g.write, cx));
+                    for (seconds, label) in
+                        [(600, "10 minutes"), (1800, "30 minutes"), (3600, "1 hour")]
                     {
                         header = header.child(button(
                             label,
@@ -1308,7 +1287,12 @@ impl Render for Desktop {
                             cx,
                         ));
                     }
-                    header = header.child(button("批准所选版本", Delegate(C::Approve), true, cx));
+                    header = header.child(button(
+                        "Approve selected versions",
+                        Delegate(C::Approve),
+                        true,
+                        cx,
+                    ));
                     let mut list = div()
                         .id("grant-options")
                         .max_h(px(195.))
@@ -1317,25 +1301,25 @@ impl Render for Desktop {
                         .text_sm();
                     for id in previous {
                         list = list.child(bar().child(button(
-                            format!("结束旧委派 {id}"),
+                            format!("End previous delegation {id}"),
                             Delegate(C::End(*id)),
                             false,
                             cx,
                         )));
                     }
                     list = list.child(format!(
-                        "已选 {} 项 · 截止 {} · 仅交付所示已保存版本，已送达的副本无法收回。",
+                        "{} selected · Expires {} · Only the saved versions shown will be delivered. Delivered copies cannot be recalled.",
                         g.clips.len(),
                         delegation::cutoff(g.expires)
                     ));
                     for (i, c) in preview.options().iter().enumerate() {
                         let selected = g.clips.contains(c);
                         let marker = if c == &g.clips[0] {
-                            "任务"
+                            "Task"
                         } else if selected {
-                            "已选"
+                            "Selected"
                         } else {
-                            "未选"
+                            "Not selected"
                         };
                         list = list.child(
                             div()
@@ -1367,7 +1351,7 @@ impl Render for Desktop {
             if let Some(id) = pane.root {
                 path = path
                     .child(button(
-                        format!("‹ 返回整页 {}", i + 1),
+                        format!("‹ Back to page {}", i + 1),
                         ReturnPane(i),
                         false,
                         cx,
@@ -1407,7 +1391,7 @@ impl Render for Desktop {
             let heading = div()
                 .id(("page-title", i))
                 .when(!self.field.as_ref().is_some_and(|f| f.title), |s| {
-                    s.keyboard(format!("第 {} 栏 · 重命名", i + 1))
+                    s.keyboard(format!("Pane {} · Rename", i + 1))
                 })
                 .flex_none()
                 .max_h(px(90.))
@@ -1482,9 +1466,9 @@ impl Render for Desktop {
                                 .text_xs()
                                 .text_color(rgb(0x42596b))
                                 .child(format!(
-                                    "第 {} 栏{}",
+                                    "Pane {}{}",
                                     i + 1,
-                                    if i == self.side { " · 编辑中" } else { "" }
+                                    if i == self.side { " · Editing" } else { "" }
                                 )),
                         )
                     })
@@ -1534,9 +1518,9 @@ impl Render for Desktop {
                     .when(related, |bar| {
                         bar.child(button(
                             if session.dirty() {
-                                "协作 · 尚未核对草稿"
+                                "Collaboration · Draft not reviewed"
                             } else {
-                                "协作记录"
+                                "Collaboration history"
                             },
                             Collaborate,
                             false,
@@ -1593,14 +1577,13 @@ impl Desktop {
                 .text_color(rgb(0x444444));
             if commands.composing || n == 0 {
                 list = list.child(div().px_2().py_1().child(if commands.composing {
-                    locale::label(cx, "正在输入")
+                    "Composing"
                 } else {
-                    locale::label(cx, "没有匹配的命令")
+                    "No matching commands"
                 }));
             } else {
                 for (i, (label, _, action)) in entries.into_iter().enumerate() {
                     let (name, shortcut, icon) = commands::command_row(label, action);
-                    let name = tr(cx, name, label);
                     let row = div().id(("cmd", i));
                     #[cfg(test)]
                     let row = row.debug_selector(move || format!("slash-row-{i}"));
@@ -1701,11 +1684,11 @@ fn task_records(
         bar()
             .id("review-head")
             .overflow_x_scroll()
-            .child(button("收起协作", Op::HideBoard, false, cx))
+            .child(button("Hide collaboration", Op::HideBoard, false, cx))
             .child(format!(
-                "任务 {task} · {} 条记录{}",
+                "Task {task} · {} records{}",
                 cards.len(),
-                if dirty { " · 尚未核对草稿" } else { "" }
+                if dirty { " · Draft not reviewed" } else { "" }
             )),
     );
     let history = h.board.current.as_ref().unwrap();
@@ -1714,17 +1697,17 @@ fn task_records(
         use libraline_core::workflow::{Change::*, State::*};
         let state = access.state(task, &history.versions[&doc]);
         let (label, actions): (_, &[_]) = match state {
-            Paused => ("暂停", &[(Resume, "重启")]),
-            Failed => ("失败", &[(Resume, "重启")]),
-            Done => ("完成", &[(Reopen, "重开")]),
+            Paused => ("Paused", &[(Resume, "Restart")]),
+            Failed => ("Failed", &[(Resume, "Restart")]),
+            Done => ("Complete", &[(Reopen, "Reopen")]),
             s => (
                 match s {
-                    Pending => "待处理",
-                    Running => "执行中",
-                    Question => "待决策",
-                    _ => "待确认",
+                    Pending => "Pending",
+                    Running => "In progress",
+                    Question => "Awaiting decision",
+                    _ => "Awaiting confirmation",
                 },
-                &[(Pause, "暂停"), (Fail, "失败"), (Complete, "完成")],
+                &[(Pause, "Pause"), (Fail, "Fail"), (Complete, "Complete")],
             ),
         };
         let mut controls = bar().id("workflow").overflow_x_scroll().child(label);
@@ -1738,7 +1721,7 @@ fn task_records(
                 .filter(|g| g.task == task && !access.ended.contains(&g.id))
             {
                 controls = controls.child(button(
-                    format!("结束委派 {}", g.id),
+                    format!("End delegation {}", g.id),
                     Op::Delegate(delegation::Choice::End(g.id)),
                     false,
                     cx,
@@ -1748,16 +1731,16 @@ fn task_records(
         panel = panel.child(controls);
         for t in access.transitions.get(&task).into_iter().flatten() {
             let action = match t.change {
-                Pause => "暂停",
-                Fail => "失败",
-                Resume => "重启",
-                Complete => "完成",
-                Reopen => "重开",
+                Pause => "Pause",
+                Fail => "Fail",
+                Resume => "Restart",
+                Complete => "Complete",
+                Reopen => "Reopen",
             };
             panel = panel.child(
                 div()
                     .text_xs()
-                    .child(format!("本人 · {action}　{}", t.reason)),
+                    .child(format!("You · {action}  {}", t.reason)),
             );
         }
     }
@@ -1777,7 +1760,7 @@ fn task_records(
                         .format("%Y-%m-%d %H:%M:%S"),
                     child.submission.op(),
                     if card.stale {
-                        " · 依据已变更，请重新委派"
+                        " · Evidence changed. Delegate again."
                     } else {
                         ""
                     }
@@ -1785,43 +1768,43 @@ fn task_records(
         row = row.child(
             div()
                 .text_xs()
-                .child(format!("记录 {id} · 委派 {}", child.grant)),
+                .child(format!("Record {id} · Delegation {}", child.grant)),
         );
         if let Some(old) = access.supersedes.get(&id) {
-            row = row.child(div().child(format!("修改自 {old}")))
+            row = row.child(div().child(format!("Revised from {old}")))
         }
         for clip in &card.basis {
             row = row.child(div().text_color(rgb(0x637381)).child(format!(
-                "依据 {} r{}　{}",
+                "Based on {} r{}  {}",
                 clip.block, clip.revision, clip.text
             )));
         }
         match &child.submission {
             Submission::Propose(p) => {
                 row = row
-                    .child(div().child(format!("建议　{}", p.suggestion)))
-                    .child(div().child(format!("下一步　{}", p.next_step)));
+                    .child(div().child(format!("Suggestion  {}", p.suggestion)))
+                    .child(div().child(format!("Next  {}", p.next_step)));
             }
             Submission::Append(a) => {
                 use libraline_core::collaboration::Report::*;
                 let label = match a.kind {
-                    Rationale => "理由",
-                    Progress => "进展",
-                    Question => "问题",
-                    Result => "结果",
+                    Rationale => "Reason",
+                    Progress => "Progress",
+                    Question => "Question",
+                    Result => "Result",
                 };
                 row = row.child(div().child(format!("{label}　{}", a.text)))
             }
         }
         for (index, r) in card.reviews.iter().enumerate() {
             let label = match r.action {
-                Action::Reply => "本人答复",
-                Action::Resolve => "本人已处理",
-                Action::Changes => "本人要求修改",
-                Action::Accept => "已确认决定",
-                Action::Replace => "已替代决定",
-                Action::Reject => "已驳回",
-                Action::Withdraw => "已撤回",
+                Action::Reply => "Your reply",
+                Action::Resolve => "Handled by you",
+                Action::Changes => "Changes requested by you",
+                Action::Accept => "Decision confirmed",
+                Action::Replace => "Decision superseded",
+                Action::Reject => "Rejected",
+                Action::Withdraw => "Withdrawn",
             };
             row = row.child(div().pl_3().text_color(rgb(0x166756)).child(format!(
                 "{label} · v{}　{}{}",
@@ -1829,9 +1812,9 @@ fn task_records(
                 r.text,
                 if let Some(reply) = r.reply {
                     if access.delivered.contains(&reply) {
-                        " · 已授权"
+                        " · Authorized"
                     } else {
-                        " · 私有"
+                        " · Private"
                     }
                 } else {
                     ""
@@ -1843,11 +1826,11 @@ fn task_records(
                 .active_share(share.id, &history.versions[&doc])
                 .is_some();
             let mut line = div().text_sm().child(format!(
-                "摘要 v{} → {}　{}",
+                "Summary v{} → {}  {}",
                 share.version, share.target, share.summary
             ));
             if !active {
-                line = line.child(" · 已失效")
+                line = line.child(" · Expired")
             } else {
                 if !h
                     .disk
@@ -1855,10 +1838,10 @@ fn task_records(
                     .as_ref()
                     .is_some_and(|o| o.share_enabled(share.id))
                 {
-                    line = line.child(" · 已冻结，需重新批准")
+                    line = line.child(" · Frozen, approval required")
                 }
                 line = line.child(button(
-                    format!("撤销分享 {}", share.id),
+                    format!("Revoke sharing {}", share.id),
                     Op::Unshare(share.id),
                     false,
                     cx,
@@ -1873,7 +1856,7 @@ fn task_records(
                     if b.id != task && b.content.kind == (Kind::Task { done: false }) {
                         let name = b.content.body.plain().chars().take(16).collect::<String>();
                         recipients = recipients.child(button(
-                            format!("分享给 {name} · {}", b.id),
+                            format!("Share with {name} · {}", b.id),
                             Op::Share(
                                 id,
                                 card.reviews.len(),
@@ -1889,13 +1872,13 @@ fn task_records(
             }
             let mut controls = bar().id(format!("review-{id}")).overflow_x_scroll();
             for (action, label) in [
-                (Action::Reply, "回复"),
-                (Action::Changes, "要求修改"),
-                (Action::Resolve, "确认处理"),
-                (Action::Accept, "接受"),
-                (Action::Reject, "驳回"),
-                (Action::Replace, "替代"),
-                (Action::Withdraw, "撤回"),
+                (Action::Reply, "Reply"),
+                (Action::Changes, "Request changes"),
+                (Action::Resolve, "Mark resolved"),
+                (Action::Accept, "Accept"),
+                (Action::Reject, "Reject"),
+                (Action::Replace, "Supersede"),
+                (Action::Withdraw, "Withdraw"),
             ] {
                 if card.allowed(action) {
                     controls = controls.child(button(
@@ -1933,17 +1916,17 @@ fn note_memory(
             .px_3()
             .child(div().text_color(rgb(0x176a5e)).child(name))
     };
-    let mut originals = column("来源 · 已保存");
-    let mut candidates = column("本地候选 · 仅本人");
-    let mut decisions = column("本人确认的决定");
+    let mut originals = column("Source · Saved");
+    let mut candidates = column("Local suggestion · Private");
+    let mut decisions = column("Your confirmed decisions");
     let rows = a.candidates(doc, v);
     if rows.is_empty() {
-        candidates = candidates.child(div().child("暂无可用候选"))
+        candidates = candidates.child(div().child("No suggestions available"))
     }
     for c in rows {
         let key = c.identity;
         let id = key.source;
-        let author = if c.agent.is_some() { "Agent" } else { "本人" };
+        let author = if c.agent.is_some() { "Agent" } else { "You" };
         let source = match a.children.get(&id).map(|child| &child.submission) {
             Some(Submission::Append(r)) => Some(r.text.clone()),
             _ => h.snapshot.docs[&doc]
@@ -1957,9 +1940,9 @@ fn note_memory(
             source.unwrap_or_default()
         )));
         let mode = if a.candidates.frozen.contains(&id) {
-            "仅供核对 · 复用冻结"
+            "Review only · Reuse frozen"
         } else {
-            "未确认"
+            "Unconfirmed"
         };
         candidates = candidates.child(
             div()
@@ -1969,7 +1952,7 @@ fn note_memory(
                     key.revision, c.text
                 ))
                 .child(button(
-                    format!("撤回候选 {id}"),
+                    format!("Withdraw suggestion {id}"),
                     Op::Suppress(key),
                     false,
                     cx,
@@ -1985,9 +1968,9 @@ fn note_memory(
     latest.sort_by_key(|d| std::cmp::Reverse(d.version));
     for d in latest {
         let state = if a.current_decision(d.id, generation, v).is_some() {
-            "已确认"
+            "Confirmed"
         } else {
-            "待复核"
+            "Needs review"
         };
         decisions = decisions.child(div().py_1().child(format!(
             "{state} · {} v{}　{}　{}",
@@ -2000,12 +1983,12 @@ fn note_memory(
         .text_sm()
         .child(
             bar()
-                .child(button("检索与确认 ⌘F", Op::Browse, true, cx))
-                .child(button("收起记忆", Op::CloseMemory, false, cx))
+                .child(button("Search and confirm ⌘F", Op::Browse, true, cx))
+                .child(button("Hide memory", Op::CloseMemory, false, cx))
                 .child(if dirty {
-                    "仅显示持久版本 · 尚未核对草稿"
+                    "Saved versions only · Draft not reviewed"
                 } else {
-                    "当前文档 · 撤回同时隐藏同工作区重复摘录，保留原文"
+                    "Current page · Withdrawal hides duplicate excerpts in this graph and keeps the original text"
                 }),
         )
         .child(
@@ -2021,11 +2004,11 @@ impl collaboration::Browser {
     fn panel(&self, experimental: bool, cx: &Context<Desktop>) -> impl IntoElement {
         use libraline_core::memory::MemoryKind::*;
         let section = match self.filter {
-            None => "全部",
-            Some(Current) => "当前决定",
-            Some(History) => "历史",
-            Some(Original) => "原始记录",
-            Some(Candidate) => "候选",
+            None => "All",
+            Some(Current) => "Current decision",
+            Some(History) => "History",
+            Some(Original) => "Original record",
+            Some(Candidate) => "Suggestion",
         };
         let mut panel = div()
             .flex()
@@ -2040,16 +2023,26 @@ impl collaboration::Browser {
                     .id("memory-actions")
                     .overflow_x_scroll()
                     .child(button(format!("{section} ⇥"), Op::MemoryKind, false, cx))
-                    .child(button("上一条 ↑", Op::MemoryNext(false), false, cx))
+                    .child(button("Previous ↑", Op::MemoryNext(false), false, cx))
                     .child(format!(
                         "{} / {}",
                         (self.selected + 1).min(self.rows.len()),
                         self.rows.len()
                     ))
-                    .child(button("下一条 ↓", Op::MemoryNext(true), false, cx))
-                    .child(button("定位 ⌘L", Op::MemoryJump, false, cx))
-                    .child(button("确认或替代 ⌘↵", Op::MemoryEdit(false), true, cx))
-                    .child(button("隐藏或撤回 ⌘⌫", Op::MemoryEdit(true), false, cx)),
+                    .child(button("Next ↓", Op::MemoryNext(true), false, cx))
+                    .child(button("Locate ⌘L", Op::MemoryJump, false, cx))
+                    .child(button(
+                        "Confirm or supersede ⌘↵",
+                        Op::MemoryEdit(false),
+                        true,
+                        cx,
+                    ))
+                    .child(button(
+                        "Hide or withdraw ⌘⌫",
+                        Op::MemoryEdit(true),
+                        false,
+                        cx,
+                    )),
             );
         }
         if experimental
@@ -2058,22 +2051,27 @@ impl collaboration::Browser {
             if self.action.is_none() {
                 panel = panel.child(
                     bar()
-                        .child(button("跨文档摘录 ⌘G", Op::CrossPick, false, cx))
-                        .child("只向选定任务提供本人填写的摘录"),
+                        .child(button("Cross-page excerpt ⌘G", Op::CrossPick, false, cx))
+                        .child("Share your excerpt only with the selected task"),
                 );
             } else if let Some((_, _, target)) = self.targets.get(self.target) {
                 if let Some(preview) = &self.preview {
                     let x = preview.record();
                     return panel.child(div().id("cross-preview").max_h(px(365.)).overflow_y_scroll()
-                        .child(format!("来源 {} · 决定 {} v{} · {}\n目标 {target}\n本机截止 {} · {}\n再次勾选后才能交付，已导出副本无法收回。",x.source,x.decision,x.version,row.scope,delegation::cutoff(x.expires),x.previous.map(|id|format!("替代 {id} 并停用旧连接")).unwrap_or_else(||"仅本次会话".into())))
+                        .child(format!("Source {} · Decision {} v{} · {}\nTarget {target}\nLocal expiry {} · {}\nSelect again to deliver. Exported copies cannot be recalled.",x.source,x.decision,x.version,row.scope,delegation::cutoff(x.expires),x.previous.map(|id|format!("Supersede {id} and disable previous connections")).unwrap_or_else(||"This session only".into())))
                         .child(div().p_3().bg(rgb(0xffffff)).child(x.summary.clone())));
                 }
                 panel = panel
                     .child(
                         bar()
-                            .child(button("上个目标 ↑", Op::MemoryNext(false), false, cx))
+                            .child(button(
+                                "Previous target ↑",
+                                Op::MemoryNext(false),
+                                false,
+                                cx,
+                            ))
                             .child(format!("{} / {}", self.target + 1, self.targets.len()))
-                            .child(button("下个目标 ↓", Op::MemoryNext(true), false, cx)),
+                            .child(button("Next target ↓", Op::MemoryNext(true), false, cx)),
                     )
                     .child(
                         div()
@@ -2085,7 +2083,7 @@ impl collaboration::Browser {
             }
         }
         if self.rows.iter().filter(|r| r.kind == Current).count() > 1 {
-            panel = panel.child("多条有效决定 · 请逐条核对适用范围和冲突");
+            panel = panel.child("Multiple active decisions. Check scope and conflicts for each.");
         }
         panel.child(
             div()
@@ -2099,7 +2097,7 @@ impl collaboration::Browser {
 
 fn cross_label(expiry: Option<u64>) -> String {
     expiry
-        .map(|t| format!(" · 跨文档摘录 · {}", delegation::cutoff(t)))
+        .map(|t| format!(" · Cross-page excerpt · {}", delegation::cutoff(t)))
         .unwrap_or_default()
 }
 
@@ -2131,7 +2129,7 @@ impl Desktop {
             self.nav_scroll.scroll_to_item(row);
             w.focus(&self.nav_focus, cx);
         } else {
-            self.status = "请先结束输入或关闭当前面板".into();
+            self.status = "Finish typing or close the current panel first".into();
         }
         cx.notify();
     }
@@ -2184,12 +2182,7 @@ impl Desktop {
                     .truncate()
                     .child(format!(
                         "{}   ·   {}",
-                        locale::label(cx, &label),
-                        tr(
-                            cx,
-                            "Tab Next    ↵ Activate    Esc Back",
-                            "Tab 切换    ↵ 执行    Esc 返回"
-                        )
+                        label, "Tab Next    ↵ Activate    Esc Back"
                     )),
             )
         });
@@ -2208,16 +2201,12 @@ impl Desktop {
         let extra = usize::from(self.diary_available());
         for row in 0..=self.tabs.len() + extra {
             let (id, label, current) = if row == 0 {
-                (
-                    None,
-                    locale::label(cx, "今天").to_string(),
-                    self.calendar.visible,
-                )
+                (None, "Today".to_string(), self.calendar.visible)
             } else {
                 if row == extra {
                     (
                         None,
-                        locale::label(cx, "每日日记").to_string(),
+                        "Daily Notes".to_string(),
                         self.daily.current.is_some(),
                     )
                 } else {
@@ -2289,10 +2278,15 @@ impl Desktop {
                     .items_center()
                     .cursor_pointer()
                     .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
-                    .child(locale::label(cx, "‹  本地文档   ⇧⌘B")),
+                    .child("‹  Local pages   ⇧⌘B"),
             )
             .when(self.has_active_excerpts(), |s| {
-                s.child(button("锁定全部协作 ⌃⌘L", Op::CrossLock, false, cx))
+                s.child(button(
+                    "Lock all collaboration ⌃⌘L",
+                    Op::CrossLock,
+                    false,
+                    cx,
+                ))
             })
             .child(list);
         div()
@@ -2418,9 +2412,9 @@ fn location_row(
     let line = |s: &str| s.replace(['\n', '\r'], " ");
     let number = index + 1;
     let kind = if hit.target.block.is_some() {
-        "块"
+        "blocks"
     } else {
-        "页面"
+        "Page"
     };
     let title = if hit.target.block.is_some() {
         line(preview)
@@ -2469,7 +2463,7 @@ fn location_row(
                         div()
                             .flex_none()
                             .text_color(rgb(0x90451d))
-                            .child("请先保存来源"),
+                            .child("Save the source first"),
                     )
                 })
                 .child(div().truncate().child(title)),

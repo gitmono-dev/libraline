@@ -20,13 +20,13 @@ impl Menu {
     pub fn day_label(&self) -> Option<String> {
         let o = self.offer?;
         let action = if o.request.is_some() {
-            "正在保存 · Esc 取消插入"
+            "Saving · Esc to cancel insertion"
         } else if o.confirm {
-            "确认保存整篇日记并引用"
+            "Save and reference the entire daily note"
         } else if o.target.is_some() {
-            "引用日记"
+            "Reference daily note"
         } else {
-            "建立日记并引用"
+            "Create and reference daily note"
         };
         Some(format!("{action} · {}", o.key.1))
     }
@@ -172,7 +172,11 @@ impl Desktop {
             revision: d.revision,
             source: Some((b.id, range)),
             items,
-            heading: if pages { "页面链接" } else { "块引用" },
+            heading: if pages {
+                "Page Reference"
+            } else {
+                "Block Reference"
+            },
         });
         Ok(())
     }
@@ -197,7 +201,7 @@ impl Desktop {
                         return Err(Error::Missing);
                     }
                     if t.document != d.id && !self.committed().contains(&t) {
-                        self.status = "请先保存来源".into();
+                        self.status = "Save the source first".into();
                         return Ok(());
                     }
                     let point = Point::new(block, r.end);
@@ -237,9 +241,9 @@ impl Desktop {
                     items,
                     index: 0,
                     heading: if page {
-                        "页面反链"
+                        "Page backlinks"
                     } else {
-                        "当前块反链"
+                        "Block backlinks"
                     },
                 });
             }
@@ -264,7 +268,7 @@ impl Desktop {
                     tag.clone(),
                 ));
                 self.clipboard = Some((tag, f, true));
-                self.status = format!("已复制块引用 (({id}))");
+                self.status = format!("Block reference copied (({id}))");
             }
             Op::Follow | Op::Alias | Op::RemoveRef => {
                 let sel = current()?;
@@ -527,7 +531,7 @@ impl Desktop {
                 Body(vec![target.span(String::new())]),
             )],
         )?;
-        self.status = "已插入日记引用".into();
+        self.status = "Daily note reference inserted".into();
         Ok(())
     }
 
@@ -546,7 +550,7 @@ impl Desktop {
             let m = self.menu.as_mut().unwrap();
             m.offer = Some(o);
             m.index = m.items.len();
-            m.heading = "目标未保存 · 再次确认将保存全部内容";
+            m.heading = "Target unsaved · Confirm again to save all content";
             return Ok(());
         }
         if self.disk.store.as_ref().is_none_or(|s| s.stopped()) {
@@ -595,7 +599,7 @@ impl Desktop {
             m.offer = Some(o);
             m.items.clear();
             m.index = 0;
-            m.heading = "等待保存回执";
+            m.heading = "Waiting for a save receipt";
         }
         Ok(())
     }
@@ -626,7 +630,7 @@ impl Desktop {
             self.sync(cx);
         } else {
             self.menu = None;
-            self.status.push_str(" · 未插入日记引用");
+            self.status.push_str(" · Daily note reference not inserted");
         }
         cx.notify();
     }

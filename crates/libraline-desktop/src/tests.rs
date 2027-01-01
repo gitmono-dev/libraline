@@ -1239,7 +1239,7 @@ fn offline_formula(cx: &mut TestAppContext) {
     );
     f.update(cx,|h,_,cx|{
         let b=&h.active().view.read(cx).document().blocks()[0];
-        assert!(matches!(&b.kind().inline_content().unwrap().objects[0].object,InlineObject::SmartChip{label,..} if label.contains("公式错误")));
+        assert!(matches!(&b.kind().inline_content().unwrap().objects[0].object,InlineObject::SmartChip{label,..} if label.contains("Formula error")));
     });
     f.keys(cx, "cmd-z");
     assert_eq!(f.doc(cx).blocks, original.blocks);
@@ -1531,7 +1531,7 @@ fn disk_two_panes(cx: &mut TestAppContext) {
     let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
     f.keys(cx, "cmd-s cmd-j cmd-s");
     assert!(f.update(cx, |h, _, _| h.disk.pending.len() == 1
-        && h.status.contains("未重复")));
+        && h.status.contains("already in progress")));
     f.input(cx, "后续输入");
     let newer = f.doc(cx);
     assert!(newer.revision > frozen.revision);
@@ -1620,7 +1620,7 @@ fn disk_image_formula_and_retry(cx: &mut TestAppContext) {
                     0..0,
                     Body(vec![libraline_core::Span::Page {
                         document: bad,
-                        label: "未保存".into(),
+                        label: "Unsaved".into(),
                     }]),
                 )],
             )
@@ -1631,7 +1631,7 @@ fn disk_image_formula_and_retry(cx: &mut TestAppContext) {
     f.settle(cx);
     assert!(f.dirty(cx));
     assert!(f.update(cx, |h, _, _| {
-        h.status.contains("请先保存")
+        h.status.contains("Save")
             && h.disk
                 .store
                 .as_ref()
@@ -1713,7 +1713,7 @@ fn disk_inflight_timeout(cx: &mut TestAppContext) {
     f.draw(cx);
     assert!(
         gpui::VisualTestContext::from_window(f.window, cx)
-            .debug_bounds("结果待确认")
+            .debug_bounds("Pending confirmation")
             .is_some()
     );
     let req = f.update(cx, |h, _, _| h.disk.pending[&old.id]);
@@ -1814,12 +1814,13 @@ fn page_link_flow(cx: &mut TestAppContext) {
     let a = f.doc(cx);
     f.keys(cx, "cmd-n");
     f.title(cx, "章节A");
-    assert!(f.update(cx, |h, _, _| h.field.is_some() && h.status.contains("已有")));
+    assert!(f.update(cx, |h, _, _| h.field.is_some()
+        && h.status.contains("existing page")));
     f.keys(cx, "escape");
     f.title(cx, "B");
     f.input(cx, "[[章节");
     f.keys(cx, "enter");
-    assert!(f.update(cx, |h, _, _| h.status.contains("先保存")));
+    assert!(f.update(cx, |h, _, _| h.status.contains("Save the source")));
     f.keys(cx, "escape");
     assert_eq!(f.state(cx).1, ["[[章节"]);
     f.keys(cx, "cmd-a backspace");
@@ -1900,7 +1901,7 @@ fn block_link_flow(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-shift-backspace cmd-s");
     f.settle(cx);
     f.op(cx, Op::Show(1));
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     f.keys(cx, "cmd-l");
     assert_eq!(f.doc(cx).id, b.id);
     f.op(cx, Op::Show(0));
@@ -1928,7 +1929,7 @@ fn block_link_flow(cx: &mut TestAppContext) {
     f.input(cx, "同名");
     assert_ne!(f.focus_point(cx).block, q);
     f.op(cx, Op::Show(1 - tab));
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     f.keys(cx, "cmd-l");
     assert_eq!(f.doc(cx).id, b.id);
 }
@@ -1967,7 +1968,7 @@ fn link_dependencies_and_copy(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-shift-backspace cmd-s");
     f.settle(cx);
     f.op(cx, Op::Show(1));
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     f.keys(cx, "cmd-s");
     f.settle(cx);
     assert!(f.dirty(cx));
@@ -1979,7 +1980,7 @@ fn link_dependencies_and_copy(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-o");
     assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Open)));
     f.keys(cx, "escape");
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     f.update(cx, |h, _, _| drop(h.disk.store.take()));
     f.attach(cx, &dir, false);
     f.update(cx, |h, _, _| {
@@ -2060,7 +2061,7 @@ fn reject_failed_source_then_discard(cx: &mut TestAppContext) {
     f.op(cx, Op::Show(0));
     f.input(cx, "((不可提交");
     f.keys(cx, "enter");
-    assert!(f.update(cx, |h, _, _| h.status.contains("先保存")));
+    assert!(f.update(cx, |h, _, _| h.status.contains("Save the source")));
     f.keys(cx, "escape cmd-o");
     assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Open)));
     f.update(cx, |h, _, _| drop(h.disk.store.take()));
@@ -2082,7 +2083,7 @@ fn stale_undo_after_remove(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-shift-backspace cmd-s");
     f.settle(cx);
     f.op(cx, Op::Show(1));
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     f.op(cx, Op::RemoveRef);
     f.keys(cx, "cmd-s");
     f.settle(cx);
@@ -2091,7 +2092,7 @@ fn stale_undo_after_remove(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-z cmd-s");
     f.settle(cx);
     assert!(f.dirty(cx));
-    assert!(f.chip(cx).contains("失效"));
+    assert!(f.chip(cx).contains("Broken reference"));
     assert_eq!(
         f.update(cx, |h, _, _| h
             .disk
@@ -2210,7 +2211,7 @@ fn matrix_a_last_undo_and_reopen(cx: &mut TestAppContext) {
     f.settle(cx);
     let b = f.doc(cx);
     f.keys(cx, "cmd-l");
-    f.title(cx, "改名");
+    f.title(cx, "Rename");
     f.keys(cx, "cmd-shift-up");
     for (key, live) in [
         ("", true),
@@ -2231,7 +2232,7 @@ fn matrix_a_last_undo_and_reopen(cx: &mut TestAppContext) {
             assert_eq!(g.exists(Target::row(a.id, q)), live);
         });
         f.op(cx, Op::Show(1));
-        assert_eq!(f.chip(cx).contains("失效"), !live);
+        assert_eq!(f.chip(cx).contains("Broken reference"), !live);
         f.keys(cx, "cmd-l");
         if live {
             assert_eq!(f.focus_point(cx).block, q)
@@ -2313,7 +2314,7 @@ fn pasted_reference_stays_in_subtree(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), b);
     f.select(cx, Selection::caret(Point::new(b.blocks[0].id, 2)));
     f.op(cx, Op::Alias);
-    f.input(cx, "引用别名");
+    f.input(cx, "Alias");
     f.keys(cx, "enter cmd-l");
     assert_eq!(f.focus_point(cx).block, b.blocks[1].id);
     f.keys(cx, "cmd-,");
@@ -2544,17 +2545,17 @@ fn search_references(cx: &mut TestAppContext) {
     f.keys(cx, "escape cmd-shift-backspace");
     assert!(f.search(cx, "修订").is_empty());
     f.keys(cx, "escape");
-    assert_eq!(f.search(cx, "失效引用"), [referring]);
+    assert_eq!(f.search(cx, "Broken reference"), [referring]);
     f.keys(cx, "escape cmd-z");
     assert_eq!(f.search(cx, "修订").len(), 2);
     f.keys(cx, "escape");
     assert_eq!(f.search(cx, "soURCe"), [Target::page(a.id)]);
     f.keys(cx, "escape");
-    f.title(cx, "改名");
+    f.title(cx, "Rename");
     assert!(f.search(cx, "Source").is_empty());
     f.keys(cx, "escape");
     f.op(cx, Op::Show(1));
-    assert_eq!(f.search(cx, "改名"), [Target::page(a.id)]);
+    assert_eq!(f.search(cx, "Rename"), [Target::page(a.id)]);
     f.keys(cx, "enter");
     assert_eq!(f.doc(cx).id, a.id);
     f.keys(cx, "cmd-,");
@@ -2657,7 +2658,7 @@ fn exchange_pickers_and_dirty_guards(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         assert!(
-            f.update(cx, |h, _, _| h.status.contains("已导出")),
+            f.update(cx, |h, _, _| h.status.contains("Exported")),
             "{}",
             f.update(cx, |h, _, _| h.status.clone())
         );
@@ -2804,7 +2805,7 @@ fn acceptance_story_offline(cx: &mut TestAppContext) {
             assert_eq!(Some(f.focus_point(cx).block), q.block)
         } else {
             assert_eq!(f.doc(cx).id, b.id);
-            assert!(f.chip(cx).contains("失效"));
+            assert!(f.chip(cx).contains("Broken reference"));
             f.op(cx, Op::Show(0))
         }
     }
@@ -2879,7 +2880,7 @@ fn click_second_search_page(cx: &mut TestAppContext) {
         visual.simulate_click(bounds.center(), gpui::Modifiers::default());
         f.draw(cx);
     };
-    click("下一页", cx);
+    click("Next", cx);
     assert_eq!(
         f.update(cx, |h, _, _| h
             .field
@@ -2945,7 +2946,7 @@ fn slash_commands(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-j cmd-z");
     assert_eq!(f.doc(cx).blocks, before.blocks);
     f.keys(cx, "home /");
-    f.input(cx, "提案");
+    f.input(cx, "Proposal");
     f.keys(cx, "enter");
     assert_eq!(f.doc(cx).blocks[0].content.kind, Kind::Proposal);
     let old = f.doc(cx);
@@ -3113,7 +3114,7 @@ fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
     f.input(cx, "继续");
     assert!(
         gpui::VisualTestContext::from_window(f.window, cx)
-            .debug_bounds("保存失败 · 重试")
+            .debug_bounds("Save failed · Retry")
             .is_some()
     );
     let expected = f.doc(cx);
@@ -3125,8 +3126,8 @@ fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), expected);
     f.input(cx, "再编辑");
     let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
-    assert!(vt.debug_bounds("未保存").is_some());
-    assert!(vt.debug_bounds("保存失败 · 重试").is_none());
+    assert!(vt.debug_bounds("Unsaved").is_some());
+    assert!(vt.debug_bounds("Save failed · Retry").is_none());
     f.keys(cx, "cmd-z");
     f.update(cx, |h, _, _| drop(h.disk.store.take()));
     f.attach(cx, &dir, false);
@@ -3173,7 +3174,7 @@ fn upgrade_keeps_the_open_draft(cx: &mut TestAppContext) {
     drop(libraline_store::Store::create(source.path()).unwrap());
     let target = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
-    f.input(cx, "未保存");
+    f.input(cx, "Unsaved");
     let draft = f.doc(cx);
     for cancel in [true, false] {
         f.op(cx, Op::Upgrade);
@@ -3239,7 +3240,7 @@ fn private_endpoint_cancel_and_offline_edit(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.attach(cx, &dir, true);
-    f.input(cx, "任务");
+    f.input(cx, "Task");
     f.op(cx, Op::Task);
     f.keys(cx, "cmd-s");
     f.settle(cx);
@@ -3293,7 +3294,7 @@ fn task_review_respects_split_drafts_and_ime(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.attach(cx, &dir, true);
-    f.input(cx, "任务");
+    f.input(cx, "Task");
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     f.keys(cx, "cmd-d cmd-j");
@@ -3347,7 +3348,7 @@ fn task_review_respects_split_drafts_and_ime(cx: &mut TestAppContext) {
     {
         f.draw(cx);
         let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
-        let bounds = visual.debug_bounds("接受").expect("task overlay");
+        let bounds = visual.debug_bounds("Accept").expect("task overlay");
         visual.simulate_click(bounds.center(), gpui::Modifiers::default());
         f.draw(cx);
     }
@@ -3446,7 +3447,7 @@ fn task_completion_reloads_both_panes_and_stops_undo(cx: &mut TestAppContext) {
     f.keys(cx, "enter");
     assert_eq!(owner.history(None).unwrap().access.replies.len(), 1);
     f.op(cx, Op::Toggle);
-    f.input(cx, "完成");
+    f.input(cx, "Complete");
     f.keys(cx, "enter");
     assert_eq!(f.doc(cx), d);
     f.op(cx, Op::Review(question, 1, Action::Resolve));
@@ -3552,7 +3553,7 @@ fn memory_is_a_saved_projection_not_an_edit(cx: &mut TestAppContext) {
     f.settle(cx);
     let d = f.doc(cx);
     f.keys(cx, "cmd-/");
-    f.input(cx, "记忆");
+    f.input(cx, "Memory");
     f.keys(cx, "enter");
     let rows = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
         assert_eq!(h.board.memory, Some(d.id));
@@ -3590,7 +3591,7 @@ fn manual_handoff_exports_frozen_preview_only(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     f.keys(cx, "cmd-/");
-    f.input(cx, "交接");
+    f.input(cx, "Handoff");
     f.keys(cx, "enter");
     let draft = f.update(cx, |h, _, _| match &h.delegation {
         Some(delegation::Panel::Handoff(draft, None, false)) => draft.markdown(),
@@ -3608,7 +3609,7 @@ fn manual_handoff_exports_frozen_preview_only(cx: &mut TestAppContext) {
         .unwrap()
         .path();
     assert_eq!(std::fs::read_to_string(path).unwrap(), draft);
-    f.input(cx, "未保存");
+    f.input(cx, "Unsaved");
     f.op(cx, Op::Delegate(delegation::Choice::Handoff));
     assert!(!cx.did_prompt_for_paths());
 }
@@ -3814,7 +3815,7 @@ fn memory_keyboard_owner_cycle(cx: &mut TestAppContext) {
     };
     let before = f.update(cx, selection);
     f.keys(cx, "cmd-/");
-    f.input(cx, "记忆");
+    f.input(cx, "Memory");
     f.keys(cx, "enter cmd-f tab cmd-enter");
     f.update(cx, |h, _, _| {
         assert!(
@@ -3851,11 +3852,11 @@ fn memory_keyboard_owner_cycle(cx: &mut TestAppContext) {
     f.keys(cx, "enter");
     assert_eq!(f.update(cx, check), (2, "计数".into(), false));
     f.keys(cx, "cmd-f cmd-backspace");
-    f.input(cx, "撤回");
+    f.input(cx, "Withdraw");
     f.keys(cx, "enter");
     assert_eq!(f.update(cx, check), (3, "计数".into(), true));
     f.keys(cx, "cmd-f tab tab cmd-backspace");
-    f.input(cx, "隐藏");
+    f.input(cx, "Hide");
     f.keys(cx, "enter");
     f.update(cx, |h, _, _| {
         assert!(
@@ -3911,14 +3912,14 @@ fn memory_withdrawal_shows_original_revision(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-s");
     f.settle(cx);
     f.keys(cx, "cmd-f tab tab tab cmd-backspace");
-    f.input(cx, "撤回");
+    f.input(cx, "Withdraw");
     f.keys(cx, "enter cmd-f tab tab tab");
     f.update(cx, |h, _, _| {
         let detail = &h.field.as_ref().unwrap().memory.as_ref().unwrap().detail;
         assert!(
-            detail.contains("已撤回")
-                && detail.contains("当时　原定范围")
-                && detail.contains("现版　修改原定范围"),
+            detail.contains("Withdrawn")
+                && detail.contains("Original  原定范围")
+                && detail.contains("Current  修改原定范围"),
             "{detail}"
         );
     });
@@ -3993,7 +3994,7 @@ fn cross_desktop_preview_and_stop(cx: &mut TestAppContext) {
     });
     f.keys(cx, "enter");
     assert!(service.history(None).unwrap().access.cross.is_empty());
-    f.input(cx, "批准");
+    f.input(cx, "Approve");
     f.keys(cx, "enter");
     assert_eq!(f.focus_point(cx), task);
     assert_eq!(service.history(None).unwrap().access.cross.len(), 1);
@@ -4040,7 +4041,7 @@ fn cross_desktop_preview_and_stop(cx: &mut TestAppContext) {
     });
     f.op(cx, Op::Delegate(Cancel));
     assert_eq!(f.doc(cx), doc);
-    f.input(cx, "未保存");
+    f.input(cx, "Unsaved");
     assert!(f.dirty(cx));
     let before = f.doc(cx);
     f.draw(cx);
@@ -4083,7 +4084,7 @@ fn cross_desktop_rejects_changed_targets_and_cancel(cx: &mut TestAppContext) {
     #[cfg(debug_assertions)]
     {
         let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
-        let bounds = visual.debug_bounds("跨文档摘录 ⌘G").unwrap();
+        let bounds = visual.debug_bounds("Cross-page excerpt ⌘G").unwrap();
         visual.simulate_click(bounds.center(), gpui::Modifiers::default());
     }
     #[cfg(not(debug_assertions))]
@@ -4104,7 +4105,7 @@ fn cross_desktop_rejects_changed_targets_and_cancel(cx: &mut TestAppContext) {
             .record()
             .clone()
     });
-    f.input(cx, "批准");
+    f.input(cx, "Approve");
     f.update(cx, |h, _, _| {
         h.disk.pending.insert(x.source, x.id);
     });
@@ -4146,7 +4147,7 @@ fn check_cross_lock(cx: &mut TestAppContext, keyboard: bool) {
     f.keys(cx, "cmd-g down");
     f.input(cx, "仅桌面 · 允许交付");
     f.keys(cx, "enter");
-    f.input(cx, "批准");
+    f.input(cx, "Approve");
     f.keys(cx, "enter");
     let h = owner.history(None).unwrap();
     let x = h.access.cross.values().next().unwrap().1.clone();
@@ -4156,7 +4157,7 @@ fn check_cross_lock(cx: &mut TestAppContext, keyboard: bool) {
     f.op(cx, Op::Show(1));
     f.op(cx, Op::Delegate(Connect));
     assert!(f.update(cx, |h, _, _| h.delegation.is_none()
-        && h.status.contains("来源")));
+        && h.status.contains("source")));
     f.op(cx, Op::Delegate(Start));
     let index = f.update(cx, |h, _, _| {
         let Some(delegation::Panel::Task { preview, .. }) = &h.delegation else {
@@ -4186,7 +4187,7 @@ fn check_cross_lock(cx: &mut TestAppContext, keyboard: bool) {
         #[cfg(debug_assertions)]
         {
             let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
-            let bounds = visual.debug_bounds("锁定全部协作").unwrap();
+            let bounds = visual.debug_bounds("Lock all collaboration").unwrap();
             visual.simulate_click(bounds.center(), gpui::Modifiers::default());
             f.draw(cx);
         }
@@ -4245,11 +4246,11 @@ fn cross_timer_defers_ime_close_and_tracks_lease_not_only_wall_time(cx: &mut Tes
     });
     tick(cx);
     f.update(cx, |h, w, cx| {
-        assert!(h.status.contains("到期"), "{}", h.status);
+        assert!(h.status.contains("expired"), "{}", h.status);
         let field = h.field.as_ref().unwrap();
         field.view.update(cx, |v, cx| {
             assert!(v.marked_text_range(w, cx).is_some() && v.focus_handle(cx).is_focused(w));
-            v.replace_text_in_range(None, "批准", w, cx);
+            v.replace_text_in_range(None, "Approve", w, cx);
         });
     });
     tick(cx);
@@ -4272,7 +4273,7 @@ fn cross_timer_defers_ime_close_and_tracks_lease_not_only_wall_time(cx: &mut Tes
                 .clone()
                 .unwrap()
         });
-        f.input(cx, "批准");
+        f.input(cx, "Approve");
         f.keys(cx, "enter");
         f.op(cx, Op::Delegate(action));
         let index = f.update(cx, |h, _, _| {
@@ -4441,7 +4442,7 @@ fn ll44_panel_selection_confirmation_and_lock(cx: &mut TestAppContext) {
     let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
     let seq = store.history(None).unwrap().seq;
     f.op(cx, Op::Commands { typed_slash: false });
-    f.input(cx, "证据");
+    f.input(cx, "Evidence");
     f.keys(cx, "enter");
     assert!(f.update(cx, |h, _, _| h.repository.is_some()));
     f.op(cx, Op::Evidence(Manual));
@@ -4539,7 +4540,11 @@ fn ll44_native_readers(cx: &mut TestAppContext) {
             f.op(cx, Op::Evidence(Review(i)));
             f.draw(cx);
             assert!(f.update(cx, |h, _, _| {
-                h.repository.as_ref().unwrap().detail().contains("核对时间")
+                h.repository
+                    .as_ref()
+                    .unwrap()
+                    .detail()
+                    .contains("Checked at")
             }));
             let seq = owner.history(None).unwrap().seq;
             f.op(cx, Op::Evidence(Confirm));
@@ -4562,7 +4567,7 @@ fn ll44_native_readers(cx: &mut TestAppContext) {
                         panel
                             .titles()
                             .iter()
-                            .all(|t| t.starts_with("检查点") && t.contains("所属会话"))
+                            .all(|t| t.starts_with("Checkpoint") && t.contains("Session"))
                     );
                     panel.simulate_empty_session();
                     assert!(panel.titles().is_empty());
@@ -4570,7 +4575,11 @@ fn ll44_native_readers(cx: &mut TestAppContext) {
             }
             f.draw(cx);
             assert!(f.update(cx, |h, _, _| {
-                h.repository.as_ref().unwrap().detail().contains("核对时间")
+                h.repository
+                    .as_ref()
+                    .unwrap()
+                    .detail()
+                    .contains("Checked at")
             }));
             f.op(cx, Op::Evidence(Detach(0)));
             f.op(cx, Op::Evidence(Confirm));
@@ -4610,7 +4619,7 @@ fn ll48_skip_diagnostics_keeps_note(cx: &mut TestAppContext) {
     f.op(cx, Op::Evidence(Open));
     f.op(cx, Op::Evidence(Later));
     assert!(f.update(cx, |h, _, _| {
-        h.repository.as_ref().unwrap().detail().contains("跳过")
+        h.repository.as_ref().unwrap().detail().contains("Skipped")
     }));
     let ticket = |cx: &mut TestAppContext| {
         f.update(cx, |h, _, _| {
@@ -4630,7 +4639,7 @@ fn ll48_skip_diagnostics_keeps_note(cx: &mut TestAppContext) {
                 libraline_adapter::reader::request_deadline(),
             );
             panel.finish_diagnostic(Kind::Git, Some(delayed), std::time::Instant::now());
-            assert!(panel.detail().contains("超时"));
+            assert!(panel.detail().contains("timed out"));
             let selected = h.disk.store.as_ref().unwrap().selected_git().unwrap();
             assert!(original.active() && selected.same_generation(&original));
         });
@@ -4711,9 +4720,9 @@ fn ll49_git_only(cx: &mut TestAppContext) {
                 .unwrap()
                 .to_owned()
         });
-        assert!(summary.contains("分支 main"));
+        assert!(summary.contains("Branch main"));
         if initial {
-            assert!(summary.contains("尚无提交"));
+            assert!(summary.contains("No commits yet"));
             git(&["commit", "--allow-empty", "-m", "first"]);
             git(&["commit", "--allow-empty", "-m", "second"]);
         } else {
@@ -4725,7 +4734,11 @@ fn ll49_git_only(cx: &mut TestAppContext) {
             f.op(cx, Op::Evidence(Verify(0)));
             f.draw(cx);
             assert!(f.update(cx, |h, _, _| {
-                h.repository.as_ref().unwrap().detail().contains("核对时间")
+                h.repository
+                    .as_ref()
+                    .unwrap()
+                    .detail()
+                    .contains("Checked at")
             }));
         }
     }
@@ -4737,7 +4750,7 @@ fn ll49_git_only(cx: &mut TestAppContext) {
             .as_ref()
             .unwrap()
             .detail()
-            .contains("没有本次会话")
+            .contains("No read permission")
     }));
     assert!(!root.join(".libra").exists());
     assert_eq!(before, f.doc(cx));
@@ -4746,7 +4759,9 @@ fn ll49_git_only(cx: &mut TestAppContext) {
 #[test]
 fn ll49_status_paths() {
     let status = repository::git_status(b"? -x\nnew\0? \xff\0").unwrap();
-    assert!(status.contains("-x\\nnew") && status.contains("原始字节") && status.contains("\\xff"));
+    assert!(
+        status.contains("-x\\nnew") && status.contains("Raw bytes") && status.contains("\\xff")
+    );
     assert!(repository::git_status(b"? truncated").is_err());
     assert!(repository::git_status(b"unknown\0").is_err());
 }
@@ -4869,7 +4884,7 @@ fn title_does_not_displace_task_overlay(cx: &mut TestAppContext) {
     f.attach(cx, &dir, true);
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
     cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
-    f.input(cx, "任务");
+    f.input(cx, "Task");
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     for name in ["短".to_string(), "长标题".repeat(30)] {
@@ -5132,7 +5147,7 @@ fn stale_search_does_not_follow_same_text(cx: &mut TestAppContext) {
     f.keys(cx, "enter");
     assert_eq!(before, f.focus_point(cx));
     f.update(cx, |h, _, _| {
-        assert!(h.status.contains("失效"));
+        assert!(h.status.contains("unavailable"));
         assert_eq!(
             h.field.as_ref().unwrap().search.as_ref().unwrap().hits[0].target,
             now[0]
@@ -5296,13 +5311,13 @@ fn today_and_navigation_retain_emergency_lock(cx: &mut TestAppContext) {
     f.keys(cx, "cmd-g down");
     f.input(cx, "合成样本");
     f.keys(cx, "enter");
-    f.input(cx, "批准");
+    f.input(cx, "Approve");
     f.keys(cx, "enter");
     f.op(cx, Op::Daily);
     assert!(f.update(cx, |h, _, _| h.calendar.visible));
-    assert!(vt.debug_bounds("锁定全部协作").is_some());
+    assert!(vt.debug_bounds("Lock all collaboration").is_some());
     f.keys(cx, "cmd-shift-b");
-    assert!(vt.debug_bounds("锁定全部协作 ⌃⌘L").is_some());
+    assert!(vt.debug_bounds("Lock all collaboration ⌃⌘L").is_some());
     f.keys(cx, "ctrl-cmd-l");
     f.draw(cx);
     assert!(f.update(cx, |h, _, _| h.nav.is_none() && !h.has_active_excerpts()));
@@ -5313,7 +5328,7 @@ fn ordinary_grant_lock_during_preedit(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.attach(cx, &dir, true);
-    f.input(cx, "任务");
+    f.input(cx, "Task");
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     let d = f.doc(cx);
@@ -5498,34 +5513,28 @@ fn daily_identity_restore_and_preview(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
-    cx.update(|c| {
-        let dir = tempfile::tempdir().unwrap();
-        let mut l = locale::Locale::load(dir.path());
-        l.save(Language::Chinese).unwrap();
-        c.set_global(l);
-    });
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.update(cx, |h, w, c| {
-        assert!(h.last_title.ends_with(" · 1 栏"));
+        assert!(h.last_title.ends_with(" · Pane 1"));
         h.daily.enabled = true;
         h.start_calendar(w, c);
-        h.sync_title(true, |title| assert_eq!(title, "今天 — LibraLine"));
-        assert_eq!(h.last_title, "今天 — LibraLine");
+        h.sync_title(|title| assert_eq!(title, "Today — LibraLine"));
+        assert_eq!(h.last_title, "Today — LibraLine");
     });
     f.attach(cx, &dir, true);
     f.draw(cx);
     f.update(cx, |h, _, _| {
-        let daily = format!("每日日记 · {} — LibraLine", h.daily.current.unwrap().1);
+        let daily = format!("Daily Notes · {} — LibraLine", h.daily.current.unwrap().1);
         assert_eq!(h.last_title, daily);
         for _ in 0..400 {
-            h.sync_title(true, |_| panic!("unchanged title"));
+            h.sync_title(|_| panic!("unchanged title"));
         }
         h.daily.composing = true;
-        h.sync_title(true, |title| assert_eq!(title, format!("{daily} · 拼音")));
-        assert!(h.last_title.ends_with(" · 拼音"));
+        h.sync_title(|title| assert_eq!(title, format!("{daily} · IME")));
+        assert!(h.last_title.ends_with(" · IME"));
         h.daily.composing = false;
-        h.sync_title(true, |title| assert_eq!(title, daily));
+        h.sync_title(|title| assert_eq!(title, daily));
         assert_eq!(h.last_title, daily);
     });
 }
@@ -6410,8 +6419,8 @@ fn daily_stream_conflict_neighbours(cx: &mut TestAppContext) {
     f.update(cx, |h, _, c| h.scroll_days(3000., c));
     assert!(f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
     f.op(cx, Op::Delegate(delegation::Choice::Lock));
-    assert!(f.update(cx, |h, _, _| h.status.contains("已停用")
-        || h.status.contains("已冻结")));
+    assert!(f.update(cx, |h, _, _| h.status.contains("Disabled")
+        || h.status.contains("Frozen")));
     f.op(cx, Op::Original(key, conflict));
     assert_eq!(f.doc(cx).id, conflict);
     assert!(f.update(cx, |h, _, _| {
@@ -6440,12 +6449,12 @@ fn daily_navigation_picker(cx: &mut TestAppContext) {
     let (f, _dir) = Fixture::diary(cx);
     let initial = f.doc(cx);
     f.keys(cx, "/");
-    f.input(cx, "跳转日期");
+    f.input(cx, "Go to date");
     f.keys(cx, "enter");
     assert!(f.update(cx, |h, _, _| h.daily.picker.is_some()));
     f.input(cx, "2027-02-29");
     f.keys(cx, "enter");
-    assert!(f.update(cx, |h, _, c| h.status.contains("日期无效")
+    assert!(f.update(cx, |h, _, c| h.status.contains("valid date")
         && text(&h.field.as_ref().unwrap().view.read(c).document().blocks()[0])
             == "2027-02-29"));
     f.keys(cx, "escape");
@@ -6524,7 +6533,7 @@ fn daily_navigation_disabled_and_stale(cx: &mut TestAppContext) {
     f.op(cx, Op::PickDay);
     assert!(f.update(cx, |h, _, _| h.field.is_none()));
     f.keys(cx, "/");
-    f.input(cx, "跳转日期");
+    f.input(cx, "Go to date");
     assert!(f.update(cx, |h, _, _| {
         h.field
             .as_ref()
@@ -6795,7 +6804,7 @@ fn daily_links_flags_lock(cx: &mut TestAppContext) {
             h.experimental = bits & 4 != 0;
             h.attach(dir.path().into(), store, w, c).unwrap();
         });
-        f.input(cx, "任务");
+        f.input(cx, "Task");
         f.keys(cx, "cmd-enter cmd-s");
         f.settle(cx);
         let d = f.doc(cx);
@@ -6912,8 +6921,8 @@ fn daily_navigation_stream_controls(cx: &mut TestAppContext) {
                 .any(|(_, _, op)| matches!(op, Op::Close | Op::Other))
         }));
         f.keys(cx, "escape");
-        assert!(v.debug_bounds("关栏").is_none() && v.debug_bounds("① → ②").is_none());
-        let center = v.debug_bounds("分栏").unwrap().center();
+        assert!(v.debug_bounds("Close pane").is_none() && v.debug_bounds("① → ②").is_none());
+        let center = v.debug_bounds("Split view").unwrap().center();
         v.simulate_click(center, Default::default());
         f.draw(cx);
         if blank {
@@ -6957,9 +6966,9 @@ fn controls_keyboard(cx: &mut TestAppContext) {
         cx.simulate_window_resize(f.window, size(px(width), px(700.)));
         f.draw(cx);
         f.keys(cx, "f6");
-        assert_eq!(f.control(cx).as_deref(), Some("查找文档或块"));
+        assert_eq!(f.control(cx).as_deref(), Some("Find a page or block"));
         f.keys(cx, "tab tab");
-        assert_eq!(f.control(cx).as_deref(), Some("更多操作"));
+        assert_eq!(f.control(cx).as_deref(), Some("More actions"));
         f.activate_control(cx, "enter");
         f.keys(cx, "enter");
         assert!(f.update(cx, |h, w, _| h.nav_focus.is_focused(w)));
@@ -7008,7 +7017,7 @@ fn controls_keyboard_protects_input(cx: &mut TestAppContext) {
     f.keys(cx, "tab");
     assert_eq!(f.doc(cx).blocks[1].depth, 1);
     f.keys(cx, "f6 tab");
-    assert_eq!(f.control(cx).as_deref(), Some("新建"));
+    assert_eq!(f.control(cx).as_deref(), Some("New"));
     f.keys(cx, "escape cmd-/ f6");
     assert!(f.control(cx).is_none());
     f.keys(cx, "escape");
@@ -7029,7 +7038,7 @@ fn controls_keyboard_protects_input(cx: &mut TestAppContext) {
 #[gpui::test]
 fn controls_keyboard_lock(cx: &mut TestAppContext) {
     let (f, _dir) = Fixture::diary(cx);
-    f.input(cx, "任务");
+    f.input(cx, "Task");
     f.keys(cx, "cmd-enter cmd-s");
     f.settle(cx);
     let d = f.doc(cx);
@@ -7042,12 +7051,12 @@ fn controls_keyboard_lock(cx: &mut TestAppContext) {
     f.draw(cx);
     f.keys(cx, "f6");
     for _ in 0..20 {
-        if f.control(cx).as_deref() == Some("锁定全部协作") {
+        if f.control(cx).as_deref() == Some("Lock all collaboration") {
             break;
         }
         f.keys(cx, "tab");
     }
-    assert_eq!(f.control(cx).as_deref(), Some("锁定全部协作"));
+    assert_eq!(f.control(cx).as_deref(), Some("Lock all collaboration"));
     assert!(owner.deliver(&peer, |_, _| ()).is_some());
     f.keys(cx, "ctrl-cmd-l");
     assert!(owner.deliver(&peer, |_, _| ()).is_none());
@@ -7070,15 +7079,15 @@ fn controls_keyboard_layout(cx: &mut TestAppContext) {
         let pos = f.focus_point(cx);
         for _ in 0..3 {
             f.keys(cx, "f6 tab tab tab");
-            assert_eq!(f.control(cx).as_deref(), Some("分栏"));
+            assert_eq!(f.control(cx).as_deref(), Some("Split view"));
             assert_eq!(v.debug_bounds("page-title-0").unwrap(), title);
             f.activate_control(cx, "enter");
             assert!(f.update(cx, |h, _, _| h.tabs[h.tab].len() == 2 && h.side == 1));
             f.keys(cx, "cmd-w");
-            let split = v.debug_bounds("分栏").unwrap().center();
+            let split = v.debug_bounds("Split view").unwrap().center();
             v.simulate_click(split, Default::default());
             f.draw(cx);
-            let close = v.debug_bounds("关栏").unwrap().center();
+            let close = v.debug_bounds("Close pane").unwrap().center();
             v.simulate_click(close, Default::default());
             f.draw(cx);
             v.simulate_click(title.center(), Default::default());
@@ -7176,7 +7185,7 @@ fn workspace_settings_and_named_search(cx: &mut TestAppContext) {
     f.input(cx, "   ");
     f.keys(cx, "enter");
     assert!(f.update(cx, |h, _, _| {
-        h.field.as_ref().is_some_and(|f| f.settings.is_some())
+        h.field.as_ref().is_some_and(|f| f.settings)
     }));
     f.keys(cx, "escape");
     assert_eq!(home::Preferences::load(dir.path()).name, "写作测试");
@@ -7255,7 +7264,7 @@ fn workspace_switch_search_and_dirty_cancel(cx: &mut TestAppContext) {
     visual.simulate_click(settings.center(), Default::default());
     f.draw(cx);
     assert!(f.update(cx, |h, _, _| {
-        h.field.as_ref().is_some_and(|f| f.settings.is_some())
+        h.field.as_ref().is_some_and(|f| f.settings)
     }));
 }
 
@@ -7289,7 +7298,7 @@ fn graph_exit_respects_name_and_document_edits(cx: &mut TestAppContext) {
     g.input(cx, "正文");
     let before = g.doc(cx);
     g.op(cx, Op::Workspaces);
-    g.input(cx, "搜索");
+    g.input(cx, "Search");
     g.keys(cx, "cmd-q");
     assert!(g.update(cx, |h, _, _| h.field.is_none()
         && h.disk.confirm == Some(Intent::Quit)));
@@ -7413,13 +7422,13 @@ fn daily_more_overlay_keeps_page_in_place(cx: &mut TestAppContext) {
         cx.simulate_window_resize(f.window, size(px(width), px(740.)));
         f.draw(cx);
         let before = v.debug_bounds(page).unwrap();
-        let more = v.debug_bounds("更多操作").unwrap().center();
+        let more = v.debug_bounds("More actions").unwrap().center();
         v.simulate_click(more, Default::default());
         f.draw(cx);
         assert_eq!(v.debug_bounds(page).unwrap(), before);
-        assert!(v.debug_bounds("前一天").is_some());
-        assert!(v.debug_bounds("返回编辑器").is_none());
-        assert!(v.debug_bounds("新建工作区").is_none());
+        assert!(v.debug_bounds("Previous day").is_some());
+        assert!(v.debug_bounds("Back to editor").is_none());
+        assert!(v.debug_bounds("New Graph").is_none());
         f.keys(cx, "escape");
         assert!(f.update(cx, |h, _, _| h.daily.more.is_none() && h.daily.unbound()));
         v.simulate_click(more, Default::default());
@@ -7437,7 +7446,7 @@ fn daily_more_overlay_keeps_page_in_place(cx: &mut TestAppContext) {
     f.input(cx, "保留草稿");
     let before = f.doc(cx);
     f.op(cx, Op::Tools);
-    let pin = v.debug_bounds("添加到快捷方式").unwrap();
+    let pin = v.debug_bounds("Add shortcut").unwrap();
     v.simulate_click(pin.center(), Default::default());
     f.draw(cx);
     assert!(f.update(cx, |h, _, _| h.daily.more.is_none()
@@ -7445,7 +7454,7 @@ fn daily_more_overlay_keeps_page_in_place(cx: &mut TestAppContext) {
     assert_eq!(before, f.doc(cx));
     cx.simulate_window_resize(f.window, size(px(1150.), px(740.)));
     f.draw(cx);
-    let tasks = v.debug_bounds("今天 · 任务").unwrap();
+    let tasks = v.debug_bounds("Today · Tasks").unwrap();
     assert!(tasks.right() <= px(appearance::RAIL));
     v.simulate_click(tasks.center(), Default::default());
     f.draw(cx);
@@ -7498,33 +7507,38 @@ fn daily_slash_menu_shows_rows_at_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn settings_cancel_and_apply_language(cx: &mut TestAppContext) {
-    let (f, dir) = Fixture::diary(cx);
-    cx.update(|c| c.set_global(locale::Locale::load(dir.path())));
-    let before = f.doc(cx);
-    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+fn english_settings_ignore_legacy_preference(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".libraline");
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("language.txt");
+    std::fs::write(&file, "zh-Hans").unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        h.daily.enabled = true;
+        h.open_home(Some(home.path()), w, c)
+    });
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.last_title.starts_with("Daily Notes")));
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
     for key in ["escape", "enter"] {
         f.op(cx, Op::Settings);
-        f.draw(cx);
-        let dialog = v.debug_bounds("settings-dialog").unwrap();
-        let choice = v.debug_bounds("简体中文").unwrap();
-        assert!(dialog.contains(&choice.center()));
-        v.simulate_click(choice.center(), Default::default());
-        f.draw(cx);
-        assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().settings
-            == Some(Language::Chinese)));
+        assert!(v.debug_bounds("settings-dialog").is_some());
+        assert!(v.debug_bounds("Follow system").is_none());
+        assert!(v.debug_bounds("简体中文").is_none());
+        assert!(v.debug_bounds("跟随系统").is_none());
+        f.input(cx, "我的笔记");
         f.keys(cx, key);
-        let expected = if key == "escape" {
-            Language::System
-        } else {
-            Language::Chinese
-        };
-        assert_eq!(f.update(cx, |_, _, c| locale::choice(c)), expected);
-        cx.update(|c| c.set_global(locale::Locale::load(dir.path())));
-        assert_eq!(f.update(cx, |_, _, c| locale::choice(c)), expected);
+        assert_eq!(
+            f.update(cx, |h, _, _| h.prefs.name.clone()),
+            if key == "escape" {
+                "LibraLine"
+            } else {
+                "我的笔记"
+            }
+        );
     }
-    assert_eq!(before, f.doc(cx));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "zh-Hans");
 }
 
 impl Fixture {
@@ -7720,7 +7734,7 @@ fn autosave_cancel_repeated_quit_and_rename_chain(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn language_survives_default_store_failure(cx: &mut TestAppContext) {
+fn legacy_preference_survives_default_store_failure(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(".libraline");
     std::fs::create_dir(&path).unwrap();
@@ -7730,19 +7744,12 @@ fn language_survives_default_store_failure(cx: &mut TestAppContext) {
     f.update(cx, |h, w, c| {
         h.open_home(Some(root.path()), w, c);
         assert!(h.disk.store.is_none());
-        assert!(locale::zh(c));
     });
     let other = tempfile::tempdir().unwrap();
     f.attach(cx, &other, true);
-    f.update(cx, |_, _, c| {
-        locale::save(Language::English, c).unwrap();
-        assert!(!locale::zh(c));
-    });
     assert_eq!(
-        std::fs::read_to_string(path.join("language.txt"))
-            .unwrap()
-            .trim(),
-        "en"
+        std::fs::read_to_string(path.join("language.txt")).unwrap(),
+        "zh-Hans"
     );
 }
 
@@ -7780,7 +7787,7 @@ fn autosave_prevents_rename_cycle_and_preserves_verbatim_title(cx: &mut TestAppC
     });
     f.title(cx, "A");
     f.keys(cx, "cmd-s");
-    assert!(f.update(cx, |h, _, _| h.status.contains("占用此标题")));
+    assert!(f.update(cx, |h, _, _| h.status.contains("using this title")));
     f.update(cx, |h, w, c| {
         h.tab = 0;
         h.focus(w, c)
@@ -7837,25 +7844,20 @@ fn autosave_title_ime_body_click_and_quit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn locale_can_save_after_directory_repair(cx: &mut TestAppContext) {
+fn graph_opens_after_directory_repair(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join(".libraline");
     std::fs::write(&dir, "not a directory").unwrap();
     let f = Fixture::new(cx);
     f.update(cx, |h, w, c| {
         h.open_home(Some(root.path()), w, c);
-        assert!(c.has_global::<locale::Locale>());
-        assert!(locale::save(Language::Chinese, c).is_err());
         std::fs::remove_file(&dir).unwrap();
         std::fs::create_dir(&dir).unwrap();
-        locale::save(Language::Chinese, c).unwrap();
-        assert!(locale::zh(c));
     });
     let reopened = Fixture::new(cx);
     reopened.update(cx, |h, w, c| {
         h.open_home(Some(root.path()), w, c);
         assert!(h.disk.store.is_some());
-        assert!(locale::zh(c));
     });
 }
 
@@ -7898,47 +7900,13 @@ fn autosave_manual_waits_for_submitted_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn language_dialog_available_without_a_graph(cx: &mut TestAppContext) {
-    for available in [false, true] {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(".libraline");
-        std::fs::create_dir(&path).unwrap();
-        std::fs::write(path.join(libraline_store::FILE), "bad").unwrap();
-        let f = Fixture::new(cx);
-        f.update(cx, |h, w, c| {
-            h.open_home(available.then_some(home.path()), w, c);
-            assert!(h.disk.store.is_none());
-            assert_eq!(locale::temporary(c), !available);
-        });
-        f.keys(cx, "cmd-shift-,");
-        assert!(f.update(cx, |h, _, _| {
-            h.field.as_ref().is_some_and(|f| f.settings.is_some())
-        }));
-        f.op(cx, Op::SetLanguage(Language::Chinese));
-        f.update(cx, |h, w, c| {
-            assert!(!h.request_exit(w, c));
-            assert!(h.status.contains("settings") || h.status.contains("设置"));
-        });
-        f.keys(cx, "enter");
-        f.update(cx, |h, _, c| {
-            assert!(locale::zh(c));
-            assert!(h.field.is_none());
-        });
-        assert_eq!(path.join("language.txt").exists(), available);
-    }
-}
-
-#[gpui::test]
-fn language_non_directory_home_is_session_only(cx: &mut TestAppContext) {
-    let bad = tempfile::NamedTempFile::new().unwrap();
+fn shortcuts_available_without_graph(cx: &mut TestAppContext) {
     let f = Fixture::new(cx);
-    f.update(cx, |h, w, c| {
-        h.open_home(Some(bad.path()), w, c);
-        assert!(locale::temporary(c));
-        locale::save(Language::Chinese, c).unwrap();
-        assert!(locale::zh(c));
-    });
-    assert_eq!(bad.as_file().metadata().unwrap().len(), 0);
+    f.update(cx, |h, w, c| h.open_home(None, w, c));
+    f.keys(cx, "cmd-shift-,");
+    assert!(f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| f.settings)));
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
 }
 
 #[gpui::test]
@@ -7980,7 +7948,7 @@ fn check_overdue_hint(cx: &mut TestAppContext, message: &str, automatic: bool) {
     }
     let status = f.update(cx, |h, _, _| h.status.clone());
     if message.is_empty() {
-        assert!(status.starts_with("结果待确认"));
+        assert!(status.starts_with("Pending confirmation"));
     } else {
         assert_eq!(status, message);
     }
@@ -8011,7 +7979,7 @@ fn autosave_receipt_never_labels_a_newer_title_saved(cx: &mut TestAppContext) {
             h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&current.id].title,
             "A"
         );
-        assert!(!h.status.contains("已保存"));
+        assert!(!h.status.contains("Saved"));
         h.autosave_tick(true, w, c);
     });
     f.settle(cx);
@@ -8021,7 +7989,7 @@ fn autosave_receipt_never_labels_a_newer_title_saved(cx: &mut TestAppContext) {
             h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&current.id],
             current
         );
-        assert!(!h.status.contains("已保存 r"));
+        assert!(!h.status.contains("Saved r"));
     });
 }
 
@@ -8041,18 +8009,18 @@ fn shared_writing_toolbar(cx: &mut TestAppContext) {
             f.draw(cx);
             assert_eq!(vt.debug_bounds("writing-search"), Some(search));
             let mut right = search.right();
-            for label in ["新建", "更多操作", "分栏", "命令"] {
+            for label in ["New", "More actions", "Split view", "Commands"] {
                 let bounds = vt.debug_bounds(label).unwrap();
                 assert_eq!(bounds.size, size(px(28.), px(28.)));
                 assert!(bounds.left() >= right && bounds.right() <= px(width));
                 right = bounds.right();
             }
             f.op(cx, Op::Tools);
-            assert!(vt.debug_bounds("跳转日期").is_some());
+            assert!(vt.debug_bounds("Go to date").is_some());
             f.keys(cx, "escape");
             if width >= 1150. {
                 f.op(cx, Op::Sidebar);
-                assert!(vt.debug_bounds("展开侧栏").is_some());
+                assert!(vt.debug_bounds("Show sidebar").is_some());
                 f.op(cx, Op::Sidebar);
             }
         }
@@ -8077,7 +8045,7 @@ fn save_warning_belongs_to_its_page(cx: &mut TestAppContext) {
         let pane = h.tabs.remove(dirty);
         assert!(!h.unsaved(h.tabs[0][0].id));
         h.tabs[0].extend(pane);
-        assert_eq!(h.write_state(), "未保存");
+        assert_eq!(h.write_state(), "Unsaved");
         let pane = h.tabs[0].split_off(1);
         h.tabs.insert(dirty, pane);
         let original = h.save_warning(other);
