@@ -44,7 +44,7 @@ fn workspace_label(name: &str, cx: &Context<Desktop>) -> impl IntoElement {
         .child(arrow)
 }
 
-struct WriteTooltip(&'static str);
+struct WriteTooltip(SharedString);
 
 impl Render for WriteTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -55,7 +55,8 @@ impl Render for WriteTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .child(self.0)
+            .max_w(px(380.))
+            .child(self.0.clone())
     }
 }
 
@@ -167,10 +168,14 @@ impl Desktop {
         }
     }
 
-    // Only successful actions may use the flexible header space. Keep
-    // warnings and recovery instructions in their existing dedicated rows.
+    // Title validation must not move the pointer target during blur. Persistent
+    // save failures and access warnings retain their dedicated rows.
     pub(super) fn toolbar_notice(&self) -> bool {
-        self.status.starts_with("Block reference copied ((")
+        (self.field.as_ref().is_some_and(|f| f.title)
+            && !self.status.is_empty()
+            && !self.transient_save_hint()
+            && self.status != disk::GRAPH_OPENED)
+            || self.status.starts_with("Block reference copied ((")
             || matches!(
                 self.status.as_str(),
                 "Copied"
@@ -183,6 +188,7 @@ impl Desktop {
 
     pub(super) fn notice_space(&self) -> impl IntoElement {
         div()
+            .id("action-notice")
             .flex_1()
             .min_w_0()
             .truncate()
@@ -191,7 +197,9 @@ impl Desktop {
             .when(self.toolbar_notice(), |s| {
                 #[cfg(test)]
                 let s = s.debug_selector(|| "toolbar-notice".into());
-                s.child(self.status.clone())
+                let text = SharedString::from(self.status.clone());
+                s.child(text.clone())
+                    .tooltip(move |_, cx| cx.new(|_| WriteTooltip(text.clone())).into())
             })
     }
 
@@ -229,7 +237,7 @@ impl Desktop {
         };
         let dot = div()
             .id(state)
-            .tooltip(move |_, cx| cx.new(|_| WriteTooltip(label)).into())
+            .tooltip(move |_, cx| cx.new(|_| WriteTooltip(label.into())).into())
             .flex_none()
             .size(px(10.))
             .rounded_full()

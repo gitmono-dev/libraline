@@ -218,6 +218,9 @@ impl Palette {
 }
 impl Desktop {
     pub(super) fn can_slash(&self) -> bool {
+        if self.disk.confirm.is_some() {
+            return false;
+        }
         if self.daily.unbound() {
             return self.daily.blank.is_some();
         }

@@ -10621,3 +10621,245 @@ fn command_lock_closes_expanded_references(cx: &mut TestAppContext) {
         Some(delegation::Panel::Locked(_))
     ) && h.references.is_none()));
 }
+
+#[gpui::test]
+fn browsing_preserves_pending_panels_and_feedback(cx: &mut TestAppContext) {
+    use delegation::{Choice, Panel};
+    for case in ["convert", "converted", "memory", "candidates", "preview"] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::new(cx);
+        f.attach(cx, &dir, true);
+        cx.simulate_window_resize(f.window, size(px(1150.), px(900.)));
+        f.title(cx, "Example");
+        f.input(cx, "Task");
+        if case == "memory" {
+            f.op(cx, Op::Decision);
+        }
+        if case == "preview" {
+            f.keys(cx, "cmd-enter");
+        }
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        match case {
+            "memory" => {
+                f.op(cx, Op::Memory);
+                f.keys(cx, "cmd-f tab cmd-enter");
+                f.input(cx, "Scope | Summary");
+                f.keys(cx, "enter");
+            }
+            "candidates" => f.input(cx, " [[Example"),
+            _ => {
+                f.keys(cx, "cmd-/");
+                f.input(cx, "Delegate");
+                f.keys(cx, "enter");
+                if case == "converted" {
+                    f.op(cx, Op::Delegate(Choice::Convert));
+                }
+            }
+        }
+        let doc = f.doc(cx);
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let title = v.debug_bounds("page-title-0").unwrap().origin;
+        let body = f.bullet_point(cx, 0);
+        let selection = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+            let id = h.active().id;
+            h.workspace.session(id).unwrap().view(id).unwrap().selection
+        };
+        let original = f.update(cx, selection);
+        for search in [true, false] {
+            for stage in ["initial", "open", "type", "repeat", "escape"] {
+                match stage {
+                    "open" if search => {
+                        let find = v.debug_bounds("writing-search").unwrap().center();
+                        v.simulate_click(find, Default::default());
+                        f.draw(cx);
+                    }
+                    "open" => f.keys(cx, "cmd-/"),
+                    "type" => f.input(cx, "task"),
+                    "repeat" => {
+                        let input =
+                            f.update(cx, |h, _, _| h.field.as_ref().unwrap().view.entity_id());
+                        for chord in ["cmd-f", "cmd-/", "cmd-f", "cmd-/"] {
+                            f.keys(cx, chord);
+                            assert_eq!(
+                                input,
+                                f.update(cx, |h, _, _| h.field.as_ref().unwrap().view.entity_id())
+                            );
+                            assert_eq!(v.debug_bounds("page-title-0").unwrap().origin, title);
+                            assert_eq!(f.bullet_point(cx, 0), body);
+                        }
+                    }
+                    "escape" => f.keys(cx, "escape"),
+                    _ => {}
+                }
+                f.update(cx, |h, w, c| {
+                    if matches!(stage, "open" | "type" | "repeat") {
+                        let field = h.field.as_ref().unwrap();
+                        assert_eq!(field.search.is_some(), search);
+                        assert_eq!(field.palette.is_some(), !search);
+                    } else {
+                        assert!(h.field.is_none());
+                        assert!(h.active().view.read(c).focus_handle(c).is_focused(w));
+                    }
+                    assert!(
+                        match case {
+                            "convert" => matches!(h.delegation, Some(Panel::Convert(..))),
+                            "converted" => h.status.starts_with("Converted"),
+                            "preview" => matches!(h.delegation, Some(Panel::Task { .. })),
+                            "memory" => h.status.starts_with("Recorded."),
+                            _ => h.menu.is_some(),
+                        },
+                        "{case} {stage} {}",
+                        h.status
+                    );
+                });
+                assert_eq!(
+                    v.debug_bounds("page-title-0").unwrap().origin,
+                    title,
+                    "{case} {stage}"
+                );
+                assert_eq!(f.bullet_point(cx, 0), body);
+                assert_eq!(f.doc(cx), doc);
+                assert_eq!(f.update(cx, selection), original);
+            }
+        }
+        f.keys(cx, "cmd-/");
+        f.input(cx, "Lock collaboration");
+        f.keys(cx, "enter");
+        assert!(
+            f.update(cx, |h, _, _| matches!(h.delegation, Some(Panel::Locked(_)))
+                && h.menu.is_none())
+        );
+    }
+}
+
+#[gpui::test]
+fn pending_exit_precedes_browsing(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "draft");
+    f.update(cx, |h, w, c| h.intent(Intent::Quit, false, w, c));
+    f.keys(cx, "cmd-f cmd-/");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()
+        && h.disk.confirm == Some(Intent::Quit)));
+    f.keys(cx, "escape cmd-f");
+    assert!(f.update(
+        cx,
+        |h, _, _| h.field.as_ref().is_some_and(|f| f.search.is_some()) && h.disk.confirm.is_none()
+    ));
+}
+
+#[gpui::test]
+fn adjusted_preview_survives_browsing(cx: &mut TestAppContext) {
+    use delegation::{Choice::*, Panel};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.input(cx, "Optional context");
+    f.keys(cx, "enter");
+    f.input(cx, "Task");
+    f.keys(cx, "cmd-enter cmd-s");
+    f.settle(cx);
+    let doc = f.doc(cx);
+    f.op(cx, Op::Delegate(Start));
+    let (index, selected) = f.update(cx, |h, _, _| {
+        let Some(Panel::Task { preview, .. }) = &h.delegation else {
+            panic!("{}", h.status)
+        };
+        let i = preview
+            .options()
+            .iter()
+            .position(|c| c.block == doc.blocks[0].id)
+            .unwrap();
+        (
+            i,
+            preview
+                .grant()
+                .clips
+                .iter()
+                .any(|c| c.block == doc.blocks[0].id),
+        )
+    });
+    for change in [Toggle(index), Write, Duration(600)] {
+        f.op(cx, Op::Delegate(change));
+    }
+    let snapshot = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let Some(Panel::Task { preview, .. }) = &h.delegation else {
+            panic!("{}", h.status)
+        };
+        preview.grant().clone()
+    };
+    let before = f.update(cx, snapshot);
+    assert_eq!(
+        before.clips.iter().any(|c| c.block == doc.blocks[0].id),
+        !selected
+    );
+    assert!(before.write);
+    assert_eq!(before.expires - before.issued, 600);
+    for chord in ["cmd-/", "cmd-f"] {
+        f.keys(cx, chord);
+        f.input(cx, "task");
+        assert!(f.update(cx, |h, _, _| h.field.is_some()));
+        assert!(before == f.update(cx, snapshot));
+        f.keys(cx, "escape");
+        assert!(f.update(cx, |h, _, _| h.field.is_none()));
+        assert!(before == f.update(cx, snapshot));
+        assert!(f.update(cx, |h, _, _| {
+            h.disk
+                .store
+                .as_ref()
+                .unwrap()
+                .history(None)
+                .unwrap()
+                .access
+                .grants
+                .is_empty()
+        }));
+        assert_eq!(f.doc(cx), doc);
+    }
+}
+
+#[gpui::test]
+fn title_error_then_find_keeps_body_in_place(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.title(cx, "Example");
+    f.input(cx, "task");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Second");
+    f.input(cx, "draft");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let before = v.debug_bounds("page-title-0").unwrap().origin;
+    let body = f.bullet_point(cx, 0);
+    f.keys(cx, "cmd-r");
+    f.input(cx, "Example");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| !h.status.is_empty()
+        && h.field.as_ref().unwrap().title));
+    assert!(
+        v.debug_bounds("toolbar-notice")
+            .is_some_and(|b| b.size.width > px(0.))
+    );
+    for chord in ["cmd-f", "cmd-/"] {
+        f.keys(cx, chord);
+        assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().title));
+        assert_eq!(before, v.debug_bounds("page-title-0").unwrap().origin);
+        assert_eq!(body, f.bullet_point(cx, 0));
+    }
+    f.input(cx, " corrected");
+    let point = v.debug_bounds("writing-search").unwrap().center();
+    v.simulate_click(point, Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.search.is_some())
+    }));
+    assert_eq!(f.doc(cx).title, "Example corrected");
+    assert_eq!(before, v.debug_bounds("page-title-0").unwrap().origin);
+    assert_eq!(body, f.bullet_point(cx, 0));
+    f.keys(cx, "escape");
+    assert_eq!(body, f.bullet_point(cx, 0));
+}

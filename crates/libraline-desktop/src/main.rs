@@ -818,6 +818,11 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if (self.disk.confirm.is_some() || self.field.is_some())
+            && matches!(op, Op::Search | Op::Commands { .. })
+        {
+            return;
+        }
         // Only restore focus for navigation surfaces removed by this action.
         // A detached IME query also uses nav_focus to quarantine late commits.
         let closing_navigation = matches!(op, Op::CrossLock | Op::CrossStop(_))
@@ -859,7 +864,19 @@ impl Desktop {
         if self.nav.take().is_some() {
             self.focus(w, cx);
         }
-        self.status.clear();
+        // Browsing a popover leaves the underlying confirmation, suggestions
+        // and feedback intact. Committing an action still invalidates them.
+        let browsing = match &self.field {
+            None => matches!(op, Op::Search | Op::Commands { .. }),
+            Some(f) if f.palette.is_some() => matches!(op, Op::Cancel | Op::CommandPage(_)),
+            Some(f) if f.search.as_ref().is_some_and(|s| s.pages.is_none()) => {
+                matches!(op, Op::Cancel | Op::SearchPage(_))
+            }
+            _ => false,
+        };
+        if !browsing {
+            self.status.clear();
+        }
         if matches!(op, Op::CrossStop(_) | Op::CrossLock) {
             self.mention = None;
             self.references = None;
@@ -893,13 +910,13 @@ impl Desktop {
             cx.notify();
             return;
         }
-        if !matches!(op, Op::Delegate(_)) {
+        if !browsing && !matches!(op, Op::Delegate(_)) {
             self.delegation = None;
         }
         if !matches!(op, Op::DiscardAll) {
             self.disk.confirm = None;
         }
-        if !matches!(op, Op::Choose(_)) {
+        if !browsing && !matches!(op, Op::Choose(_)) {
             self.menu = None;
         }
         self.prune |= matches!(op, Op::Copy | Op::CopyTree | Op::CopyRef)

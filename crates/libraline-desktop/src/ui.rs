@@ -940,10 +940,11 @@ impl Render for Desktop {
             && !self.toolbar_notice()
             && !self.transient_save_hint()
             && self.status != disk::GRAPH_OPENED
-            && self
-                .field
-                .as_ref()
-                .is_none_or(|f| f.title || f.palette.is_some())
+            && self.field.as_ref().is_none_or(|f| {
+                f.title
+                    || f.palette.is_some()
+                    || f.search.as_ref().is_some_and(|s| s.pages.is_none())
+            })
         {
             root = root.child(
                 div()
