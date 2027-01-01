@@ -155,3 +155,12 @@ Open Graph Overview and scroll the top controls to Local graph. Search for a pag
 
 - Locked offline synthetic graphs. 225 desktop tests passed with one ignored. local_graph_v3_and_limits checked A,B,C,J,K, correct directional reachability, journal filtering, isolated centers, center priority, zoom and 505 distinct nodes with 3,535 edges capped at 500 and 2,000. local_graph_navigation checked 0 outgoing hops, pinning an adjacent page outside the current depth, reset, opening a local result and returning without changing the document. overview_links_search_and_jump exercised clicking and linked-only behavior.
 - Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-90 and rebuild. No new data is stored.
+
+## LL-91 · Preview a block reference
+
+Select a block reference or place the caret beside it. Press ⌘/ and choose Preview reference. Subtree shows the block and its descendants. With path adds the page and ancestors. Children omits the root. Esc closes the preview. Open original jumps to the editable source and ⌘, returns.
+
+选中块引用或把光标放到它旁边，用 ⌘/ 选择 Preview reference。Subtree 看目标与后代，With path 补上页面和祖先，Children 只看后代。Esc 关闭，Open original 打开原文，⌘, 返回。
+
+- Locked offline desktop tests in isolated HOME with synthetic documents. 227 passed with one ignored. preview_block_v3 checked the aliased equipment list and telescope in all three scopes, live changes, a circular label, selection restoration, jump and undo in the target. preview_block_limit checked empty children, stale controls, 201 children capped at 200 and a removed original. The view never creates a block or an Agent payload.
+- Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-91 and rebuild to remove the command. There is no new storage format.

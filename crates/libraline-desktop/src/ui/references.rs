@@ -1084,3 +1084,313 @@ fn mention_url_boundaries() {
     assert_eq!(find("aaaa", "aaa"), [0..3, 1..4]);
     assert_eq!(find(&"海".repeat(10000), "海").len(), 10000);
 }
+
+// LL-91
+// An edge lies on a cycle exactly when its endpoints belong to the
+// same strongly connected component. Two iterative DFS passes keep
+// reference chains off the call stack. Index both child and reference edges,
+// never materializes referenced bodies in the preview.
+fn block_components<'a>(
+    docs: impl Iterator<Item = &'a libraline_core::Document>,
+) -> BTreeMap<Target, Target> {
+    let mut forward = BTreeMap::<Target, Vec<Target>>::new();
+    let mut reverse = BTreeMap::<Target, Vec<Target>>::new();
+    for d in docs {
+        let mut ancestors = Vec::new();
+        for row in &d.blocks {
+            let src = Target::row(d.id, row.id);
+            ancestors.truncate(row.depth as usize);
+            if let Some(&parent) = ancestors.last() {
+                forward.entry(parent).or_default().push(src);
+                reverse.entry(src).or_default().push(parent);
+            }
+            ancestors.push(src);
+            for dst in row
+                .content
+                .body
+                .0
+                .iter()
+                .filter_map(Target::of)
+                .filter(|t| t.block.is_some())
+            {
+                forward.entry(src).or_default().push(dst);
+                reverse.entry(dst).or_default().push(src);
+            }
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut order = Vec::new();
+    let mut stack = Vec::new();
+    for &start in forward.keys() {
+        stack.push((start, false));
+        while let Some((v, done)) = stack.pop() {
+            if done {
+                order.push(v);
+            } else if seen.insert(v) {
+                stack.push((v, true));
+                stack.extend(forward.get(&v).into_iter().flatten().map(|&w| (w, false)));
+            }
+        }
+    }
+    let mut group = BTreeMap::new();
+    let mut visit = Vec::new();
+    for &start in order.iter().rev() {
+        visit.push(start);
+        while let Some(v) = visit.pop() {
+            if seen.remove(&v) {
+                group.insert(v, start);
+                visit.extend(reverse.get(&v).into_iter().flatten().copied());
+            }
+        }
+    }
+    group
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scope {
+    Subtree,
+    Path,
+    Children,
+}
+#[derive(Clone)]
+pub(crate) struct Preview {
+    owner: EntityId,
+    origin: Target,
+    selection: Selection,
+    target: Target,
+    alias: String,
+    pub(crate) scope: Scope,
+    cache: Rc<std::cell::RefCell<PreviewCache>>,
+}
+#[derive(Default)]
+struct PreviewCache {
+    versions: Vec<(Id, u64)>,
+    scopes: [Option<Rc<Snapshot>>; 3],
+}
+pub(crate) struct Snapshot {
+    pub(crate) title: String,
+    pub(crate) rows: Vec<(usize, String)>,
+    pub(crate) truncated: bool,
+}
+impl Desktop {
+    fn preview_origin(&self) -> Result<(Target, Selection, Target, String)> {
+        let view = self.active().id;
+        let s = self.workspace.session(view)?;
+        let selection = s.view(view)?.selection.ok_or(Error::Range)?;
+        let d = s.doc();
+        let block = selection.focus.block;
+        let (_, target, alias) = links::under(&d.block(block)?.content.body, selection)?;
+        target.block.ok_or(Error::Range)?;
+        Ok((Target::row(d.id, block), selection, target, alias))
+    }
+    pub(crate) fn open_preview(&mut self) -> Result<()> {
+        if self.disk.store.is_none()
+            || self.disk.choosing
+            || self.daily.composing
+            || self.calendar.visible
+            || self.repository.is_some()
+            || self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            return Err(Error::Stale);
+        }
+        let (origin, selection, target, alias) = self.preview_origin()?;
+        self.preview = Some(Rc::new(Preview {
+            owner: self.active().view.entity_id(),
+            origin,
+            selection,
+            target,
+            alias,
+            scope: Scope::Subtree,
+            cache: Default::default(),
+        }));
+        Ok(())
+    }
+    pub(crate) fn preview_snapshot(&self, p: &Preview) -> Result<Rc<Snapshot>> {
+        if p.owner != self.active().view.entity_id()
+            || self.preview_origin().ok()
+                != Some((p.origin, p.selection, p.target, p.alias.clone()))
+        {
+            return Err(Error::Stale);
+        }
+        if p.target == p.origin {
+            return Err(Error::Structure);
+        }
+        // The selection check above must also run on a cache hit. Keep
+        // only the three rendered scopes of this open preview. Any edit
+        // can change a label or break a cycle in another document.
+        let mut cache = p.cache.borrow_mut();
+        let versions = || self.workspace.documents().map(|d| (d.id, d.revision));
+        if !versions().eq(cache.versions.iter().copied()) {
+            cache.versions = versions().collect();
+            cache.scopes = Default::default();
+        }
+        let slot = &mut cache.scopes[p.scope as usize];
+        if let Some(data) = slot {
+            return Ok(data.clone());
+        }
+        let d = self
+            .workspace
+            .documents()
+            .find(|d| d.id == p.target.document)
+            .ok_or(Error::Missing)?;
+        let id = p.target.block.ok_or(Error::Missing)?;
+        let mut range = d.subtree(id)?;
+        let mut positions = vec![];
+        if p.scope == Scope::Path {
+            let mut ancestor = d.parent(id)?;
+            while let Some(a) = ancestor {
+                positions.push(d.index(a)?);
+                ancestor = d.parent(a)?;
+            }
+            positions.reverse();
+        } else if p.scope == Scope::Children {
+            range.start += 1;
+        }
+        let truncated = positions.len() + range.len() > 200;
+        positions.extend(range.take(200usize.saturating_sub(positions.len())));
+        // Plain text and empty scopes never need a workspace graph.
+        let graph = std::cell::LazyCell::new(|| Graph::new(self.workspace.documents()));
+        let group = std::cell::LazyCell::new(|| block_components(self.workspace.documents()));
+        let mut rows = vec![];
+        for i in positions.into_iter().take(200) {
+            let b = &d.blocks[i];
+            let row = Target::row(d.id, b.id);
+            let mut text = String::new();
+            for span in &b.content.body.0 {
+                match Target::of(span) {
+                    Some(t)
+                        if t.block.is_some()
+                            && group.get(&row).is_some_and(|id| Some(id) == group.get(&t)) =>
+                    {
+                        text.push_str("[Circular reference]")
+                    }
+                    Some(t) => text.push_str(&graph.label(t, span.label())),
+                    None => text.push_str(span.label()),
+                }
+            }
+            if text.is_empty() {
+                text.push_str("Empty block");
+            }
+            rows.push((b.depth as usize, text));
+        }
+        let data = Rc::new(Snapshot {
+            title: d.title.clone(),
+            rows,
+            truncated,
+        });
+        *slot = Some(data.clone());
+        Ok(data)
+    }
+    pub(crate) fn preview_action(
+        &mut self,
+        p: &Rc<Preview>,
+        action: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preview.as_ref().is_some_and(|cur| Rc::ptr_eq(cur, p)) {
+            return;
+        }
+        if action != "Close" && self.preview_snapshot(p).is_err() {
+            return;
+        }
+        match action {
+            "Close" => self.preview = None,
+            "Open original" => {
+                if self.jump(p.target, cx).is_err() {
+                    cx.notify();
+                    return;
+                }
+                self.preview = None;
+                self.sync(cx);
+            }
+            _ => {
+                let scope = match action {
+                    "With path" => Scope::Path,
+                    "Children" => Scope::Children,
+                    _ => Scope::Subtree,
+                };
+                self.preview = Some(Rc::new(Preview {
+                    scope,
+                    ..(**p).clone()
+                }));
+            }
+        }
+        self.focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn preview_panel(&self, p: &Rc<Preview>, cx: &Context<Self>) -> gpui_kit::Div {
+        let snapshot = self.preview_snapshot(p);
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_3()
+            .text_sm()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x202b33))
+            .track_focus(&self.nav_focus)
+            .capture_key_down(cx.listener(Self::key));
+        root = self.safety_bars(root, cx);
+        let mut tools = bar().id("preview-actions").overflow_x_scroll();
+        for (name, active) in [
+            ("Close", false),
+            ("Subtree", p.scope == Scope::Subtree),
+            ("With path", p.scope == Scope::Path),
+            ("Children", p.scope == Scope::Children),
+            ("Open original", false),
+        ] {
+            if name != "Close" && snapshot.is_err() {
+                continue;
+            }
+            let token = p.clone();
+            tools = tools.child(
+                div()
+                    .id(name)
+                    .keyboard(name)
+                    .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .when(active, |s| s.bg(rgb(0xdceefa)))
+                    .child(name)
+                    .on_click(cx.listener(move |h, _, w, c| h.preview_action(&token, name, w, c))),
+            );
+        }
+        root = root
+            .child("Block preview · Read only · Esc to close")
+            .child(tools);
+        let data = match snapshot {
+            Ok(v) => v,
+            Err(Error::Structure) => return root.child("Circular reference"),
+            Err(Error::Stale) => return root.child("Source changed. Close and preview again."),
+            Err(_) => return root.child("Broken reference"),
+        };
+        if !p.alias.is_empty() {
+            root = root.child(div().truncate().child(p.alias.clone()));
+        }
+        if p.scope == Scope::Path {
+            root = root.child(div().truncate().child(data.title.clone()));
+        }
+        if data.truncated {
+            root = root.child("Showing the first 200 blocks.");
+        }
+        if data.rows.is_empty() {
+            return root.child("No children");
+        }
+        let mut list = div()
+            .id("preview-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        let base = data.rows.iter().map(|(depth, _)| *depth).min().unwrap_or(0);
+        for (depth, text) in &data.rows {
+            list = list.child(
+                div()
+                    .pl(px((depth - base).min(12) as f32 * 12.))
+                    .py_1()
+                    .child(format!("•  {text}")),
+            );
+        }
+        root.child(list)
+    }
+}

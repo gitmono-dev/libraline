@@ -121,6 +121,11 @@ const ENTRIES: &[Entry] = &[
     ),
     ("Upgrade graph", "upgrade", Op::Upgrade),
     ("Restore", "restore", Op::Restore),
+    (
+        "Preview reference",
+        "preview block reference embed path children",
+        Op::PreviewReference,
+    ),
     ("Query pages", "temporary boolean query", Op::QueryPages),
     ("Focus mode", "focus writing zen 专注", Op::FocusWriting),
     ("Go to date", "go to date", Op::PickDay),

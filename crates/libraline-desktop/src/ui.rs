@@ -217,8 +217,9 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if self.query.is_some() {
+        if self.preview.is_some() || self.query.is_some() {
             if key == "escape" || cmd && key == "q" {
+                self.preview = None;
                 self.query = None;
                 self.focus(w, cx);
                 cx.notify();
@@ -2461,6 +2462,9 @@ impl Desktop {
                     )),
             )
         });
+        if let Some(p) = &self.preview {
+            return self.preview_panel(p, cx);
+        }
         if let Some(q) = &self.query {
             return self.query_panel(q, cx);
         }

@@ -9670,3 +9670,211 @@ fn local_graph_navigation(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), before);
     assert_eq!(f.focus_point(cx), caret);
 }
+
+#[gpui::test]
+fn preview_block_v3(cx: &mut TestAppContext) {
+    use libraline_core::{Body, graph::Target};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "Astronomy");
+    f.input(cx, "观察计划");
+    f.keys(cx, "enter tab");
+    f.input(cx, "设备清单");
+    f.keys(cx, "enter tab");
+    f.input(cx, "望远镜");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let owner = f.update(cx, |h, _, _| h.active().id);
+    let target = Target::row(d.id, d.blocks[1].id);
+    f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                owner,
+                d.revision,
+                vec![Edit::Replace(
+                    d.blocks[0].id,
+                    0..0,
+                    Body(vec![target.span("Equipment · ".into())]),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Notes");
+    f.input(cx, "((设备");
+    f.choose(cx, target);
+    f.op(cx, Op::Alias);
+    f.input(cx, "Kit");
+    f.keys(cx, "enter cmd-s");
+    f.settle(cx);
+    let source = f.doc(cx);
+    let point = f.focus_point(cx);
+    f.op(cx, Op::PreviewReference);
+    let rows = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.preview_snapshot(h.preview.as_ref().unwrap())
+                .unwrap()
+                .rows
+                .iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let action = |cx: &mut TestAppContext, name| {
+        f.update(cx, |h, w, c| {
+            h.preview_action(&h.preview.clone().unwrap(), name, w, c)
+        })
+    };
+    assert_eq!(rows(cx), ["设备清单", "望远镜"]);
+    action(cx, "With path");
+    assert_eq!(rows(cx), ["Equipment · 观察计划", "设备清单", "望远镜"]);
+    action(cx, "Children");
+    assert_eq!(rows(cx), ["望远镜"]);
+    f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                owner,
+                d.revision,
+                vec![Edit::Replace(
+                    d.blocks[2].id,
+                    0..0,
+                    Body(vec![target.span(String::new())]),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    assert_eq!(rows(cx), ["[Circular reference]望远镜"]);
+    f.keys(cx, "escape");
+    assert_eq!(f.doc(cx), source);
+    assert_eq!(f.focus_point(cx), point);
+    f.op(cx, Op::PreviewReference);
+    action(cx, "Open original");
+    assert_eq!(f.focus_point(cx).block, d.blocks[1].id);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), source);
+}
+
+#[gpui::test]
+fn preview_block_limit(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "Scope");
+    f.input(cx, "Parent");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let root = d.blocks[0].id;
+    let owner = f.update(cx, |h, _, _| h.active().id);
+    f.keys(cx, "cmd-n");
+    f.input(cx, "((Parent");
+    f.choose(cx, Target::row(d.id, root));
+    f.op(cx, Op::PreviewReference);
+    f.update(cx, |h, w, c| {
+        let token = h.preview.clone().unwrap();
+        let id = h.active().id;
+        let session = h.workspace.session(id).unwrap();
+        let saved = session.view(id).unwrap().clone();
+        let rev = session.doc().revision;
+        h.workspace
+            .update_view(id, rev, None, saved.scroll, saved.folded.clone())
+            .unwrap();
+        h.preview_action(&token, "Children", w, c);
+        assert!(Rc::ptr_eq(h.preview.as_ref().unwrap(), &token));
+        h.workspace
+            .update_view(id, rev, saved.selection, saved.scroll, saved.folded)
+            .unwrap();
+        h.preview_action(&token, "Children", w, c);
+        h.preview_action(&token, "Close", w, c);
+        let current = h.preview.clone().unwrap();
+        assert!(h.preview_snapshot(&current).unwrap().rows.is_empty());
+        h.workspace
+            .edit(
+                owner,
+                d.revision,
+                vec![Edit::Paste(
+                    Slot {
+                        parent: Some(root),
+                        index: 0,
+                    },
+                    None,
+                    (0..201)
+                        .map(|_| (None, 0, Content::from("child")))
+                        .collect(),
+                )],
+            )
+            .unwrap();
+        let data = h.preview_snapshot(&current).unwrap();
+        assert!(Rc::ptr_eq(&data, &h.preview_snapshot(&current).unwrap()));
+        assert_eq!(data.rows.len(), 200);
+        assert!(data.truncated);
+        let doc = h.workspace.session(owner).unwrap().doc();
+        let [b, cid] = [doc.blocks[1].id, doc.blocks[2].id];
+        h.workspace
+            .edit(
+                owner,
+                doc.revision,
+                vec![
+                    Edit::Replace(
+                        b,
+                        0..0,
+                        Body(vec![Target::row(doc.id, cid).span("C".into())]),
+                    ),
+                    Edit::Replace(
+                        cid,
+                        0..0,
+                        Body(vec![Target::row(doc.id, b).span("B".into())]),
+                    ),
+                ],
+            )
+            .unwrap();
+        let rows = &h.preview_snapshot(&current).unwrap().rows;
+        assert!(
+            rows[..2]
+                .iter()
+                .all(|(_, s)| s == "[Circular reference]child")
+        );
+        // A grandchild can close a cycle through a parent which has
+        // no outgoing reference of its own.
+        let doc = h.workspace.session(owner).unwrap().doc();
+        let parent = doc.blocks[3].id;
+        let mut leaf = Content::default();
+        leaf.body = Body(vec![Target::row(doc.id, parent).span("Back".into())]);
+        h.workspace
+            .edit(
+                owner,
+                doc.revision,
+                vec![Edit::Paste(
+                    Slot {
+                        parent: Some(parent),
+                        index: 0,
+                    },
+                    None,
+                    vec![(None, 0, leaf)],
+                )],
+            )
+            .unwrap();
+        let rows = &h.preview_snapshot(&current).unwrap().rows;
+        assert_eq!(rows[3].1, "[Circular reference]");
+        let rev = h.workspace.session(owner).unwrap().doc().revision;
+        h.workspace
+            .edit(owner, rev, vec![Edit::Delete(root)])
+            .unwrap();
+        assert!(matches!(h.preview_snapshot(&current), Err(Error::Missing)));
+        h.preview_action(&current, "Open original", w, c);
+        assert!(h.preview.is_some());
+        h.sync(c);
+    });
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.preview.is_none()));
+}

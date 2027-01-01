@@ -75,7 +75,7 @@ fn prompt(body: &Body, gap: usize) -> Option<(bool, Range<usize>, String)> {
         q.to_string(),
     ))
 }
-fn under(body: &Body, s: Selection) -> Result<(Range<usize>, Target, String)> {
+pub(crate) fn under(body: &Body, s: Selection) -> Result<(Range<usize>, Target, String)> {
     let p = s.focus;
     if s.anchor.block != p.block {
         return Err(Error::Range);
