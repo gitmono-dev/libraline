@@ -459,17 +459,11 @@ impl Desktop {
             if let Some((index, id)) = row.doc {
                 let p = &self.tabs[index][0];
                 let s = self.workspace.session(p.id).unwrap();
-                note.push_str(if self.disk.uncertain.contains(&id) {
-                    "Pending confirmation"
-                } else if self.disk.pending.contains_key(&id) {
-                    "Saving"
-                } else if self.disk.failed.contains(&id) {
-                    "Save failed"
-                } else if s.dirty() {
-                    "Unsaved"
-                } else {
-                    "Saved"
-                });
+                if self.disk.uncertain.contains(&id) {
+                    note.push_str("Pending confirmation");
+                } else if self.disk.failed.contains(&id) && !self.disk.pending.contains_key(&id) {
+                    note.push_str("Save failed · Retry with ⌘S");
+                }
                 // A long day has a moving editor viewport. The outer offset
                 // alone drives the slice, including over nested rich text.
                 size = size.min(port * 2.);
@@ -593,9 +587,6 @@ impl Desktop {
                         .h(px(1.))
                         .bg(rgb(0x8395a1)),
                 );
-            }
-            if note == "Saved" {
-                note.clear();
             }
             heading = heading.child(div().text_xs().text_color(rgb(0x536879)).child(note));
             body = body.top(px(top + local)).h(px(size));

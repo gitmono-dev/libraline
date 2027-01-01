@@ -27,3 +27,12 @@ The user requested English throughout the interface. This supersedes the system 
 - A signed Release launched offline in an isolated HOME with a zh-Hans legacy preference. The English Daily Notes screen retained the graph name and sidebar navigation. The window had no Pages or Calendar icons in the toolbar, sidebar footer or editor status strip. The language file was unchanged and the test process exited. This is a startup check only.
 
 操作说明（验收文档）　点击左上角工作区名称，选择 Graphs and Settings 修改工作区名称。工具栏的更多菜单可用 Go to date 跳转日期，侧栏的 All Pages 可查看页面。界面固定为英文，保留中文输入、搜索和已有内容。旧版语言偏好无需删除。
+
+## LL-77 · Save feedback
+
+Watch the dot beside Find while typing. A gray dot means a draft is unsaved or a write is in progress. Hover for details on a narrow screen. Green means the graph has confirmed every edit. If a write fails, open the indicated page, correct the disk issue and press ⌘S. A delayed confirmation is not a reason to submit twice. A daily note shows Return to the active date only when that date leaves the viewport.
+
+输入时观察查找框旁的状态点，窄屏可悬停查看。灰色表示还有草稿或正在写入，绿色表示已确认全部修改。保存失败时打开提示中的页面，排除磁盘问题后按 ⌘S 重试。等待确认时不要重复提交。当前编辑的日记滚出视区后可跳回。
+
+- With offline locked dependencies, a temporary HOME and synthetic graphs, 192 desktop tests passed with one ignored. write_status_tracks_closed_pane_and_duplicate_receipts checks detached state, wide and narrow labels, closing the submitting pane during a paused write, continuing in the other pane, a stale receipt during and after the second save, marked text and title cancellation. autosave_inline_title_and_background_pages, autosave_switch_waits_for_all_pages, autosave_title_ime_body_click_and_quit and disk_reconnect_after_full_disk cover background drafts, graph switching, title input, a failed write, retry and reopening. Native checks remain in LL-93.
+- The preceding version reopened closed v3 and v4 graph copies, matched the restored snapshots and backup digests and denied delivery. Roll back the desktop changes only after pending writes settle. Preserve the current graph.

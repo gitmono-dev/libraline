@@ -781,7 +781,21 @@ impl Render for Desktop {
             )
             .child(self.writing_bar(width, split, cx));
         root = self.safety_bars(root, cx);
+        let failures = self.failed_pages();
+        if !failures.is_empty() {
+            root = root.child(
+                div()
+                    .px_3()
+                    .text_sm()
+                    .text_color(rgb(0xb64040))
+                    .id("failed-pages")
+                    .max_h(px(88.))
+                    .overflow_y_scroll()
+                    .children(failures.into_iter().map(|warning| div().child(warning))),
+            );
+        }
         if !self.status.is_empty()
+            && !self.transient_save_hint()
             && self.status != disk::GRAPH_OPENED
             && self
                 .field

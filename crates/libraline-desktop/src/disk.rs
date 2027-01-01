@@ -44,6 +44,27 @@ impl Desktop {
         self.status = message;
     }
 
+    pub(super) fn transient_save_hint(&self) -> bool {
+        self.disk.save_hint.as_ref().is_some_and(|(doc, text)| {
+            self.disk.pending.contains_key(doc)
+                && !self.disk.uncertain.contains(doc)
+                && *text == self.status
+        })
+    }
+
+    pub(super) fn failed_pages(&self) -> Vec<String> {
+        if self.disk.failed.is_empty() {
+            return Vec::new();
+        }
+        self.workspace
+            .documents()
+            .filter(|doc| {
+                self.disk.failed.contains(&doc.id) && !self.disk.pending.contains_key(&doc.id)
+            })
+            .map(|doc| format!("Save failed · Open “{}” and retry with ⌘S", doc.title))
+            .collect()
+    }
+
     fn owns_save_hint(&self, doc: Id) -> bool {
         self.disk
             .save_hint
@@ -634,6 +655,7 @@ impl Desktop {
         let request = q.id;
         drop(images);
         let submitted_title = d.title.trim().to_owned();
+        let submitted_revision = d.revision;
         let mut ticket = store.submit(q)?;
         let store = store.clone();
         self.disk
@@ -665,7 +687,7 @@ impl Desktop {
                     }
                     if let Some(outcome) = outcome {
                         h.disk.uncertain.remove(&doc);
-                        h.finished(doc, request, base, outcome);
+                        h.finished(doc, request, base, submitted_revision, outcome);
                         if !h.disk.failed.contains(&doc) {
                             h.disk.owners.retain(|_, owner| *owner != doc);
                             h.disk.owners.insert(submitted_title.clone(), doc);
@@ -716,7 +738,14 @@ impl Desktop {
         .detach();
         Ok(())
     }
-    fn finished(&mut self, doc: Id, request: Id, base: Option<u64>, result: Fallible<Receipt>) {
+    pub(super) fn finished(
+        &mut self,
+        doc: Id,
+        request: Id,
+        base: Option<u64>,
+        submitted_revision: u64,
+        result: Fallible<Receipt>,
+    ) {
         if self.disk.pending.get(&doc) != Some(&request) {
             return;
         }
@@ -734,6 +763,7 @@ impl Desktop {
         let outcome = result.and_then(|r| {
             ensure!(
                 r.id == request
+                    && r.revision == submitted_revision
                     && r.doc == doc
                     && Some(r.identity) == self.disk.store.as_deref().map(Store::identity),
                 "Receipt mismatch"

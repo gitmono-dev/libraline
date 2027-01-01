@@ -8052,8 +8052,93 @@ fn save_warning_belongs_to_its_page(cx: &mut TestAppContext) {
         h.disk.failed.insert(first);
         assert_eq!(h.save_warning(first), Some("Save failed · Retry with ⌘S"));
         assert_eq!(h.save_warning(other), original);
+        h.disk.failed.insert(other);
+        assert_eq!(h.failed_pages().len(), 2);
+        assert_eq!(h.save_warning(other), Some("Save failed · Retry with ⌘S"));
+        h.disk.failed.remove(&other);
+        assert_eq!(h.failed_pages().len(), 1);
         h.disk.uncertain.insert(first);
         assert_eq!(h.save_warning(first), Some("Waiting for save confirmation"));
         assert_eq!(h.save_warning(other), original);
     });
+}
+
+#[gpui::test]
+fn write_status_tracks_closed_pane_and_duplicate_receipts(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let state = |cx: &mut TestAppContext| f.update(cx, |h, _, _| h.write_state());
+    assert_eq!(state(cx), "Unsaved");
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.input(cx, "first");
+    f.keys(cx, "cmd-d");
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(710.)));
+    f.draw(cx);
+    assert!(v.debug_bounds("write-label").is_some());
+    cx.simulate_window_resize(f.window, size(px(512.), px(710.)));
+    f.draw(cx);
+    assert!(v.debug_bounds("write-label").is_none());
+    assert!(v.debug_bounds("Unsaved").is_some());
+    cx.simulate_window_resize(f.window, size(px(1150.), px(710.)));
+    f.draw(cx);
+    let original = f.doc(cx);
+    let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+    f.keys(cx, "cmd-s");
+    let request = f.update(cx, |h, _, _| h.disk.pending[&original.id]);
+    assert_eq!(state(cx), "Saving");
+    f.keys(cx, "cmd-w end");
+    assert_eq!(f.update(cx, |h, _, _| h.tabs[h.tab].len()), 1);
+    f.input(cx, " second");
+    let latest = f.doc(cx);
+    assert!(latest.revision > original.revision);
+    drop(hold);
+    f.settle(cx);
+    assert_eq!(state(cx), "Unsaved");
+    let receipt = f.update(cx, |h, _, _| {
+        h.disk
+            .store
+            .as_ref()
+            .unwrap()
+            .receipt(request)
+            .unwrap()
+            .unwrap()
+    });
+    let hold = f.update(cx, |h, _, _| h.disk.store.as_ref().unwrap().pause());
+    f.keys(cx, "cmd-s");
+    let replay = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.finished(
+                original.id,
+                request,
+                None,
+                original.revision,
+                Ok(receipt.clone()),
+            )
+        })
+    };
+    replay(cx);
+    assert_eq!(state(cx), "Saving");
+    drop(hold);
+    f.settle(cx);
+    replay(cx);
+    assert_eq!(state(cx), "Saved");
+    assert_eq!(latest, f.doc(cx));
+    f.draw(cx);
+    assert!(v.debug_bounds("write-label").is_none());
+    f.update(cx, |h, _, _| {
+        let id = h.active().id;
+        assert_eq!(
+            h.workspace.session(id).unwrap().saved_revision(),
+            Some(latest.revision)
+        );
+        h.tabs[h.tab][h.side].marked = true;
+        assert_eq!(h.write_state(), "Unsaved");
+        h.tabs[h.tab][h.side].marked = false;
+    });
+    f.op(cx, Op::Rename);
+    assert_eq!(state(cx), "Unsaved");
+    f.keys(cx, "escape");
+    assert_eq!(state(cx), "Saved");
+    assert_eq!(latest, f.doc(cx));
 }

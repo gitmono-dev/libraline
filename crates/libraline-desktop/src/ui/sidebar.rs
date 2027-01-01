@@ -44,6 +44,21 @@ fn workspace_label(name: &str, cx: &Context<Desktop>) -> impl IntoElement {
         .child(arrow)
 }
 
+struct WriteTooltip(&'static str);
+
+impl Render for WriteTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .bg(rgb(0x273640))
+            .text_color(rgb(0xffffff))
+            .text_sm()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .child(self.0)
+    }
+}
+
 struct Toolbar {
     search: f32,
     pair: bool,
@@ -114,7 +129,7 @@ impl Desktop {
     pub(crate) fn save_warning(&self, id: Id) -> Option<&'static str> {
         if self.disk.uncertain.contains(&id) {
             Some("Waiting for save confirmation")
-        } else if self.disk.failed.contains(&id) {
+        } else if self.disk.failed.contains(&id) && !self.disk.pending.contains_key(&id) {
             Some("Save failed · Retry with ⌘S")
         } else if self.needs_binding(id) {
             Some("⌘S to add this draft to the graph")
@@ -126,11 +141,17 @@ impl Desktop {
     pub(crate) fn write_state(&self) -> &'static str {
         if !self.disk.uncertain.is_empty() {
             "Pending confirmation"
-        } else if !self.disk.failed.is_empty() {
+        } else if self
+            .disk
+            .failed
+            .iter()
+            .any(|id| !self.disk.pending.contains_key(id))
+        {
             "Save failed · Retry"
         } else if !self.disk.pending.is_empty() {
             "Saving"
-        } else if self.disk.store.is_none()
+        } else if self.disk.store.as_ref().is_none_or(|s| s.stopped())
+            || self.field.as_ref().is_some_and(|f| f.title)
             || self.daily.composing
             || self.daily.retained
             || self
@@ -170,7 +191,15 @@ impl Desktop {
         #[cfg(test)]
         let find = find.debug_selector(|| "writing-search".into());
         let state = self.write_state();
+        let warning = matches!(state, "Save failed · Retry" | "Pending confirmation");
+        let label = match state {
+            "Save failed · Retry" => "Save failed",
+            "Pending confirmation" => "Checking save",
+            _ => state,
+        };
         let dot = div()
+            .id(state)
+            .tooltip(move |_, cx| cx.new(|_| WriteTooltip(label)).into())
             .flex_none()
             .size(px(10.))
             .rounded_full()
@@ -192,6 +221,17 @@ impl Desktop {
             })
             .when(other, |s| s.child(tool("Switch pane", "switch", Other, cx)))
             .child(div().flex_1().min_w_0())
+            .when(state != "Saved" && (width >= 540. || warning), |s| {
+                let text = div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(if warning { 0xb64040 } else { 0x657a88 }))
+                    .child(label);
+                #[cfg(test)]
+                let text = text.debug_selector(|| "write-label".into());
+                s.child(text)
+            })
             .child(dot)
             .child(
                 find.flex_none()
