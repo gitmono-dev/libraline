@@ -90,3 +90,12 @@ Shift-click a resolved page or block reference. Use ⌘J to switch sides, ⌘, t
 
 - Isolated HOME, synthetic data, locked offline dependencies. 209 desktop tests passed with one ignored. paired_reference_returns checks Shift-click on native page and block boxes, 727/728/1160 points, A→B→C, return to the original split, wind text, independent edits, immediate switching and closing, then autosave receipts and three complete documents after reopening redb. paired_reference_same_document checks shared edits and undo. paired_reference_daily checks day, stream top, offset, selection and document after return. These are GPUI events.
 - The preceding desktop sources passed the service check on closed v3 and v4 copies with matching snapshots and backup digests and denied delivery. Revert the complete LL-83 change and rebuild to restore single-target navigation. No schema change.
+
+## LL-84 · Linked References
+
+Expand Linked References below the active page or single day, then click a source block to see its original context. Use ⌘, to return. Block backlinks remain separate. The scrolling Daily Notes feed does not expand each day's sources.
+
+在活动页或单日下方展开 Linked References。按来源页分组，点击来源块跳回原位置，⌘, 返回。块反链保留原有命令，连续日记不逐日展开。
+
+- In a temporary HOME with synthetic data and offline locked dependencies, 211 desktop tests passed with one ignored. linked_sources_single_day_self covers a repeated self-link and the boundary between one day and the continuous feed. linked_sources_v3 checks two exact source IDs in document order, a repeated page reference, parent path, plain mention exclusion, separate block backlink, click and return, dynamic title with preserved alias and unchanged source, stale results after rename and block deletion and after undo, and collapse.
+- The preceding version reopened closed v3 and v4 snapshots, verified backup digests and denied delivery. Revert LL-84 and rebuild to remove the transient drawer. No stored index or schema change.

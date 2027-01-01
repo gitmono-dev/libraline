@@ -1,6 +1,7 @@
 pub(super) mod block_menu;
 pub(super) mod overview;
 pub(super) mod pages;
+pub(super) mod references;
 mod settings;
 mod sidebar;
 use super::*;
@@ -1500,6 +1501,15 @@ impl Render for Desktop {
                             )
                             .child(outline(pane, session.view(pane.id).unwrap()))
                             .children(overlay),
+                    )
+                    .when(
+                        i == self.column()
+                            && self.daily.current.is_none()
+                            && pane.root.is_none()
+                            && self.repository.is_none()
+                            && self.disk.store.is_some()
+                            && (!session.dirty() || self.unsaved(pane.id)),
+                        |column| column.child(self.references(pane, d.id, w, cx)),
                     ),
             )
         }

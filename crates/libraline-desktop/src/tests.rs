@@ -9031,3 +9031,148 @@ fn paired_reference_daily(cx: &mut TestAppContext) {
         && !h.paired()
         && h.columns().len() == 1));
 }
+
+#[gpui::test]
+fn linked_sources_v3(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "潮汐站 71");
+    f.input(cx, "风速 3 m/s");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let t = Target::page(d.id);
+    let block = Target::row(d.id, d.blocks[0].id);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "手册");
+    f.input(cx, "a ");
+    f.keys(cx, "enter");
+    f.input(cx, "b ");
+    f.keys(cx, "tab enter shift-tab");
+    f.input(cx, "另一个提法：潮汐站 71 在北岸");
+    let manual = f.doc(cx);
+    let [a, b, _] = manual.blocks.as_slice() else {
+        panic!()
+    };
+    assert_eq!(b.depth, 1);
+    f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                h.active().id,
+                manual.revision,
+                vec![
+                    Edit::Replace(
+                        a.id,
+                        2..2,
+                        libraline_core::Body(vec![t.span(String::new()), t.span("Alias".into())]),
+                    ),
+                    Edit::Replace(
+                        b.id,
+                        2..2,
+                        libraline_core::Body(vec![
+                            t.span(String::new()),
+                            block.span(String::new()),
+                        ]),
+                    ),
+                ],
+            )
+            .unwrap();
+        h.sync(c)
+    });
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let source = f.doc(cx);
+    f.update(cx, |h, w, c| {
+        h.jump(t, c).unwrap();
+        h.focus(w, c);
+    });
+    f.draw(cx);
+    let click = |cx: &mut TestAppContext, name: &'static str| {
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let p = v.debug_bounds(name).unwrap().center();
+        v.simulate_click(p, Default::default());
+        f.draw(cx);
+    };
+    click(cx, "toggle-links");
+    let rows = |cx: &mut TestAppContext, target| f.update(cx, |h, _, _| h.incoming(target));
+    let old = rows(cx, t);
+    assert_eq!(
+        old.iter().map(|r| r.1.target).collect::<Vec<_>>(),
+        [Target::row(source.id, a.id), Target::row(source.id, b.id)]
+    );
+    assert_eq!(old[1].1.path, vec![old[0].1.preview.clone()]);
+    assert_eq!(rows(cx, block).len(), 1);
+    click(cx, "source-1");
+    assert_eq!(f.doc(cx), source);
+    assert_eq!(f.focus_point(cx).block, b.id);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), d);
+    f.title(cx, "New Station");
+    assert!(f.update(cx, |h, _, c| h.follow_source(old[0].0.clone(), c).is_err()));
+    assert_eq!(rows(cx, t)[0].1.preview, "a New StationAlias");
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .workspace
+            .documents()
+            .find(|doc| doc.id == source.id)
+            .unwrap()
+            .clone()),
+        source
+    );
+    let stale = rows(cx, block)[0].0.clone();
+    f.op(cx, Op::Delete);
+    assert!(rows(cx, block).is_empty());
+    assert!(f.update(cx, |h, _, c| h.follow_source(stale.clone(), c).is_err()));
+    f.keys(cx, "cmd-z");
+    assert_eq!(rows(cx, block)[0].1.target, Target::row(source.id, b.id));
+    assert!(f.update(cx, |h, _, c| h.follow_source(stale.clone(), c).is_err()));
+    click(cx, "toggle-links");
+    assert!(f.update(cx, |h, _, _| h.references.is_none()));
+}
+
+#[gpui::test]
+fn linked_sources_single_day_self(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "day");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let page = Target::page(d.id);
+    let key = f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                h.active().id,
+                d.revision,
+                vec![Edit::Replace(
+                    d.blocks[0].id,
+                    3..3,
+                    libraline_core::Body(vec![page.span(String::new()), page.span("self".into())]),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+        h.daily.current.unwrap()
+    });
+    f.draw(cx);
+    let before = f.doc(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(v.debug_bounds("toggle-links").is_none());
+    f.op(cx, Op::SingleDay(key, Some(d.id)));
+    let click = v.debug_bounds("toggle-links").unwrap().center();
+    v.simulate_click(click, Default::default());
+    f.draw(cx);
+    let hits = f.update(cx, |h, _, _| h.incoming(page));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].1.target, Target::row(d.id, d.blocks[0].id));
+    assert_eq!(hits[0].1.preview, format!("day{}self", d.title));
+    let item = v.debug_bounds("source-0").unwrap().center();
+    v.simulate_click(item, Default::default());
+    f.draw(cx);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), before);
+    f.op(cx, Op::Diary);
+    assert!(v.debug_bounds("toggle-links").is_none());
+}

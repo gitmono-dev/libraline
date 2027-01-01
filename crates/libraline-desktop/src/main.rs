@@ -210,6 +210,7 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     replay: Option<measure::Replay>,
     menu: Option<links::Menu>,
+    references: Option<gpui_kit::EntityId>,
     pair: Option<[ViewId; 2]>,
     returns: Vec<links::Return>,
     disk: Disk,
@@ -277,6 +278,7 @@ impl Desktop {
             board: Default::default(),
             delegation: None,
             menu: None,
+            references: None,
             pair: None,
             returns: vec![],
             disk: Disk::default(),
@@ -806,6 +808,7 @@ impl Desktop {
         }
         self.status.clear();
         if matches!(op, Op::CrossStop(_) | Op::CrossLock) {
+            self.references = None;
             self.emergency_stop(op);
             if ui::focused_control(w, cx).is_some() {
                 self.focus(w, cx);
@@ -1129,6 +1132,7 @@ impl Desktop {
                 | UpgradeEvidence | Backup => (),
                 Search => return self.start_search(w, cx),
                 Delegate(delegation::Choice::Lock) => {
+                    self.references = None;
                     self.emergency_stop(CrossLock);
                     return Ok(());
                 }
