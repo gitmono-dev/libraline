@@ -667,3 +667,11 @@ Search and browse commands without losing a delegation preview, reference sugges
 - 在 1150 × 900 的 GPUI 窗口分别检查转换确认、转换成功、记忆确认成功、页面引用候选、任务委派预览。逐项经顶栏点击及 ⌘/ 打开、键入、Esc 退出，核对标题、首块圆点、完整选区、文档及原生编辑焦点，并执行锁定命令。另测退出确认。桌面 248 通过、1 忽略，上一版本重开 v3、v4 合成副本通过。
 - 复审补测在两个浮层内反复按 ⌘F、⌘/，原查询字段和位置保持不变。调整委派内容选取、写权限与时长后，打开和取消两个浮层均保留完整授权草稿，未发出授权。
 - 标题校验提示改在顶栏显示，悬停可查看完整内容。输入重复标题后修正，点击查找提交标题并打开浮层。测试核对提示、标题、正文和 Esc 返回的位置。
+
+## LL-78 · 取消更多菜单和无匹配回车
+
+展开 More actions 后按 Esc、在空查找或无匹配命令中按回车，均保留未提交的委派选项。选中实际命令、创建页面或跳转后清除旧预览。
+Dismiss More actions or press Return without a result to keep your delegation choices. Selecting a command, creating a page or opening a search result clears the previous preview.
+
+- 第八轮整体审查 B12。修订前 GPUI 测试确认，打开更多菜单会让任务委派页标题从 272 点移到 81 点，无匹配回车会丢失转换确认。
+- 修订后，在 More actions 开关和两个空结果回车路径中，检查标题和首块圆点、附加内容、写权限、有效期与整份授权草稿。五类前置状态补查无匹配项回车，执行锁定仍清除候选和旧预览。桌面测试 248 通过、1 忽略。上一版本重开 v3、v4 合成副本通过。

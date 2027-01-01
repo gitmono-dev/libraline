@@ -114,6 +114,7 @@ impl Desktop {
             return Ok(());
         }
         self.jump(target, cx)?;
+        self.accept_popover_action();
         self.field = None;
         Ok(())
     }

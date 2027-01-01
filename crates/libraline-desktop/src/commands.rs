@@ -396,6 +396,7 @@ impl Desktop {
             _ => return Err(Error::Range),
         };
         self.field = None;
+        self.accept_popover_action();
         if let Op::InsertTrigger(ch) = action {
             if self.daily.unbound() {
                 self.materialize(ch, w, cx)?;

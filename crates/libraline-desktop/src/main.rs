@@ -817,6 +817,11 @@ impl Desktop {
         }
         cx.notify()
     }
+    fn accept_popover_action(&mut self) {
+        self.delegation = None;
+        self.menu = None;
+        self.status.clear();
+    }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
         if (self.disk.confirm.is_some() || self.field.is_some())
             && matches!(op, Op::Search | Op::Commands { .. })
@@ -864,16 +869,12 @@ impl Desktop {
         if self.nav.take().is_some() {
             self.focus(w, cx);
         }
-        // Browsing a popover leaves the underlying confirmation, suggestions
-        // and feedback intact. Committing an action still invalidates them.
-        let browsing = match &self.field {
-            None => matches!(op, Op::Search | Op::Commands { .. }),
-            Some(f) if f.palette.is_some() => matches!(op, Op::Cancel | Op::CommandPage(_)),
-            Some(f) if f.search.as_ref().is_some_and(|s| s.pages.is_none()) => {
-                matches!(op, Op::Cancel | Op::SearchPage(_))
-            }
-            _ => false,
-        };
+        // A Return or click is only a request. The field handler validates
+        // its target before discarding the underlying preview or suggestions.
+        let browsing = matches!(op, Op::Search | Op::Commands { .. } | Op::Tools)
+            || self.field.as_ref().is_some_and(|f| {
+                f.palette.is_some() || f.search.as_ref().is_some_and(|s| s.pages.is_none())
+            });
         if !browsing {
             self.status.clear();
         }
@@ -1041,6 +1042,7 @@ impl Desktop {
                     }
                     let name = search.query.trim().to_owned();
                     self.create_named(name, w, cx)?;
+                    self.accept_popover_action();
                     self.field = None;
                     self.daily.leave();
                     return Ok(());

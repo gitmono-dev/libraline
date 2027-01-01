@@ -10667,7 +10667,7 @@ fn browsing_preserves_pending_panels_and_feedback(cx: &mut TestAppContext) {
         };
         let original = f.update(cx, selection);
         for search in [true, false] {
-            for stage in ["initial", "open", "type", "repeat", "escape"] {
+            for stage in ["initial", "open", "no-match", "type", "repeat", "escape"] {
                 match stage {
                     "open" if search => {
                         let find = v.debug_bounds("writing-search").unwrap().center();
@@ -10676,6 +10676,12 @@ fn browsing_preserves_pending_panels_and_feedback(cx: &mut TestAppContext) {
                     }
                     "open" => f.keys(cx, "cmd-/"),
                     "type" => f.input(cx, "task"),
+                    "no-match" => {
+                        if !search {
+                            f.input(cx, "xyzzy unavailable command");
+                        }
+                        f.keys(cx, "enter");
+                    }
                     "repeat" => {
                         let input =
                             f.update(cx, |h, _, _| h.field.as_ref().unwrap().view.entity_id());
@@ -10693,7 +10699,7 @@ fn browsing_preserves_pending_panels_and_feedback(cx: &mut TestAppContext) {
                     _ => {}
                 }
                 f.update(cx, |h, w, c| {
-                    if matches!(stage, "open" | "type" | "repeat") {
+                    if matches!(stage, "open" | "type" | "repeat" | "no-match") {
                         let field = h.field.as_ref().unwrap();
                         assert_eq!(field.search.is_some(), search);
                         assert_eq!(field.palette.is_some(), !search);
@@ -10795,6 +10801,32 @@ fn adjusted_preview_survives_browsing(cx: &mut TestAppContext) {
     );
     assert!(before.write);
     assert_eq!(before.expires - before.issued, 600);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let title = v.debug_bounds("page-title-0").unwrap().origin;
+    let body = f.bullet_point(cx, 0);
+    for chord in ["more", "cmd-/", "cmd-f"] {
+        if chord == "more" {
+            let more = v.debug_bounds("More actions").unwrap().center();
+            v.simulate_click(more, Default::default());
+            f.draw(cx);
+            assert!(f.update(cx, |h, _, _| h.daily.more.is_some()));
+        } else {
+            f.keys(cx, chord);
+            if chord == "cmd-/" {
+                f.input(cx, "xyzzy unavailable command");
+            }
+            f.keys(cx, "enter");
+            assert!(f.update(cx, |h, _, _| h.field.is_some()));
+        }
+        assert_eq!(title, v.debug_bounds("page-title-0").unwrap().origin);
+        assert_eq!(body, f.bullet_point(cx, 0));
+        assert!(before == f.update(cx, snapshot));
+        f.keys(cx, "escape");
+        assert!(f.update(cx, |h, _, _| h.field.is_none() && h.daily.more.is_none()));
+        assert_eq!(title, v.debug_bounds("page-title-0").unwrap().origin);
+        assert_eq!(body, f.bullet_point(cx, 0));
+        assert!(before == f.update(cx, snapshot));
+    }
     for chord in ["cmd-/", "cmd-f"] {
         f.keys(cx, chord);
         f.input(cx, "task");
