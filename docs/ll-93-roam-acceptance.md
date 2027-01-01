@@ -390,3 +390,11 @@ Use emergency lock while Search or All Pages is open. The list closes. If you we
 
 - lock_drops_transient_results_but_keeps_drafts 复现原搜索结果残留。修订后同时验证页面表、图谱、普通记忆检索、工作区切换和命令菜单清除。保留正在操作的记忆编辑或确认字段。lock_detaches_marked_query_before_late_commit 模拟旧搜索框的延迟上屏，仍无检索结果，正文未变。正文组字保留的两条既有锁定测试也通过。
 - 隔离桌面 232 通过、1 忽略。回退至 LL-91 修订版复核两版关闭副本的完整快照、备份、历史授权终止状态。没有持久格式变化。以上为自动化回归，实机矩阵仍属于原 B。
+
+## EN · 委派提示修订
+
+选中已完成的任务，按 ⌘/ 选择 Delegate。应显示 Select an unfinished task，原正文不变。要开始委派，请选择已保存的未完成任务。
+Choose Delegate from ⌘/ on a completed task. The app prompts you to select an unfinished task without changing the text. Select a saved, unfinished task to continue.
+
+- delegate_completed_task_reports_english 用中文正文复现服务错误原样上屏。修订后已完成任务不会进入预览，保留中文内容及既有的段落转换流程。委派状态不再拼接底层错误链，遇到非 ASCII 诊断改用英文通用提示，可能少显示底层详情。
+- 隔离桌面测试 233 通过，1 忽略。回退至锁定修订版打开两份关闭副本，完整快照、规范化备份、历史授权终止状态一致。实机数据仍按构建分别记录。

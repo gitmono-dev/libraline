@@ -1437,7 +1437,13 @@ impl Desktop {
             Delegate(delegation::Choice::ExportHandoff) => self.export_handoff(w, cx),
             Delegate(choice) => {
                 if let Err(e) = self.delegate(choice) {
-                    self.status = format!("{e:#}");
+                    // Keep the action's English guidance, without the service error chain.
+                    let message = e.to_string();
+                    self.status = if message.is_ascii() {
+                        message
+                    } else {
+                        "Collaboration action failed. Check the task and connection status.".into()
+                    };
                 }
             }
             New => unreachable!(),

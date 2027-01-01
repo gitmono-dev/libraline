@@ -10131,3 +10131,25 @@ fn lock_detaches_marked_query_before_late_commit(cx: &mut TestAppContext) {
     assert!(f.update(cx, |h, _, _| h.field.is_none()));
     assert_eq!(f.doc(cx), body);
 }
+
+#[gpui::test]
+fn delegate_completed_task_reports_english(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.input(cx, "中文正文");
+    f.keys(cx, "cmd-enter");
+    f.op(cx, Op::Toggle);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let saved = f.doc(cx);
+    assert_eq!(saved.blocks[0].content.kind, Kind::Task { done: true });
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Delegate");
+    f.keys(cx, "enter");
+    f.update(cx, |h, _, _| {
+        assert_eq!(h.status, "Select an unfinished task");
+        assert!(h.delegation.is_none());
+    });
+    assert_eq!(f.doc(cx), saved);
+}

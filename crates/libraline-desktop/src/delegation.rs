@@ -161,6 +161,10 @@ impl Desktop {
                 self.delegation = Some(Panel::Convert(d.id, task, d.revision));
                 return Ok(());
             }
+            ensure!(
+                matches!(b.content.kind, Kind::Task { done: false }),
+                "Select an unfinished task"
+            );
         }
         if matches!(choice, Convert) {
             ensure!(
@@ -243,7 +247,10 @@ impl Desktop {
                 (p.preview(doc, id)?, Some(p))
             } else {
                 let peer = service.register_peer()?;
-                (service.preview(&peer, d.id, task)?, None)
+                let preview = service
+                    .preview(&peer, d.id, task)
+                    .context("Cannot preview this task. Check its saved text and try again.")?;
+                (preview, None)
             };
             let h = service.history(None)?;
             let previous = h
