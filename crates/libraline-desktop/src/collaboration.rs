@@ -547,8 +547,8 @@ impl Desktop {
         }
         if matches!(op, Op::Cancel | Op::Other) {
             self.field = None;
-            if matches!(op, Op::Other) && self.tabs[self.tab].len() == 2 {
-                self.side = 1 - self.side
+            if matches!(op, Op::Other) && self.paired() {
+                return self.run(op, w, cx);
             }
             return Ok(());
         }

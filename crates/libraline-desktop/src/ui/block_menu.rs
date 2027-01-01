@@ -337,15 +337,21 @@ impl Desktop {
             0.
         };
         let available = f32::from(viewport.width) - rail;
-        let paired = self.daily.current.is_none()
-            && self.tabs[self.tab].len() == 2
-            && appearance::fits_pair(available);
+        let paired =
+            self.daily.current.is_none() && self.paired() && appearance::fits_pair(available);
         let col = if paired {
             (available - 8.) / 2.
         } else {
             available
         };
-        let left = if paired && self.tabs[self.tab][1].view.entity_id() == menu.entity {
+        // Shift-click can pair views from different tabs. A context click
+        // does not necessarily activate the pane that owns the menu.
+        let left = if paired
+            && self
+                .columns()
+                .get(1)
+                .is_some_and(|&(tab, side)| self.tabs[tab][side].view.entity_id() == menu.entity)
+        {
             col + 8.
         } else {
             0.

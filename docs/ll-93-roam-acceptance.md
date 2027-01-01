@@ -364,3 +364,13 @@ V1 的指定尺寸和命中、V2 的操作与有效组字样本、V3 的关系�
 当前只含本地工作区、手动链接一条提及、临时查询、只读单层引用预览和同页会话模板。没有云端托管、多人同步、持久查询、可编辑嵌入、跨库模板或浏览器账户设置。付费、发布、扩展与 Desk 不在本轮范围内。重名超长模板的 ID 后缀可能被截断，建议用不同的名称前缀。按名称搜索时 ASCII 忽略大小写，其余字符原样匹配。
 
 原始合成截图清单 images 共 110 张，SHA-256 `81317645437a12778a5392a895a21668dfd55faf1fdfeb5223db6924a047b3fc`。日志、关闭副本和失败尝试清单 run-index 为 `843ae7d6d7f620cb7a6dd7e15d0ab96bab771c8eb5bfae6d31c0383924dab952`。两份清单均在归档根用 `shasum -a 256 -c` 复核。
+
+## LL-83 · 整体复查修订
+
+首轮整体审核 agy 通过、Codex 未通过。两方都发现同页分栏转跨页后，右侧块的菜单可能出现在左栏。另一处是 Search memory 关闭后 ⌘J 没有切到跨页另一栏。本次仅修订这两处视图定位和切换。上述 B 的实机矩阵仍属于原包。
+
+先用 ⌘D 在来源页分栏，从左栏按住 Shift 点引用。按 ⌘J 返回左栏，右击右栏圆点。菜单应在右栏。打开 Search memory 后按 ⌘J 应关闭检索并切栏。⌘, 恢复原来的同页双栏。
+Split the source page with ⌘D. Shift-click a link from the left pane. Switch back with ⌘J and right-click the bullet on the right. Its menu stays on the right. In Search memory, ⌘J closes search and switches panes. Use ⌘, to return.
+
+- paired_reference_bullet_bounds 在 728 点窗口先复现 x=388.67 的菜单错误落在 136～360。按可见视图定位后，两种活动侧分别右击两栏，弹窗完整处于各自边界内。两次从 Search memory 切栏都按目标文档 ID 核对，退出旁览后来源文档未变。临时 HOME 下桌面测试 229 通过，1 忽略。额外禁用所有网络的试跑也阻止了本地端点与工具检测，四项失败。按计划以离线依赖运行整套桌面测试，四项均通过。
+- 回退到 36454eb 时只恢复两处视图路由，保留现有笔记。strong-reopen.rs 追加在服务层 policy/tests.rs 的独立副本中，A 和 LL-93 分别读取 B 的 v3、v4 关闭副本，逐库核对完整快照与规范化备份、恰有一项历史授权且 ID 在终止集合、锁定后拒绝交付。日志见库外 logs/strong-A 和 logs/rollbackx83b。

@@ -9989,3 +9989,57 @@ fn template_session_v3(cx: &mut TestAppContext) {
     let db = libraline_service::NoteService::open(dir.path()).unwrap();
     assert_eq!(db.snapshot().unwrap().docs[&d.id].blocks, latest.blocks);
 }
+
+#[gpui::test]
+fn paired_reference_bullet_bounds(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    cx.simulate_window_resize(f.window, size(px(728.), px(700.)));
+    f.title(cx, "Guide");
+    f.input(cx, "Station");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let guide = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Source");
+    f.input(cx, "[[Gui");
+    f.choose(cx, Target::page(guide.id));
+    for _ in 0..9 {
+        f.keys(cx, "enter tab");
+        f.input(cx, "item");
+    }
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let source = f.doc(cx);
+    assert_eq!(source.blocks[9].depth, 9);
+    f.keys(cx, "cmd-d cmd-j");
+    let left = f.bullet_point(cx, 9);
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx).id, guide.id);
+    let right = f.bullet_point(cx, 0);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for _ in 0..2 {
+        for (pos, min, max) in [(left, 0., 360.), (right, 368., 728.)] {
+            f.right_click(cx, pos);
+            let menu = v.debug_bounds("bullet-popup").unwrap();
+            assert!(
+                menu.left() >= px(min) && menu.right() <= px(max),
+                "{pos:?} {menu:?}"
+            );
+            f.keys(cx, "escape");
+        }
+        f.keys(cx, "cmd-j");
+    }
+    assert_eq!(f.doc(cx), guide);
+    for target in [&source, &guide] {
+        f.op(cx, Op::Browse);
+        assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().memory.is_some()));
+        f.keys(cx, "cmd-j");
+        assert!(f.update(cx, |h, _, _| h.field.is_none()));
+        assert_eq!(f.doc(cx).id, target.id);
+    }
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), source);
+}
