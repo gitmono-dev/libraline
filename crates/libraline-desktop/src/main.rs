@@ -37,6 +37,7 @@ use libraline_editor::{Forest, move_by, ordered};
 use projection::{Projection, project, text};
 
 struct Pane {
+    host: gpui_kit::WeakEntity<Desktop>,
     id: ViewId,
     view: Entity<RichDocumentView>,
     map: Projection,
@@ -179,6 +180,8 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    bullet_menu: Option<ui::block_menu::Menu>,
+    bullet_scroll: gpui_kit::ScrollHandle,
     autosave: bool,
     recents: home::Recents,
     prefs: home::Preferences,
@@ -243,6 +246,8 @@ impl Desktop {
         })
         .detach();
         let mut this = Self {
+            bullet_menu: None,
+            bullet_scroll: Default::default(),
             recents: Default::default(),
             prefs: Default::default(),
             #[cfg(target_os = "macos")]
@@ -534,6 +539,7 @@ impl Desktop {
         })
         .detach();
         Ok(Pane {
+            host: cx.weak_entity(),
             id,
             view,
             map,
@@ -732,6 +738,7 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        self.bullet_menu = None;
         if matches!(op, Op::Pages) {
             self.daily.more = None;
             self.toggle_nav(w, cx);

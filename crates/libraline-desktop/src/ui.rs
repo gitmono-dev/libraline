@@ -1,3 +1,4 @@
+pub(super) mod block_menu;
 pub(super) mod overview;
 mod settings;
 mod sidebar;
@@ -209,6 +210,18 @@ impl Desktop {
             && self.has_active_excerpts()
         {
             self.act(Op::CrossLock, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.bullet_menu.is_some() {
+            if !cmd {
+                self.bullet_key(key, w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            self.dismiss_bullet(w, cx);
+        }
+        if key == "f10" && shift && !cmd && self.bullet_keyboard(w, cx) {
             cx.stop_propagation();
             return;
         }
@@ -2331,6 +2344,7 @@ impl Desktop {
                     )),
             )
         });
+        let body = self.bullet_popup(body, w, cx);
         let Some(cursor) = self.nav else {
             let body = self.sidebar(body, w, cx);
             let body = self.more_popup(body, w, cx);
@@ -2467,6 +2481,8 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
     use gpui_kit::{ContentMask, canvas, fill, point};
     use gpui_rich::gpui::view::{BlockBounds, ViewState};
     let view = pane.view.clone();
+    let host = pane.host.clone();
+    let rev = pane.map.revision;
     let folded = state
         .folded
         .iter()
@@ -2477,6 +2493,21 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
         move |bounds, _, w, cx| {
             let v = view.read(cx);
             let z = v.query(ViewState).zoom;
+            let mask = bounds.intersect(&w.content_mask().bounds);
+            let entity = view.entity_id();
+            w.on_mouse_event(move |e: &gpui_kit::MouseDownEvent, phase, w, c| {
+                if phase.capture()
+                    && e.button == gpui_kit::MouseButton::Right
+                    && mask.contains(&e.position)
+                {
+                    let _ = host.update(c, |h, c| {
+                        if h.bullet_mouse(entity, rev, e.position, w, c) {
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    });
+                }
+            });
             w.with_content_mask(Some(ContentMask { bounds }), |w| {
                 for block in v.document().blocks() {
                     let Some(rect) = v.query(BlockBounds(block.id())) else {
@@ -2486,8 +2517,8 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
                         continue;
                     };
                     let depth = usize::from(item.indent_level);
-                    let x = rect.origin.x + px((block.style().indent_start_pt * 4. / 3. - 13.) * z);
-                    let y = rect.origin.y + px(10.5 * z);
+                    let center = block_menu::center(block, rect, z);
+                    let (x, y) = (center.x, center.y);
                     // Draw every distinct ancestor rail through the full row gap.
                     for ancestor in 0..depth.min(7) {
                         let parent =

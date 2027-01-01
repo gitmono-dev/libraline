@@ -8343,3 +8343,206 @@ fn slash_click_visible_rows_and_keyboard(cx: &mut TestAppContext) {
         assert_eq!(clicked.blocks, f.doc(cx).blocks);
     }
 }
+
+impl Fixture {
+    fn bullet_point(&self, cx: &mut TestAppContext, index: usize) -> gpui::Point<gpui::Pixels> {
+        self.update(cx, |h, _, c| {
+            let view = h.active().view.read(c);
+            let row = &view.document().blocks()[index];
+            let rect = view.query(RowBounds(row.id())).unwrap();
+            rect.origin + gpui::point(px(row.style().indent_start_pt * 4. / 3. - 13.), px(10.5))
+        })
+    }
+    fn right_click(&self, cx: &mut TestAppContext, pos: gpui::Point<gpui::Pixels>) {
+        let mut v = gpui::VisualTestContext::from_window(self.window, cx);
+        v.simulate_mouse_down(pos, gpui::MouseButton::Right, Default::default());
+        v.simulate_mouse_up(pos, gpui::MouseButton::Right, Default::default());
+        self.draw(cx);
+    }
+}
+#[gpui::test]
+fn bullet_hit_and_keyboard(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    cx.update(|c| {
+        c.write_to_clipboard(ClipboardItem::new_string(
+            "first\nsecond\n    child\nlast".into(),
+        ))
+    });
+    f.keys(cx, "cmd-v");
+    let doc = f.doc(cx);
+    let old = f.focus_point(cx);
+    let pos = f.bullet_point(cx, 1);
+    let opened = |cx: &mut TestAppContext| f.update(cx, |h, _, _| h.bullet_menu.is_some());
+    for (x, y) in [(0., 0.), (5., 0.), (-5., 0.), (0., -5.), (0., 5.)] {
+        f.right_click(cx, pos + gpui::point(px(x), px(y)));
+        assert!(opened(cx), "{pos:?} {x} {y}");
+        f.keys(cx, "escape");
+        assert!(!opened(cx));
+        assert_eq!(f.focus_point(cx), old);
+    }
+    f.right_click(cx, pos + gpui::point(px(14.), px(0.)));
+    assert!(!opened(cx));
+    let first = f.bullet_point(cx, 0);
+    f.right_click(cx, first);
+    f.right_click(cx, pos);
+    let behind = f.bullet_point(cx, 2);
+    let mut popup = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(
+        popup
+            .debug_bounds("bullet-popup")
+            .unwrap()
+            .contains(&behind)
+    );
+    f.right_click(cx, behind);
+    f.keys(cx, "down enter");
+    assert_eq!(doc, f.doc(cx));
+    assert_eq!(f.focus_point(cx).block, doc.blocks[1].id);
+    assert!(f.update(cx, |h, _, _| {
+        !h.active().map.rows.contains(&doc.blocks[2].id)
+    }));
+    f.keys(cx, "shift-f10 down enter");
+    assert!(f.update(cx, |h, _, _| {
+        h.active().map.rows.contains(&doc.blocks[2].id)
+    }));
+    f.right_click(cx, pos);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let click = v.debug_bounds("bullet-action-5").unwrap().center();
+    v.simulate_click(click, Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).blocks[1].content.style, libraline_core::Style::H2);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, doc.blocks);
+}
+
+#[gpui::test]
+fn bullet_scrolled_right_and_stale(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    let lines = (0..=60)
+        .map(|n| format!("{}line {n}", "    ".repeat(n)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|c| c.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v cmd-d");
+    if f.state(cx).0 == 0 {
+        f.keys(cx, "cmd-j");
+    }
+    let doc = f.doc(cx);
+    assert_eq!(doc.blocks[60].depth, 60);
+    f.select(cx, Selection::caret(Point::new(doc.blocks[60].id, 0)));
+    f.update(cx, |h, _, c| {
+        h.active()
+            .view
+            .update(c, |v, c| projection::scroll_to(v, 100000., c))
+    });
+    f.draw(cx);
+    let pos = f.bullet_point(cx, 60);
+    f.right_click(cx, pos);
+    assert!(f.update(cx, |h, _, _| h.bullet_menu.is_some()));
+    f.keys(cx, "down down enter");
+    assert_eq!(f.focus_point(cx).block, doc.blocks[60].id);
+    assert_ne!(f.doc(cx).blocks[60], doc.blocks[60]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, doc.blocks);
+    let pos = f.bullet_point(cx, 60);
+    f.right_click(cx, pos);
+    f.update(cx, |h, _, c| {
+        assert!(h.bullet_menu.is_some());
+        h.workspace
+            .edit(
+                h.active().id,
+                h.active().map.revision,
+                vec![Edit::Delete(doc.blocks[60].id)],
+            )
+            .unwrap();
+        h.sync(c)
+    });
+    let truncated = f.doc(cx);
+    f.draw(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(v.debug_bounds("stale-block-menu").is_some());
+    assert!(v.debug_bounds("bullet-action-3").is_none());
+    f.keys(cx, "down down enter");
+    assert_eq!(truncated, f.doc(cx));
+}
+#[gpui::test]
+fn bullet_mounted_day(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 10, 1, false);
+    let older = day - chrono::Duration::days(1);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let before = f.doc(cx);
+    let b = v.debug_bounds(format!("daily-{older}").leak()).unwrap();
+    f.right_click(cx, b.origin + gpui::point(px(13.5), px(10.5)));
+    assert!(f.update(cx, |h, _, _| h.bullet_menu.is_some()), "{b:?}");
+    f.keys(cx, "down down enter");
+    assert_eq!(daily::title(older), f.doc(cx).title);
+    assert_ne!(f.doc(cx).id, before.id);
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .workspace
+            .documents()
+            .find(|d| d.id == before.id)
+            .unwrap()
+            .clone()),
+        before
+    );
+}
+
+#[gpui::test]
+fn bullet_ime_and_copy(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "source");
+    f.keys(cx, "enter");
+    f.input(cx, "original");
+    let selection = f.focus_point(cx);
+    let d = f.doc(cx);
+    let point = f.bullet_point(cx, 0);
+    f.right_click(cx, point);
+    f.keys(cx, "down enter");
+    assert_eq!(f.doc(cx), d);
+    assert_eq!(f.focus_point(cx), selection);
+    assert_eq!(selection.block, d.blocks[1].id);
+    f.update(cx, |h, _, c| {
+        let item = c.read_from_clipboard().unwrap();
+        let expected = format!("libraline/ref/{}/{}", d.id, d.blocks[0].id);
+        assert_eq!(item.metadata(), Some(&expected));
+        assert_eq!(h.clipboard.as_ref().unwrap().0, expected);
+        assert_eq!(item.text().unwrap(), h.clipboard.as_ref().unwrap().1.text());
+    });
+    assert!(f.update(cx, |h, _, _| h.status.contains(&d.blocks[0].id.to_string())));
+    f.update(cx, |h, w, c| {
+        h.active().view.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, c);
+        })
+    });
+    f.draw(cx);
+    f.right_click(cx, point);
+    f.update(cx, |h, w, c| {
+        assert!(h.bullet_menu.is_none());
+        h.active().view.update(c, |v, c| {
+            assert!(v.marked_text_range(w, c).is_some());
+            v.replace_text_in_range(None, "你好", w, c);
+        });
+    });
+    f.draw(cx);
+    assert_eq!(f.state(cx).1, ["source", "original你好"]);
+}
+
+#[gpui::test]
+fn bullet_small_window_keyboard_scroll(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "line");
+    cx.simulate_window_resize(f.window, size(px(680.), px(180.)));
+    f.draw(cx);
+    f.keys(cx, "shift-f10 up");
+    f.draw(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let menu = v.debug_bounds("bullet-popup").unwrap();
+    let row = v.debug_bounds("bullet-action-6").unwrap();
+    assert!(
+        row.top() >= menu.top() && row.bottom() <= menu.bottom(),
+        "{menu:?} {row:?}"
+    );
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).blocks[0].content.style, libraline_core::Style::H3);
+}

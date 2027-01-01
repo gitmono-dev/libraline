@@ -54,3 +54,12 @@ Type / at a word boundary for writing commands. Type a keyword such as backup to
 
 - In an isolated HOME with locked offline dependencies and synthetic pages, 197 desktop tests passed with one ignored. slash_click_visible_rows_and_keyboard checks the 400 × 298 menu with 32-point rows, clicks the first, middle and last visible actions, undoes each and reproduces it with the keyboard. slash_modes_and_stale_mouse_rows checks scope, keyword lookup, Find and stale clicks. slash_in_active_pane, daily_slash_menu_shows_rows_at_the_editor, slash_paging_and_literal_contexts and slash_native_input also passed. Real input method tests remain separate.
 - The preceding version reopened both closed v3 and v4 copies, checked restored snapshots and backup digests and denied delivery. Revert only the menu and its action routing to restore the previous menu.
+
+## LL-80 · Block menu
+
+Right-click a bullet or press Shift-F10 on the current block. Choose Focus, Collapse or Expand, Copy block reference, Toggle task or a heading level. A leaf explains why it cannot collapse. Use the arrow keys and Return, or press Escape to cancel.
+
+右击块圆点或在当前块按 Shift-F10。可聚焦、折叠或展开、复制引用、切换任务或设置标题。没有子块时折叠项禁用。方向键和回车选择，Esc 取消。
+
+- In a temporary HOME with synthetic data and offline locked dependencies, 202 desktop tests passed with one ignored. bullet_hit_and_keyboard checks center and ±5 points on both axes, first-character exclusion, fold/expand, heading and undo. bullet_scrolled_right_and_stale targets a depth-60 row in the scrolled right pane, applies a task, undoes it and deletes the target before another action. bullet_mounted_day activates an older mounted date without changing today. bullet_small_window_keyboard_scroll checks scrolling in a 180-point-high window. bullet_ime_and_copy checks cross-block selection preservation, clipboard metadata, text and the reference ID and preserves composition across right-click. These are GPUI events, not native input measurements.
+- The preceding version reopened closed v3 and v4 copies, matched snapshots and backup digests, and denied delivery. To roll back, revert the entire LL-80 commit including action handling, drawing and all menu types, then rebuild the desktop. No document migration is needed.
