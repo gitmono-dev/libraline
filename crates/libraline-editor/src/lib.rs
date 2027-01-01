@@ -247,3 +247,271 @@ impl Forest {
         Ok(edits)
     }
 }
+
+/// Session-only identity: retain neither the contents nor access decisions.
+pub struct Template {
+    lineage: std::sync::Weak<()>,
+    parent: Id,
+    rows: Vec<std::sync::Weak<Block>>,
+}
+impl Template {
+    fn validate_paragraph(content: &Content, graph: &graph::Graph<'_>) -> Result<()> {
+        if !matches!(content.kind, Kind::Paragraph) || content.style != Style::Body {
+            return Err(Error::Structure);
+        }
+        for span in &content.body.0 {
+            match span {
+                Span::Image { .. } | Span::Formula(_) => return Err(Error::Structure),
+                Span::Text(_, m)
+                    if m.href
+                        .as_ref()
+                        .is_some_and(|href| html::web_url(href).is_none()) =>
+                {
+                    return Err(Error::Range);
+                }
+                _ => {}
+            }
+            if graph::Target::of(span).is_some_and(|target| !graph.exists(target)) {
+                return Err(Error::Missing);
+            }
+        }
+        Ok(())
+    }
+    pub fn alive(&self) -> bool {
+        self.lineage.strong_count() != 0
+    }
+    pub fn capture(
+        session: &Session,
+        parent: Id,
+        protected: &BTreeSet<Id>,
+        graph: &graph::Graph<'_>,
+    ) -> Result<Self> {
+        let doc = session.doc();
+        let source = &doc.blocks[doc.subtree(parent)?];
+        if !(2..=101).contains(&source.len()) {
+            return Err(Error::Range);
+        }
+        let mut bytes = 0usize;
+        let mut has_content = false;
+        for (index, row) in source.iter().enumerate() {
+            let content = &row.content;
+            if protected.contains(&row.id) {
+                return Err(Error::Structure);
+            }
+            Self::validate_paragraph(content, graph)?;
+            for span in &content.body.0 {
+                if index != 0 {
+                    has_content |=
+                        graph::Target::of(span).is_some() || !span.label().trim().is_empty();
+                    bytes = bytes
+                        .checked_add(span.label().len())
+                        .ok_or(Error::Overflow)?;
+                    if bytes > 65536 {
+                        return Err(Error::Range);
+                    }
+                }
+            }
+        }
+        if !has_content || Self::name(doc, parent)?.trim().is_empty() {
+            return Err(Error::Range);
+        }
+        Ok(Self {
+            lineage: session.lineage(),
+            parent,
+            rows: source.iter().map(std::sync::Arc::downgrade).collect(),
+        })
+    }
+    fn name(doc: &Document, id: Id) -> Result<String> {
+        Ok(doc
+            .block(id)?
+            .content
+            .body
+            .0
+            .iter()
+            .map(Span::label)
+            .collect())
+    }
+    pub fn current_name(&self, session: &Session) -> Result<String> {
+        if !self.lineage.ptr_eq(&session.lineage()) {
+            return Err(Error::Stale);
+        }
+        let doc = session.doc();
+        let rows = &doc.blocks[doc.subtree(self.parent)?];
+        if rows.len() != self.rows.len()
+            || rows
+                .iter()
+                .zip(&self.rows)
+                .any(|(row, old)| !old.ptr_eq(&std::sync::Arc::downgrade(row)))
+        {
+            return Err(Error::Stale);
+        }
+        Self::name(doc, self.parent)
+    }
+    pub fn insertion(
+        &self,
+        session: &Session,
+        destination: Id,
+        protected: &BTreeSet<Id>,
+        graph: &graph::Graph<'_>,
+    ) -> Result<Edit> {
+        self.current_name(session)?;
+        Self::capture(session, self.parent, protected, graph)?;
+        let doc = session.doc();
+        let source = doc.subtree(self.parent)?;
+        let dest = doc.block(destination)?;
+        if source.contains(&doc.index(destination)?) || protected.contains(&destination) {
+            return Err(Error::Structure);
+        }
+        Self::validate_paragraph(&dest.content, graph)?;
+        let mut slot = sibling(doc, destination)?;
+        slot.index += 1;
+        let base = doc.blocks[source.start].depth + 1;
+        let rows = doc.blocks[source.start + 1..source.end]
+            .iter()
+            .map(|row| (Some(row.id), row.depth - base, row.content.clone()))
+            .collect();
+        Ok(Edit::Paste(slot, Some(doc.id), rows))
+    }
+}
+
+#[cfg(test)]
+mod template_checks {
+    use super::*;
+    fn sample(rows: Vec<(Option<Id>, usize, Content)>) -> (Workspace, ViewId) {
+        let mut w = Workspace::default();
+        let page = w.create("Template").unwrap();
+        let view = w.open(page).unwrap();
+        let mut all = vec![(None, 0, Content::from("Parent"))];
+        all.extend(rows);
+        all.push((None, 0, Content::from("Destination")));
+        w.edit(view, 0, vec![Edit::Paste(Slot::default(), None, all)])
+            .unwrap();
+        (w, view)
+    }
+    #[test]
+    fn template_boundaries() {
+        let valid = |rows| {
+            let (w, v) = sample(rows);
+            let s = w.session(v).unwrap();
+            Template::capture(
+                s,
+                s.doc().blocks[0].id,
+                &Default::default(),
+                &graph::Graph::new(w.documents()),
+            )
+            .is_ok()
+        };
+        assert!(!valid(vec![]));
+        assert!(!valid(vec![
+            (None, 1, Content::default()),
+            (None, 2, Content::from(" 　"))
+        ]));
+        assert!(valid(vec![(None, 1, Content::from("A")); 100]));
+        assert!(!valid(vec![(None, 1, Content::from("A")); 101]));
+        let full = Content::from("🪐".repeat(1024).as_str());
+        assert!(valid(vec![(None, 1, full.clone()); 16]));
+        assert!(!valid(vec![(None, 1, full); 17]));
+        for content in [
+            Content {
+                kind: Kind::Task { done: false },
+                ..Default::default()
+            },
+            Content {
+                kind: Kind::Decision,
+                ..Default::default()
+            },
+            Content {
+                style: Style::H1,
+                ..Default::default()
+            },
+            Content {
+                body: Body(vec![Span::Image {
+                    asset: "test".into(),
+                    alt: "".into(),
+                }]),
+                ..Default::default()
+            },
+            Content {
+                body: Body(vec![Span::Formula("x".into())]),
+                ..Default::default()
+            },
+            Content {
+                body: Body(vec![Span::Text(
+                    "link".into(),
+                    Marks {
+                        href: Some("file:///local".into()),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            },
+        ] {
+            assert!(!valid(vec![(None, 1, content.clone())]));
+            let (w, v) = sample(vec![(None, 1, Content::from("Text")), (None, 0, content)]);
+            let s = w.session(v).unwrap();
+            let graph = graph::Graph::new(w.documents());
+            let protected = BTreeSet::new();
+            let t = Template::capture(s, s.doc().blocks[0].id, &protected, &graph).unwrap();
+            assert!(
+                t.insertion(s, s.doc().blocks[2].id, &protected, &graph)
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn template_revalidates_and_nests() {
+        let (mut w, v) = sample(vec![
+            (None, 1, Content::from("One")),
+            (None, 2, Content::from("Two")),
+        ]);
+        let s = w.session(v).unwrap();
+        let d = s.doc().clone();
+        let rows = &d.blocks;
+        let graph = graph::Graph::new(w.documents());
+        let blocked = BTreeSet::from([rows[2].id]);
+        assert!(Template::capture(s, rows[0].id, &blocked, &graph).is_err());
+        let t = Template::capture(s, rows[0].id, &Default::default(), &graph).unwrap();
+        let dest = rows[3].id;
+        assert!(t.insertion(s, dest, &blocked, &graph).is_err());
+        let (other, view) = sample(vec![(None, 1, Content::from("One"))]);
+        assert!(t.current_name(other.session(view).unwrap()).is_err());
+        assert_eq!(&d, w.session(v).unwrap().doc());
+        let op = t.insertion(s, dest, &Default::default(), &graph).unwrap();
+        w.edit(v, d.revision, vec![op]).unwrap();
+        let s = w.session(v).unwrap();
+        assert_eq!(
+            s.doc().blocks.iter().map(|b| b.depth).collect::<Vec<_>>(),
+            [0, 1, 2, 0, 0, 1]
+        );
+        let id = s.doc().blocks[5].id;
+        w.edit(
+            v,
+            s.doc().revision,
+            vec![Edit::Replace(
+                rows[1].id,
+                0..0,
+                Body(vec![graph::Target::row(d.id, id).span("External".into())]),
+            )],
+        )
+        .unwrap();
+        let s = w.session(v).unwrap();
+        assert!(t.current_name(s).is_err());
+        let t = Template::capture(
+            s,
+            rows[0].id,
+            &Default::default(),
+            &graph::Graph::new(w.documents()),
+        )
+        .unwrap();
+        w.edit(v, s.doc().revision, vec![Edit::Delete(id)]).unwrap();
+        assert!(
+            t.insertion(
+                w.session(v).unwrap(),
+                dest,
+                &Default::default(),
+                &graph::Graph::new(w.documents())
+            )
+            .is_err()
+        );
+    }
+}

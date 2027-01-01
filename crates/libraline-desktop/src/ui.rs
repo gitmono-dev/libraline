@@ -1849,7 +1849,7 @@ impl Desktop {
                 for (i, (label, _, action)) in entries.into_iter().enumerate() {
                     let (name, shortcut, icon) = commands::command_row(label, action);
                     let execute = Execute(i, f.view.entity_id(), commands.generation);
-                    let row = div().id(("cmd", i)).keyboard(name);
+                    let row = div().id(("cmd", i)).keyboard(name.to_owned());
                     #[cfg(test)]
                     let row = row.debug_selector(move || format!("slash-row-{i}"));
                     list = list.child(
@@ -1863,7 +1863,7 @@ impl Desktop {
                             .cursor_pointer()
                             .when(i == commands.index, |s| s.bg(rgb(0xd5dade)))
                             .when(i != commands.index, |s| s.hover(|s| s.bg(rgb(0xe8edf0))))
-                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
                             .when(
                                 !shortcut.is_empty()
                                     && pos.width

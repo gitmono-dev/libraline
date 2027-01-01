@@ -9878,3 +9878,114 @@ fn preview_block_limit(cx: &mut TestAppContext) {
     f.keys(cx, "escape");
     assert!(f.update(cx, |h, _, _| h.preview.is_none()));
 }
+
+#[gpui::test]
+fn template_session_v3(cx: &mut TestAppContext) {
+    use libraline_core::{Span, graph::Target};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "Expedition");
+    f.input(cx, "ΚΟΣΜΟΣ Checklist");
+    f.keys(cx, "enter tab");
+    f.input(cx, "记录浪高");
+    f.keys(cx, "enter");
+    f.input(cx, "检查电量");
+    f.keys(cx, "enter shift-tab");
+    f.input(cx, "Station");
+    let d = f.doc(cx);
+    let [root, u, v, w] = std::array::from_fn(|i| d.blocks[i].id);
+    f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                h.active().id,
+                d.revision,
+                vec![Edit::Replace(
+                    v,
+                    4..4,
+                    Body(vec![
+                        Target::row(d.id, u).span("Height".into()),
+                        Target::row(d.id, w).span(String::new()),
+                        Span::Text(
+                            "!".into(),
+                            Marks {
+                                bold: true,
+                                ..Default::default()
+                            },
+                        ),
+                    ]),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    let source = f.doc(cx);
+    let at = |cx: &mut TestAppContext, b| f.select(cx, Selection::caret(Point::new(b, 0)));
+    at(cx, root);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "mark as template");
+    f.keys(cx, "enter");
+    assert_eq!(f.update(cx, |h, _, _| h.templates.len()), 1);
+    at(cx, u);
+    f.op(cx, Op::UseTemplate(root));
+    assert_eq!(f.doc(cx), source);
+    at(cx, w);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "insert template");
+    f.keys(cx, "enter");
+    f.update(cx, |h, _, _| {
+        let menu = h.field.as_mut().unwrap().palette.as_mut().unwrap();
+        assert!(menu.entries()[0].0.ends_with(&root.to_string()));
+        menu.query = "ΚΟΣ".into();
+        assert_eq!(menu.entries().len(), 1);
+        menu.query = "cHeCk".into();
+        assert_eq!(menu.entries().len(), 1);
+        menu.query = root.to_string();
+        assert!(
+            menu.entries().is_empty(),
+            "search the name, never the displayed id"
+        );
+        menu.query.clear();
+    });
+    f.input(cx, "cklis");
+    f.keys(cx, "enter");
+    let first = f.doc(cx);
+    assert_eq!(first.blocks.len(), 6);
+    assert_eq!(first.revision, source.revision + 1);
+    f.op(cx, Op::InsertTemplate);
+    f.keys(cx, "enter");
+    let both = f.doc(cx);
+    assert_eq!(both.blocks.len(), 8);
+    let mut ids = std::collections::BTreeSet::new();
+    assert!(both.blocks.iter().all(|b| ids.insert(b.id)));
+    for i in [4, 6] {
+        assert_eq!(both.blocks[i].depth, 0);
+        let body = &both.blocks[i + 1].content.body.0;
+        assert_eq!(
+            body[1],
+            Target::row(d.id, both.blocks[i].id).span("Height".into())
+        );
+        assert_eq!(&body[2..], &source.blocks[2].content.body.0[2..]);
+    }
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, first.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, both.blocks);
+    at(cx, both.blocks[4].id);
+    f.input(cx, "Only first ");
+    let edited = f.doc(cx);
+    assert_ne!(edited.blocks[4], both.blocks[4]);
+    assert_eq!(&edited.blocks[0..4], &source.blocks[..]);
+    assert_eq!(&edited.blocks[6..], &both.blocks[6..]);
+    at(cx, u);
+    f.input(cx, "New ");
+    at(cx, w);
+    let latest = f.doc(cx);
+    f.op(cx, Op::UseTemplate(root));
+    assert_eq!(f.doc(cx), latest);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let db = libraline_service::NoteService::open(dir.path()).unwrap();
+    assert_eq!(db.snapshot().unwrap().docs[&d.id].blocks, latest.blocks);
+}

@@ -164,3 +164,12 @@ Select a block reference or place the caret beside it. Press ⌘/ and choose Pre
 
 - Locked offline desktop tests in isolated HOME with synthetic documents. 227 passed with one ignored. preview_block_v3 checked the aliased equipment list and telescope in all three scopes, live changes, a circular label, selection restoration, jump and undo in the target. preview_block_limit checked empty children, stale controls, 201 children capped at 200 and a removed original. The view never creates a block or an Agent payload.
 - Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-91 and rebuild to remove the command. There is no new storage format.
+
+## LL-92 · Session templates
+
+In an ordinary page, put the caret on a named parent and choose Mark as template from ⌘/. Put the caret in another paragraph on that page and choose Insert template. Type part of its name, then Enter. The children are copied after the destination subtree. ⌘Z undoes one insertion. Mark a changed definition again. Changing workspaces or restarting clears the list.
+
+普通页面中把光标放在有名称的父块，用 ⌘/ 选择 Mark as template。在同页另一普通段落选择 Insert template，输入部分名称，回车插入所有子项。⌘Z 一次撤销。定义变化后需重新标记，切库及重启清空列表。
+
+- Locked offline synthetic tests in isolated HOME. 228 desktop tests passed with one ignored. template_session_v3 checked name search, rejection inside the definition, two independent copies, styled text, internal and external targets, undo, redo, editing the first copy, stale source rejection and redb reopen. Ten editor tests passed including template_boundaries and template_revalidates_and_nests. They cover 100 descendants and 64 KiB of text, deeper levels, invalid content, protected rows and removed targets.
+- The previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-92 and rebuild to remove the commands. Inserted blocks remain ordinary document content.

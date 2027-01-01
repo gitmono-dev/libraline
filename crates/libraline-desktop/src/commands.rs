@@ -2,6 +2,12 @@
 use super::*;
 use libraline_core::Style as BlockStyle;
 
+struct TemplateChoice {
+    id: Id,
+    name: String,
+    label: String,
+}
+
 #[derive(Default)]
 pub(super) struct Palette {
     owner: Option<(ViewId, Option<Selection>)>,
@@ -16,11 +22,12 @@ pub(super) struct Palette {
     pub generation: u64,
     pub escape_armed: bool,
     pub index: usize,
+    templates: Option<Vec<TemplateChoice>>,
     pub query: String,
     pub composing: bool,
 }
-type Entry = (&'static str, &'static str, Op);
-const ENTRIES: &[Entry] = &[
+type Entry<'a> = (&'a str, &'static str, Op);
+const ENTRIES: &[Entry<'static>] = &[
     ("Task", "todo task done", Op::Task),
     (
         "Page Reference",
@@ -126,6 +133,12 @@ const ENTRIES: &[Entry] = &[
         "preview block reference embed path children",
         Op::PreviewReference,
     ),
+    (
+        "Mark as template",
+        "session children template",
+        Op::SaveTemplate,
+    ),
+    ("Insert template", "use template", Op::InsertTemplate),
     ("Query pages", "temporary boolean query", Op::QueryPages),
     ("Focus mode", "focus writing zen 专注", Op::FocusWriting),
     ("Go to date", "go to date", Op::PickDay),
@@ -147,8 +160,17 @@ const ENTRIES: &[Entry] = &[
     ),
 ];
 impl Palette {
-    pub fn entries(&self) -> Vec<Entry> {
+    pub fn entries(&self) -> Vec<Entry<'_>> {
+        // Keep literal Unicode substrings intact, matching the command
+        // palette's ASCII-insensitive search even for a word prefix.
         let q = self.query.trim().to_ascii_lowercase();
+        if let Some(templates) = &self.templates {
+            return templates
+                .iter()
+                .filter(|choice| choice.name.to_ascii_lowercase().contains(&q))
+                .map(|choice| (choice.label.as_str(), "", Op::UseTemplate(choice.id)))
+                .collect();
+        }
         ENTRIES
             .iter()
             .copied()
@@ -521,10 +543,7 @@ impl Palette {
 }
 
 pub(super) const ROW: f32 = 32.;
-pub(super) fn command_row(
-    label: &'static str,
-    op: Op,
-) -> (&'static str, &'static str, &'static str) {
+pub(super) fn command_row(label: &str, op: Op) -> (&str, &'static str, &'static str) {
     use Op::*;
     match op {
         Task => ("TODO", "Cmd-enter", "✓"),
@@ -558,5 +577,92 @@ pub(super) fn command_row(
         InsertDay(_) => (label, "", "▦"),
         PickDay => ("Go to Date", "", "▦"),
         _ => (label, "", "›"),
+    }
+}
+
+impl Desktop {
+    pub(crate) fn template_action(
+        &mut self,
+        op: Op,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.daily.current.is_some()
+            || self.disk.choosing
+            || self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            return Err(Error::Stale);
+        }
+        let view = self.active().id;
+        let session = self.workspace.session(view)?;
+        let d = session.doc();
+        if daily::parse(d.title.trim()).is_some() {
+            return Err(Error::Structure);
+        }
+        let s = session.view(view)?.selection.ok_or(Error::Range)?;
+        if s.anchor != s.focus {
+            return Err(Error::Range);
+        }
+        let block = s.focus.block;
+        if matches!(op, Op::InsertTemplate) {
+            let mut choices = self
+                .templates
+                .iter()
+                .filter_map(|(&id, t)| {
+                    t.current_name(session).ok().map(|name| TemplateChoice {
+                        id,
+                        label: format!("{name} · {id}"),
+                        name,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if choices.is_empty() {
+                return Err(Error::Missing);
+            }
+            choices.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+            self.start_commands(false, w, cx)?;
+            self.field
+                .as_mut()
+                .and_then(|f| f.palette.as_mut())
+                .ok_or(Error::Stale)?
+                .templates = Some(choices);
+            return Ok(());
+        }
+        let history = self
+            .disk
+            .store
+            .as_ref()
+            .ok_or(Error::Missing)?
+            .history(None)
+            .map_err(|_| Error::Stale)?;
+        let access = &history.access;
+        let mut protected = std::collections::BTreeSet::new();
+        for grant in access.grants.values() {
+            protected.insert(grant.task);
+            protected.extend(grant.clips.iter().map(|clip| clip.block));
+        }
+        for (_, cross) in access.cross.values() {
+            protected.extend(cross.dependencies.keys().copied());
+            protected.insert(cross.task);
+        }
+        let graph = libraline_core::graph::Graph::new(self.workspace.documents());
+        match op {
+            Op::SaveTemplate => {
+                let template =
+                    libraline_editor::Template::capture(session, block, &protected, &graph)?;
+                self.templates.insert(block, template);
+                self.status = "Template ready · Choose Insert template in this page".into();
+            }
+            Op::UseTemplate(id) => {
+                let edit = self
+                    .templates
+                    .get(&id)
+                    .ok_or(Error::Stale)?
+                    .insertion(session, block, &protected, &graph)?;
+                self.workspace.edit(view, d.revision, vec![edit])?;
+            }
+            _ => return Err(Error::Range),
+        }
+        Ok(())
     }
 }
