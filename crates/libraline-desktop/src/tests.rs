@@ -7191,7 +7191,7 @@ fn workspace_settings_and_named_search(cx: &mut TestAppContext) {
     assert_eq!(home::Preferences::load(dir.path()).name, "写作测试");
     f.keys(cx, "cmd-f");
     f.input(cx, "A new page");
-    f.op(cx, Op::CreateFound);
+    f.keys(cx, "cmd-enter");
     let doc = f.doc(cx);
     assert_eq!(doc.title, "A new page");
     f.op(cx, Op::Star);
@@ -8141,4 +8141,130 @@ fn write_status_tracks_closed_pane_and_duplicate_receipts(cx: &mut TestAppContex
     f.keys(cx, "escape");
     assert_eq!(state(cx), "Saved");
     assert_eq!(latest, f.doc(cx));
+}
+
+#[gpui::test]
+fn search_popover_keeps_editor_in_place(cx: &mut TestAppContext) {
+    for mode in 0..4 {
+        let (f, _dir) = Fixture::diary(cx);
+        cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+        if mode != 0 {
+            f.input(cx, "needle 👩‍🔬");
+            if mode >= 2 {
+                f.op(cx, Op::Split);
+                if mode == 3 {
+                    f.op(cx, Op::Other);
+                }
+            }
+        }
+        f.draw(cx);
+        let origin = |cx: &mut TestAppContext| {
+            f.update(cx, |h, _, c| {
+                let view = h.daily.blank.as_ref().unwrap_or(&h.active().view);
+                let view = view.read(c);
+                let row = view.document().blocks()[0].id();
+                view.query(RowBounds(row)).unwrap().origin
+            })
+        };
+        let before = origin(cx);
+        let draft = f.doc(cx);
+        let point = f.focus_point(cx);
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        for i in 0..3 {
+            if i == 1 {
+                let bounds = v.debug_bounds("writing-search").unwrap();
+                v.simulate_click(bounds.center(), Default::default());
+                f.draw(cx);
+            } else {
+                f.keys(cx, "cmd-f");
+            }
+            f.input(cx, "needle");
+            let panel = v.debug_bounds("search-popover").unwrap();
+            if mode >= 2 {
+                let left = f.update(cx, |h, _, _| h.side == 0);
+                let center = (px(1150.) + px(appearance::RAIL)) / 2.;
+                assert!(if left {
+                    panel.right() <= center
+                } else {
+                    panel.left() >= center
+                });
+            }
+            for action in ["down up", "escape"] {
+                f.keys(cx, action);
+                let after = origin(cx);
+                assert!(
+                    (after.x - before.x).abs() <= px(2.) && (after.y - before.y).abs() <= px(2.),
+                    "{mode} {before:?} {after:?}"
+                );
+            }
+            assert_eq!(draft, f.doc(cx));
+            assert_eq!(point, f.focus_point(cx));
+            assert!(v.debug_bounds("search-popover").is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn search_popover_paging_and_guarded_creation(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let lines = (0..20)
+        .map(|i| format!("研发 👩‍🔬 {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|c| c.write_to_clipboard(ClipboardItem::new_string(lines)));
+    f.keys(cx, "cmd-v");
+    let old = f.doc(cx);
+    assert_eq!(f.search(cx, "研发").len(), 20);
+    let create = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            let field = h.field.as_ref().unwrap();
+            Op::CreateFound(
+                field.view.entity_id(),
+                field.search.as_ref().unwrap().generation,
+            )
+        })
+    };
+    let stale = create(cx);
+    f.keys(cx, "pagedown pagedown down enter");
+    assert_eq!(f.focus_point(cx).block, old.blocks[17].id);
+    f.keys(cx, "cmd-f");
+    f.input(cx, "中文 new");
+    let stale_query = create(cx);
+    f.input(cx, " page 👩‍🔬");
+    f.op(cx, stale);
+    f.op(cx, stale_query);
+    assert_eq!(old, f.doc(cx));
+    let fresh = create(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let row = v.debug_bounds("create-result").unwrap();
+    v.simulate_click(row.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).title, "中文 new page 👩‍🔬");
+    f.op(cx, fresh);
+    for q in ["  ", "中文 new page 👩‍🔬"] {
+        f.search(cx, q);
+        assert!(v.debug_bounds("create-result").is_none());
+        f.keys(cx, "cmd-enter escape");
+    }
+    assert_eq!(f.update(cx, |h, _, _| h.tabs.len()), 2);
+}
+
+#[test]
+fn search_snippet_preserves_graphemes() {
+    let search = search::Search {
+        query: "needle".into(),
+        ..Default::default()
+    };
+    let prefix = "👩‍🔬".repeat(21);
+    let suffix = "e\u{301}".repeat(80);
+    let hit = libraline_core::graph::Hit {
+        title: "Title".into(),
+        path: vec![],
+        preview: format!("{prefix}needle{suffix}"),
+        target: libraline_core::graph::Target::row(Id::encode([1; 12]), Id::encode([2; 12])),
+    };
+    assert_eq!(
+        search.snippet(&hit),
+        format!("…{}needle{}…", "👩‍🔬".repeat(16), "e\u{301}".repeat(46))
+    );
 }

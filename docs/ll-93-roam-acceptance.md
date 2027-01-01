@@ -36,3 +36,12 @@ Watch the dot beside Find while typing. A gray dot means a draft is unsaved or a
 
 - With offline locked dependencies, a temporary HOME and synthetic graphs, 192 desktop tests passed with one ignored. write_status_tracks_closed_pane_and_duplicate_receipts checks detached state, wide and narrow labels, closing the submitting pane during a paused write, continuing in the other pane, a stale receipt during and after the second save, marked text and title cancellation. autosave_inline_title_and_background_pages, autosave_switch_waits_for_all_pages, autosave_title_ime_body_click_and_quit and disk_reconnect_after_full_disk cover background drafts, graph switching, title input, a failed write, retry and reopening. Native checks remain in LL-93.
 - The preceding version reopened closed v3 and v4 graph copies, matched the restored snapshots and backup digests and denied delivery. Roll back the desktop changes only after pending writes settle. Preserve the current graph.
+
+## LL-78 · Find or create
+
+Click Find or press ⌘F. Page titles precede matching blocks. Use ↑↓ or Page Up and Page Down, press Return to jump, and use ⌘, to go back. Click Create page or press ⌘Return to create a unique title. Escape cancels.
+
+点击查找或按 ⌘F，先看标题再看正文路径和片段。方向键选择，翻页键浏览，回车跳转，⌘, 返回。点击新建行或按 ⌘回车创建唯一标题，Esc 取消。
+
+- In an isolated HOME with locked offline dependencies, 195 desktop tests passed with one ignored. search_popover_keeps_editor_in_place checks three cycles in an empty day, a written day and both sides of a split editor using mouse and keyboard at 1150 × 760. The original block row stays within two points after navigation and cancellation. Selection and content are unchanged. search_popover_paging_and_guarded_creation checks 20 hits, two page advances, one move, a jump, stale actions, one new page with Chinese and emoji, empty and duplicate titles. search_snippet_preserves_graphemes verifies both cut points with emoji and combining accents. search_preedit, click_second_search_page, search_thousand, search_paths_jump_back and stale_search_does_not_follow_same_text also passed. Native V2 remains separate.
+- The LL-77 source reopened the closed v3 and v4 copies, matched the restored snapshots and backup digests and denied delivery. Reverting the search UI leaves created pages intact.

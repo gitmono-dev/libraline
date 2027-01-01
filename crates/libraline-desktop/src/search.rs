@@ -4,6 +4,7 @@ use libraline_core::graph::{Graph, Hit};
 #[derive(Default)]
 pub struct Search {
     pub query: String,
+    pub generation: u64,
     pub hits: Vec<Hit>,
     pub index: usize,
     pub composing: bool,
@@ -11,6 +12,27 @@ pub struct Search {
     pub last: std::cell::Cell<Option<usize>>,
 }
 impl Search {
+    pub fn can_create(&self, host: &Desktop) -> bool {
+        let title = self.query.trim();
+        !self.composing
+            && !title.is_empty()
+            && !title.chars().any(char::is_control)
+            && host.daily.ordinary(title).is_ok()
+            && !host.workspace.documents().any(|d| d.title.trim() == title)
+    }
+
+    fn refresh(&mut self, graph: Graph<'_>) {
+        self.generation += 1;
+        self.index = 0;
+        self.last.set(None);
+        self.hits = if self.composing {
+            vec![]
+        } else {
+            graph.search(&self.query)
+        };
+        self.hits.sort_by_key(|hit| hit.target.block.is_some());
+    }
+
     pub fn cycle(&mut self, down: bool) {
         let n = self.hits.len();
         if n > 0 {
@@ -44,12 +66,7 @@ impl Desktop {
             }
             search.composing = composing;
             search.query = query.to_owned();
-            search.index = 0;
-            search.hits = if composing {
-                vec![]
-            } else {
-                Graph::new(h.workspace.documents()).search(query)
-            };
+            search.refresh(Graph::new(h.workspace.documents()));
             cx.notify();
         })
         .detach();
@@ -87,8 +104,7 @@ impl Desktop {
             _ => return Err(Error::Range),
         };
         if !Graph::new(self.workspace.documents()).exists(target) {
-            search.hits = Graph::new(self.workspace.documents()).search(&search.query);
-            search.index = 0;
+            search.refresh(Graph::new(self.workspace.documents()));
             self.status = "The original target is unavailable. Search results refreshed.".into();
             return Ok(());
         }
@@ -110,11 +126,12 @@ impl Search {
             .to_ascii_lowercase()
             .find(&self.query.to_ascii_lowercase())
         {
-            let prefix = &hit.preview[..offset];
-            let start = prefix
+            let start = hit
+                .preview
                 .grapheme_indices(true)
+                .filter(|(i, _)| *i <= offset)
                 .rev()
-                .nth(15)
+                .nth(16)
                 .map_or(0, |(i, _)| i);
             let rest = &hit.preview[start..];
             let end = rest

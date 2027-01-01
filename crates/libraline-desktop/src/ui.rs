@@ -435,6 +435,19 @@ impl Desktop {
                         self.act(Op::Save, w, cx);
                     }
                 }
+                (false, "pagedown" | "pageup") if f.search.is_some() => {
+                    self.act(Op::SearchPage(key == "pagedown"), w, cx)
+                }
+                (true, "enter") if f.search.is_some() => {
+                    let search = f.search.as_ref().unwrap();
+                    if search.can_create(self) {
+                        self.act(
+                            Op::CreateFound(f.view.entity_id(), search.generation),
+                            w,
+                            cx,
+                        )
+                    }
+                }
                 (_, "enter") => self.act(Op::Apply, w, cx),
                 (true, "v") => {
                     if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -748,14 +761,20 @@ impl Render for Desktop {
             }))
             .capture_action(
                 cx.listener(|h, _: &gpui_rich::gpui::view::PageDown, w, cx| {
-                    if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
+                    if h.field.as_ref().is_some_and(|f| f.search.is_some()) {
+                        cx.stop_propagation();
+                        h.act(Op::SearchPage(true), w, cx);
+                    } else if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
                         cx.stop_propagation();
                         h.act(Op::CommandPage(true), w, cx);
                     }
                 }),
             )
             .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::PageUp, w, cx| {
-                if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
+                if h.field.as_ref().is_some_and(|f| f.search.is_some()) {
+                    cx.stop_propagation();
+                    h.act(Op::SearchPage(false), w, cx);
+                } else if h.field.as_ref().is_some_and(|f| f.palette.is_some()) {
                     cx.stop_propagation();
                     h.act(Op::CommandPage(false), w, cx);
                 }
@@ -827,11 +846,13 @@ impl Render for Desktop {
                     .child(preview.clone()),
             );
         }
-        if let Some(f) = self
-            .field
-            .as_ref()
-            .filter(|f| !f.title && !f.settings && f.palette.is_none() && f.switcher.is_none())
-        {
+        if let Some(f) = self.field.as_ref().filter(|f| {
+            !f.title
+                && !f.settings
+                && f.search.is_none()
+                && f.palette.is_none()
+                && f.switcher.is_none()
+        }) {
             root = root.child(
                 bar()
                     .child(
@@ -843,8 +864,6 @@ impl Render for Desktop {
                             "Date YYYY-MM-DD · Clear to unschedule"
                         } else if let Some(r) = &f.review {
                             r.label()
-                        } else if f.search.is_some() {
-                            "Search graph"
                         } else if let Some(form) = self.daily.form {
                             match form {
                                 Source => "Category | Label | Location",
@@ -950,71 +969,6 @@ impl Render for Desktop {
                     .child(button("Cancel Esc", Cancel, false, cx)),
             );
         }
-        if let Some(search) = self.field.as_ref().and_then(|f| f.search.as_ref()) {
-            let total = search.hits.len();
-            let summary = if search.composing {
-                "Composing".into()
-            } else if search.query.trim().is_empty() {
-                "Search by page title or text".into()
-            } else if total == 0 {
-                "No results".into()
-            } else {
-                format!(
-                    "{} / {total}    ↑↓ Select   ↵ Open    Esc Cancel",
-                    search.index + 1
-                )
-            };
-            let mut header = bar()
-                .id("search-header")
-                .overflow_x_scroll()
-                .px_3()
-                .text_sm()
-                .child(summary);
-            if !search.composing
-                && !search.query.trim().is_empty()
-                && !self
-                    .workspace
-                    .documents()
-                    .any(|d| d.title == search.query.trim())
-            {
-                header = header.child(button("Create page", CreateFound, false, cx));
-            }
-            if total > 8 {
-                header = header
-                    .child(button("Previous", SearchPage(false), false, cx))
-                    .child(button("Next", SearchPage(true), false, cx))
-            }
-            if search.last.replace(Some(search.index)) != Some(search.index) {
-                search.scroll.scroll_to_item(search.index % 8);
-            }
-            let mut results = div()
-                .id("search-results")
-                .track_scroll(&search.scroll)
-                .max_h(px(f32::from(w.viewport_size().height) * 0.44))
-                .flex()
-                .flex_col()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px_3();
-            for (i, hit) in search
-                .hits
-                .iter()
-                .enumerate()
-                .skip(search.index / 8 * 8)
-                .take(8)
-            {
-                results = results.child(location_row(
-                    i,
-                    hit,
-                    &search.snippet(hit),
-                    true,
-                    Found(hit.target),
-                    i == search.index,
-                    cx,
-                ));
-            }
-            root = root.child(header).child(results);
-        }
         if let Some(key) = self.daily.current {
             let stream = self.stream(key, width, w, cx);
             let hidden = self.daily.flow.borrow().hidden;
@@ -1066,6 +1020,7 @@ impl Render for Desktop {
             !f.title
                 && !f.settings
                 && f.palette.is_none()
+                && f.search.is_none()
                 && f.review.is_none()
                 && f.switcher.is_none()
         }) {
@@ -1561,6 +1516,170 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> gpui_kit::Div {
         use Op::*;
+        if let Some(field) = self.field.as_ref()
+            && let Some(search) = &field.search
+        {
+            let total = search.hits.len();
+            let height = f32::from(w.viewport_size().height);
+            let width = f32::from(w.viewport_size().width);
+            let rail = if self.sidebar_visible(width) {
+                appearance::RAIL
+            } else {
+                0.
+            };
+            let pane = if paired {
+                (width - rail - 8.) / 2.
+            } else {
+                width - rail
+            };
+            let offset = if paired && self.side == 0 {
+                pane + 8.
+            } else {
+                0.
+            };
+            let panel = div().id("search-popover");
+            #[cfg(test)]
+            let panel = panel.debug_selector(|| "search-popover".into());
+            let mut panel = panel
+                .absolute()
+                .right(px(offset + 12.))
+                .top(px(appearance::TOP))
+                .w(px((pane - 24.).clamp(1., 540.)))
+                .flex()
+                .flex_col()
+                .occlude()
+                .bg(rgb(0xffffff))
+                .rounded_md()
+                .shadow_lg()
+                .border_1()
+                .border_color(rgb(0xd5dce2))
+                .p_2()
+                .text_sm()
+                .text_color(rgb(0x33495a))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(rgb(0xe1e8ed))
+                        .child(
+                            gpui_kit::base::FocusableExt::focus_ring(
+                                RichEditor::new(&field.view),
+                                false,
+                            )
+                            .min_w_0()
+                            .flex_1()
+                            .h(px(38.)),
+                        )
+                        .child(button("Esc", Cancel, false, cx)),
+                );
+            let summary = if search.composing {
+                "Composing…".into()
+            } else if search.query.trim().is_empty() {
+                "Find a page or block".into()
+            } else if total == 0 {
+                "No matches".into()
+            } else {
+                format!("{} of {}   ↑↓ Select   ↵ Open", search.index + 1, total)
+            };
+            let mut header = div()
+                .flex()
+                .items_center()
+                .py_1()
+                .gap_1()
+                .text_xs()
+                .text_color(rgb(0x657a88))
+                .child(div().min_w_0().flex_1().truncate().child(summary));
+            if total > 8 {
+                header = header
+                    .child(button("Previous", SearchPage(false), false, cx))
+                    .child(button("Next", SearchPage(true), false, cx));
+            }
+            panel = panel.child(header);
+            if search.can_create(self) {
+                let op = CreateFound(field.view.entity_id(), search.generation);
+                let row = div().id("create-result").keyboard("Create page");
+                #[cfg(test)]
+                let row = row.debug_selector(|| "create-result".into());
+                panel = panel.child(
+                    row.flex()
+                        .items_center()
+                        .gap_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(0x1976aa))
+                        .hover(|s| s.bg(rgb(0xeaf2f8)))
+                        .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("+ Create page “{}”", search.query.trim())),
+                        )
+                        .child(div().text_xs().child("⌘↵")),
+                );
+            }
+            let mut results = div()
+                .id("search-results")
+                .track_scroll(&search.scroll)
+                .max_h(px((height - appearance::TOP - 166.).clamp(40., 460.)))
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .overflow_y_scroll();
+            let mut group = None;
+            let changed = search.last.replace(Some(search.index)) != Some(search.index);
+            let mut row = 0;
+            for (i, hit) in search
+                .hits
+                .iter()
+                .enumerate()
+                .skip(search.index / 8 * 8)
+                .take(8)
+            {
+                let block = hit.target.block.is_some();
+                if group != Some(block) {
+                    group = Some(block);
+                    results = results.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(0x738795))
+                            .px_2()
+                            .py_1()
+                            .child(if block { "BLOCKS" } else { "PAGES" }),
+                    );
+                    row += 1;
+                }
+                if changed && i == search.index {
+                    search.scroll.scroll_to_item(row);
+                }
+                results = results.child(location_row(
+                    i,
+                    hit,
+                    &search.snippet(hit),
+                    true,
+                    Found(hit.target),
+                    i == search.index,
+                    cx,
+                ));
+                row += 1;
+            }
+            return root
+                .child(div().absolute().inset_0().occlude().on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|h, _, w, c| {
+                        w.prevent_default();
+                        c.stop_propagation();
+                        h.act(Cancel, w, c)
+                    }),
+                ))
+                .child(panel.child(results));
+        }
         if let Some(f) = &self.field
             && let Some(commands) = &f.palette
         {
@@ -2426,7 +2545,7 @@ fn location_row(
     let line = |s: &str| s.replace(['\n', '\r'], " ");
     let number = index + 1;
     let kind = if hit.target.block.is_some() {
-        "blocks"
+        "Block"
     } else {
         "Page"
     };

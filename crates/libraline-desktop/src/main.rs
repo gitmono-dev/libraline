@@ -55,7 +55,7 @@ enum Op {
     ClearWorkspace,
     CycleWorkspace(bool),
     SelectWorkspace(usize),
-    CreateFound,
+    CreateFound(gpui_kit::EntityId, u64),
     Settings,
     Star,
     Tools,
@@ -884,14 +884,14 @@ impl Desktop {
                 return self.palette_op(op, w, cx);
             }
             if let Some(search) = &f.search {
-                if matches!(op, CreateFound) {
+                if let CreateFound(field, generation) = op {
+                    if field != f.view.entity_id()
+                        || generation != search.generation
+                        || !search.can_create(self)
+                    {
+                        return Err(Error::Stale);
+                    }
                     let name = search.query.trim().to_owned();
-                    if search.composing || name.is_empty() || name.chars().any(char::is_control) {
-                        return Err(Error::Range);
-                    }
-                    if self.workspace.documents().any(|d| d.title.trim() == name) {
-                        return Err(Error::Duplicate);
-                    }
                     self.create_named(name, w, cx)?;
                     self.field = None;
                     self.daily.leave();
@@ -1204,10 +1204,10 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
-            | Settings | Star | Tools | Pages | BrowseDay(_) | Sidebar | Overview | Graph(_)
-            | PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..)
-            | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
+            | CreateFound(..) | Settings | Star | Tools | Pages | BrowseDay(_) | Sidebar
+            | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..)
+            | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),
