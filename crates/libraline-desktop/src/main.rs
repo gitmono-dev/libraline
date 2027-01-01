@@ -74,6 +74,7 @@ enum Op {
     Diary,
     Original(daily::Key, Id),
     PickDay,
+    InsertDay(Option<i8>),
     DateMove(daily::Key, daily::Key),
     DateGo(daily::Key, daily::Key),
     SingleDay(daily::Key, Option<Id>),
@@ -302,7 +303,8 @@ impl Desktop {
             html: None,
         };
         this.daily.enabled = enable_daily;
-        cx.observe_self(|h, c| h.finish_day_link(c)).detach();
+        cx.observe_in(&cx.entity(), w, |h, _, w, c| h.finish_day_link(w, c))
+            .detach();
         this.run(Op::New, w, cx).expect("initial document");
         this.sync(cx);
         #[cfg(debug_assertions)]
@@ -1032,6 +1034,15 @@ impl Desktop {
             }
             return Ok(());
         }
+        if let InsertDay(offset) = op {
+            return self.start_date_link(offset, w, cx);
+        }
+        if let Choose(i) = op
+            && self.is_day_choice(i)
+            && self.daily.unbound()
+        {
+            return self.choose_day_link(w, cx);
+        }
         if matches!(op, PickDay) {
             return self.pick_day(cx);
         }
@@ -1299,9 +1310,9 @@ impl Desktop {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
             | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
-            | Sidebar | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..)
-            | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary
-            | Visit(..) | Resume => {
+            | Sidebar | Overview | Graph(_) | PickDay | InsertDay(_) | DateMove(..)
+            | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus
+            | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

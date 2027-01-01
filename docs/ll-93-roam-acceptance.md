@@ -110,3 +110,12 @@ Expand Linked References. Review the source, block, grapheme range and target ID
 - The preceding version reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Roll back the interface by reverting LL-85 and rebuilding. Existing links use the ordinary page reference format.
 
 Address boundaries for plain prose are heuristic. Marked links are always excluded. Unmarked addresses recognize scheme://, //, www., common scheme prefixes and ASCII mailboxes with dotted domains. An ideographic full stop separates prose after an unwrapped bare address when no further path, query, fragment or escape follows. Query strings and fragments keep punctuation up to whitespace, markup or a closing wrapper. Put spaces around ambiguous addresses or use an explicit link to identify its exact extent. Each preview page shows up to 50 matches.
+
+## LL-86 · Insert a date
+
+Use /Insert date to pick a local day, or /Insert today, /Insert yesterday or /Insert tomorrow. Confirm saving an uncommitted target with Enter. Esc cancels insertion. A save already submitted can still complete. Go to date, Today and Schedule remain separate.
+
+用 /Insert date 选日期，或用 /Insert today、/Insert yesterday、/Insert tomorrow。目标尚未保存时按回车确认写入整篇日记。Esc 取消插入，已提交的写入仍可完成。跳转日期、今天任务和安排日期各自独立。
+
+- Isolated synthetic graphs, locked offline build. 217 desktop tests passed with one ignored. insert_date_relative covered New Year and leap day. insert_date_picker verified cancellation, ordinary same-date title, first blank edit and repeated insertion between A and B using the same native ID. insert_date_cancel_saved_target, daily_links_cancel_inflight and daily_links_save_source_changed verified cancellation during a write (including a missing source day), target retention and moved carets. daily_home_empty_and_navigation verified /daily still opens Daily Notes.
+- Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-86 and rebuild to remove the commands. Existing page links remain intact.

@@ -8,6 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy)]
 struct Offer {
+    blank: Option<DateOrigin>,
     key: daily::Key,
     target: Option<(Id, u64)>,
     confirm: bool,
@@ -146,6 +147,7 @@ impl Desktop {
                     _ => return None,
                 };
                 Some(Offer {
+                    blank: None,
                     key,
                     target,
                     confirm: false,
@@ -519,6 +521,12 @@ impl Desktop {
     fn link_source(&self) -> Result<Offer> {
         let m = self.menu.as_ref().ok_or(Error::Missing)?;
         let o = m.offer.ok_or(Error::Missing)?;
+        if let Some(origin) = o.blank {
+            if !o.confirm || self.date_origin()? != origin || self.day_target(o.key)? != o.target {
+                return Err(Error::Stale);
+            }
+            return Ok(o);
+        }
         let s = self.workspace.session(m.owner)?;
         let (block, r) = m.source.as_ref().ok_or(Error::Stale)?;
         if !self.diary_available()
@@ -546,13 +554,24 @@ impl Desktop {
         Ok(o)
     }
 
-    fn insert_day_link(&mut self) -> Result<()> {
+    fn insert_day_link(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let (id, _) = self.link_source()?.target.ok_or(Error::Missing)?;
         let target = Target::page(id);
         if !self.committed().contains(&target) {
             return Err(Error::Dirty);
         }
         let m = self.menu.take().ok_or(Error::Missing)?;
+        if m.offer.is_some_and(|o| o.blank.is_some()) {
+            return self.first_edit(
+                Content {
+                    body: Body(vec![target.span(String::new())]),
+                    ..Default::default()
+                },
+                None,
+                w,
+                cx,
+            );
+        }
         let (block, r) = m.source.ok_or(Error::Stale)?;
         self.workspace.edit(
             m.owner,
@@ -568,6 +587,19 @@ impl Desktop {
     }
 
     pub fn choose_day_link(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if let Some(o) = self.menu.as_ref().and_then(|m| m.offer)
+            && let Some(origin) = o.blank
+            // A self-reference needs the current day's ID before saving it.
+            && origin.day==Some(o.key)
+        {
+            if self.date_origin()? != origin || !o.confirm || self.day_target(o.key)? != o.target {
+                self.menu = None;
+                return Err(Error::Stale);
+            }
+            self.menu = None;
+            self.materialize("", w, cx)?;
+            self.prepare_date(self.date_origin()?, o.key, true)?;
+        }
         let mut o = self.link_source()?;
         if o.request.is_some() {
             return Err(Error::Dirty);
@@ -575,7 +607,7 @@ impl Desktop {
         if let Some((id, _)) = o.target
             && self.committed().contains(&Target::page(id))
         {
-            return self.insert_day_link();
+            return self.insert_day_link(w, cx);
         }
         if !o.confirm {
             o.confirm = true;
@@ -638,7 +670,7 @@ impl Desktop {
 
     // The menu owns the continuation. Esc, edits, navigation and selection changes
     // discard it; only the original request can complete the insertion.
-    pub fn finish_day_link(&mut self, cx: &mut Context<Self>) {
+    pub fn finish_day_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(Offer {
             target: Some((id, rev)),
             request: Some(req),
@@ -658,8 +690,9 @@ impl Desktop {
                     .session(tab[0].id)
                     .is_ok_and(|s| s.doc().id == id && s.saved_revision() == Some(rev))
             });
-        if saved && self.insert_day_link().is_ok() {
+        if saved && self.insert_day_link(w, cx).is_ok() {
             self.sync(cx);
+            self.focus(w, cx);
         } else {
             self.menu = None;
             self.status.push_str(" · Daily note reference not inserted");
@@ -822,4 +855,145 @@ impl Desktop {
         cx.notify();
         true
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DateOrigin {
+    owner: ViewId,
+    entity: gpui_kit::EntityId,
+    rev: u64,
+    day: Option<daily::Key>,
+    caret: Option<Point>,
+}
+impl Desktop {
+    fn date_origin(&self) -> Result<DateOrigin> {
+        if !self.diary_available()
+            || self.daily.composing
+            || self.daily.retained
+            || self.daily.flow.borrow().hidden
+            || self.disk.choosing
+            || self.disk.publishing
+            || self.disk.confirm.is_some()
+            || self.repository.is_some()
+            || self.calendar.visible
+            || self.field.is_some()
+            || self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            return Err(Error::Stale);
+        }
+        let pane = self.active();
+        let owner = pane.id;
+        let session = self.workspace.session(owner)?;
+        let (entity, caret) = if self.daily.unbound() {
+            (
+                self.daily.blank.as_ref().ok_or(Error::Stale)?.entity_id(),
+                None,
+            )
+        } else {
+            let sel = session.view(owner)?.selection.ok_or(Error::Range)?;
+            let content = &session.doc().block(sel.focus.block)?.content;
+            if sel.anchor != sel.focus
+                || matches!(content.style, libraline_core::Style::Code { .. })
+            {
+                return Err(Error::Range);
+            }
+            (pane.view.entity_id(), Some(sel.focus))
+        };
+        Ok(DateOrigin {
+            owner,
+            entity,
+            rev: session.doc().revision,
+            day: self.daily.current,
+            caret,
+        })
+    }
+    fn day_target(&self, key: daily::Key) -> Result<Option<(Id, u64)>> {
+        match self.resolve_day(key)? {
+            daily::Page::Conflict(_) => Err(Error::Duplicate),
+            daily::Page::Empty => Ok(None),
+            daily::Page::One(id) => self
+                .workspace
+                .documents()
+                .find(|d| d.id == id)
+                .map(|d| Some((id, d.revision)))
+                .ok_or(Error::Stale),
+        }
+    }
+    fn prepare_date(&mut self, origin: DateOrigin, key: daily::Key, confirm: bool) -> Result<()> {
+        let target = self.day_target(key)?;
+        self.menu = Some(Menu {
+            offer: Some(Offer {
+                key,
+                target,
+                blank: origin.caret.is_none().then_some(origin),
+                confirm,
+                request: None,
+            }),
+            items: vec![],
+            owner: origin.owner,
+            revision: origin.rev,
+            index: 0,
+            source: origin.caret.map(|p| (p.block, p.gap..p.gap)),
+            heading: "Target unsaved · Confirm again to save all content",
+        });
+        Ok(())
+    }
+    pub(super) fn offer_date(
+        &mut self,
+        origin: DateOrigin,
+        key: daily::Key,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.date_origin()? != origin {
+            return Err(Error::Stale);
+        }
+        if origin.caret.is_none() {
+            if let Some((id, _)) = self.day_target(key)?
+                && self.committed().contains(&Target::page(id))
+            {
+                return self.first_edit(
+                    Content {
+                        body: Body(vec![Target::page(id).span(String::new())]),
+                        ..Default::default()
+                    },
+                    None,
+                    w,
+                    cx,
+                );
+            }
+            return self.prepare_date(origin, key, true);
+        }
+        self.prepare_date(origin, key, false)?;
+        self.choose_day_link(w, cx)
+    }
+    pub(super) fn start_date_link(
+        &mut self,
+        offset: Option<i8>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let origin = self.date_origin()?;
+        if let Some(offset) = offset {
+            self.calendar.refresh(chrono::Utc::now(), &chrono::Local);
+            let key = self.daily.key(relative_day(self.calendar.today, offset)?);
+            self.offer_date(origin, key, w, cx)
+        } else {
+            self.pick_day(cx)?;
+            self.daily.insertion = Some(origin);
+            Ok(())
+        }
+    }
+}
+fn relative_day(day: chrono::NaiveDate, offset: i8) -> Result<chrono::NaiveDate> {
+    day.checked_add_signed(chrono::Duration::days(offset.into()))
+        .ok_or(Error::Range)
+}
+#[test]
+fn insert_date_relative() {
+    use chrono::NaiveDate;
+    let d = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    assert_eq!(relative_day(d(2026, 12, 31), 1), Ok(d(2027, 1, 1)));
+    assert_eq!(relative_day(d(2028, 3, 1), -1), Ok(d(2028, 2, 29)));
+    assert_eq!(relative_day(d(2028, 2, 29), 0), Ok(d(2028, 2, 29)));
 }

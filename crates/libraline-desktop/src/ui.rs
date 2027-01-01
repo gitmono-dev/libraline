@@ -885,7 +885,11 @@ impl Render for Desktop {
                         (if let Some(browser) = &f.memory {
                             browser.label()
                         } else if self.daily.picker.is_some() {
-                            "Go to date · YYYY-MM-DD"
+                            if self.daily.insertion.is_some() {
+                                "Insert date · YYYY-MM-DD"
+                            } else {
+                                "Go to date · YYYY-MM-DD"
+                            }
                         } else if f.date.is_some() {
                             "Date YYYY-MM-DD · Clear to unschedule"
                         } else if let Some(r) = &f.review {

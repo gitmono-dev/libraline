@@ -13,6 +13,8 @@ pub struct Calendar {
     enabled: bool,
     pub visible: bool,
     pub today: NaiveDate,
+    #[cfg(test)]
+    pub fixed_local_date: Option<NaiveDate>,
     epoch: u64,
 }
 impl Calendar {
@@ -23,10 +25,14 @@ impl Calendar {
             visible: false,
             today: Local::now().date_naive(),
             epoch: 0,
+            #[cfg(test)]
+            fixed_local_date: None,
         }
     }
     pub fn refresh(&mut self, now: chrono::DateTime<Utc>, zone: &impl TimeZone) -> bool {
         let date = now.with_timezone(zone).date_naive();
+        #[cfg(test)]
+        let date = self.fixed_local_date.unwrap_or(date);
         std::mem::replace(&mut self.today, date) != date
     }
     pub fn switched(&mut self) {
@@ -397,6 +403,7 @@ impl Desktop {
             .daily
             .current
             .unwrap_or_else(|| self.daily.key(self.calendar.today));
+        self.daily.insertion = None;
         self.daily.picker = Some(key);
         self.show_field(None, None, key.1.to_string(), cx);
         Ok(())
@@ -411,6 +418,7 @@ impl Desktop {
             return Err(Error::Composing);
         }
         if matches!(op, Op::Cancel) {
+            self.daily.insertion = None;
             self.daily.picker = None;
             self.field = None;
             return Ok(());
@@ -434,6 +442,11 @@ impl Desktop {
             }
             _ => return Err(Error::Stale),
         };
+        if let Some(origin) = self.daily.insertion.take() {
+            self.daily.picker = None;
+            self.field = None;
+            return self.offer_date(origin, selected, w, cx);
+        }
         self.open_day(selected, w, cx)?;
         self.daily.picker = None;
         self.field = None;

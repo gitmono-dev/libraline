@@ -9285,3 +9285,96 @@ fn mention_one_at_a_time(cx: &mut TestAppContext) {
     let db = libraline_service::NoteService::open(dir.path()).unwrap();
     assert_eq!(db.snapshot().unwrap().docs[&src.id].blocks, changed.blocks);
 }
+
+#[gpui::test]
+fn insert_date_picker(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let (f, _dir) = Fixture::diary(cx);
+    let fixed = chrono::NaiveDate::from_ymd_opt(2028, 2, 28).unwrap();
+    f.update(cx, |h, _, _| h.calendar.fixed_local_date = Some(fixed));
+    f.daily_open(cx, fixed);
+    f.op(cx, Op::New);
+    f.title(cx, "2028-02-29");
+    f.input(cx, "ordinary");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let normal = f.doc(cx);
+    f.op(cx, Op::Diary);
+    f.keys(cx, "/");
+    f.input(cx, "Insert date");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.daily.insertion.is_some()));
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.daily.blank.is_some()
+        && h.daily.insertion.is_none()));
+    f.op(cx, Op::InsertDay(None));
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.menu.is_some() && h.daily.blank.is_some()));
+    f.keys(cx, "escape");
+    assert!(f.search(cx, "Daily · 2028-02-29").is_empty());
+    f.keys(cx, "escape");
+    f.op(cx, Op::InsertDay(None));
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter enter");
+    f.settle(cx);
+    let src = f.doc(cx);
+    let target = Target::of(&src.blocks[0].content.body.0[0]).unwrap();
+    assert_ne!(target.document, normal.id);
+    assert!(f.search(cx, "Daily · 2028-02-29").contains(&target));
+    f.keys(cx, "escape");
+    f.keys(cx, "end");
+    f.input(cx, "AB");
+    f.keys(cx, "left");
+    f.op(cx, Op::InsertDay(None));
+    f.input(cx, "2028-02-29");
+    f.keys(cx, "enter");
+    let doc = f.doc(cx);
+    let body = &doc.blocks[0].content.body;
+    assert_eq!(body.len(), 4);
+    assert_eq!(Target::of(&body.0[2]), Some(target));
+    assert_eq!(body.0[1].label(), "A");
+    assert_eq!(body.0[3].label(), "B");
+}
+#[gpui::test]
+fn insert_date_cancel_saved_target(cx: &mut TestAppContext) {
+    {
+        let (f, _dir) = Fixture::diary(cx);
+        let day = chrono::NaiveDate::from_ymd_opt(2028, 2, 28).unwrap();
+        f.update(cx, |h, _, _| h.calendar.fixed_local_date = Some(day));
+        f.daily_open(cx, day);
+        let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+        let pause = store.pause();
+        f.op(cx, Op::InsertDay(Some(1)));
+        f.keys(cx, "enter escape");
+        drop(pause);
+        f.settle(cx);
+        assert!(f.update(cx, |h, _, _| h.daily.blank.is_some()
+            && h.resolve_day(h.daily.key(day)) == Ok(daily::Page::Empty)));
+        assert_eq!(store.snapshot().unwrap().docs.len(), 1);
+    }
+
+    let (f, _dir) = Fixture::diary(cx);
+    let fixed = chrono::NaiveDate::from_ymd_opt(2028, 2, 28).unwrap();
+    f.update(cx, |h, _, _| h.calendar.fixed_local_date = Some(fixed));
+    f.daily_open(cx, fixed);
+    f.input(cx, "AB");
+    let src = f.doc(cx);
+    let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let pause = store.pause();
+    f.op(cx, Op::InsertDay(Some(1)));
+    f.keys(cx, "enter escape");
+    drop(pause);
+    f.settle(cx);
+    assert_eq!(src, f.doc(cx));
+    assert_eq!(store.snapshot().unwrap().docs.len(), 1);
+    f.op(cx, Op::InsertDay(Some(-1)));
+    f.keys(cx, "left");
+    f.op(cx, Op::Choose(0));
+    f.settle(cx);
+    assert_eq!(src, f.doc(cx));
+    assert_eq!(store.snapshot().unwrap().docs.len(), 1);
+    f.op(cx, Op::InsertDay(Some(1)));
+    assert_eq!(f.doc(cx).blocks[0].content.body.len(), 3);
+}

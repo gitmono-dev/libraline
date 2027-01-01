@@ -125,6 +125,14 @@ const ENTRIES: &[Entry] = &[
     ("Daily Notes", "daily diary", Op::Diary),
     ("Today", "today calendar", Op::Daily),
     ("Schedule", "schedule date", Op::Schedule),
+    ("Insert date", "date picker reference", Op::InsertDay(None)),
+    ("Insert today", "daily date link", Op::InsertDay(Some(0))),
+    (
+        "Insert yesterday",
+        "daily date link",
+        Op::InsertDay(Some(-1)),
+    ),
+    ("Insert tomorrow", "daily date link", Op::InsertDay(Some(1))),
     (
         "Cross-page records",
         "cross memory log",
@@ -158,7 +166,9 @@ impl Palette {
                             | Op::Upgrade
                     )
             })
-            .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary | Op::PickDay))
+            .filter(|(_, _, op)| {
+                self.diary || !matches!(op, Op::Diary | Op::PickDay | Op::InsertDay(_))
+            })
             .filter(|(_, _, op)| self.split_available || !matches!(op, Op::Close | Op::Other))
             .filter(|(_, _, op)| {
                 self.evidence || !matches!(op, Op::UpgradeEvidence | Op::Evidence(_))
@@ -538,6 +548,7 @@ pub(super) fn command_row(
         New => ("New Page", "Cmd-n", "+"),
         Split => ("Split View", "Cmd-d", "◫"),
         Diary => ("Daily Notes", "", "▦"),
+        InsertDay(_) => (label, "", "▦"),
         PickDay => ("Go to Date", "", "▦"),
         _ => (label, "", "›"),
     }

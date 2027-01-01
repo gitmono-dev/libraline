@@ -6,6 +6,7 @@ use chrono::{Datelike, NaiveDate};
 pub struct Daily {
     pub enabled: bool,
     pub picker: Option<Key>,
+    pub(super) insertion: Option<links::DateOrigin>,
     pub more: Option<usize>,
     pub confirm: Option<(Key, bool)>,
     pub(super) trail: Option<Trail>,
@@ -352,6 +353,7 @@ impl Daily {
     pub fn leave(&mut self) {
         self.more = None;
         self.picker = None;
+        self.insertion = None;
         self.confirm = None;
         self.form = None;
         self.image = None;
