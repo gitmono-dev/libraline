@@ -10553,3 +10553,71 @@ fn memory_keeps_editor_in_place_under_search_and_commands(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+fn emergency_lock_restores_navigation_focus(cx: &mut TestAppContext) {
+    for panel in ["query", "filter", "bullet", "daily", "preview"] {
+        let (f, _dir) = Fixture::diary(cx);
+        f.input(cx, "Task");
+        f.keys(cx, "cmd-enter cmd-s");
+        f.settle(cx);
+        let d = f.doc(cx);
+        let owner = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+        let peer = owner.register_peer().unwrap();
+        owner
+            .approve(owner.preview(&peer, d.id, d.blocks[0].id).unwrap())
+            .unwrap();
+        f.update(cx, |h, _, _| h.refresh_agenda().unwrap());
+        if panel != "daily" {
+            f.keys(cx, "cmd-n");
+            f.title(cx, "Notes");
+            f.input(cx, "((Task");
+            f.choose(cx, libraline_core::graph::Target::row(d.id, d.blocks[0].id));
+            f.keys(cx, "cmd-s");
+            f.settle(cx);
+        }
+        let before = f.doc(cx);
+        match panel {
+            "query" => f.op(cx, Op::QueryPages),
+            "filter" => f.op(cx, Op::FilterPage),
+            "bullet" => f.keys(cx, "shift-f10"),
+            "daily" => f.op(cx, Op::Tools),
+            _ => f.op(cx, Op::PreviewReference),
+        }
+        f.draw(cx);
+        assert!(
+            f.update(cx, |h, w, _| h.nav_focus.is_focused(w)),
+            "open {panel}"
+        );
+        f.keys(cx, "ctrl-cmd-l");
+        f.draw(cx);
+        assert!(owner.deliver(&peer, |_, _| ()).is_none());
+        assert_eq!(before, f.doc(cx));
+        assert!(
+            f.update(cx, |h, w, c| h
+                .active()
+                .view
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)),
+            "restore {panel}"
+        );
+        f.input(cx, "x");
+        assert_ne!(before, f.doc(cx));
+    }
+}
+
+#[gpui::test]
+fn command_lock_closes_expanded_references(cx: &mut TestAppContext) {
+    let (f, _dir, _) = link_sample(cx);
+    f.update(cx, |h, _, _| {
+        h.references = Some(h.active().view.entity_id())
+    });
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Lock collaboration");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| matches!(
+        h.delegation,
+        Some(delegation::Panel::Locked(_))
+    ) && h.references.is_none()));
+}

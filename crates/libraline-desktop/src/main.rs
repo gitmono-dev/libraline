@@ -818,6 +818,15 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        // Only restore focus for navigation surfaces removed by this action.
+        // A detached IME query also uses nav_focus to quarantine late commits.
+        let closing_navigation = matches!(op, Op::CrossLock | Op::CrossStop(_))
+            && (self.preview.is_some()
+                || self.query.is_some()
+                || self.page_filter.is_some()
+                || self.bullet_menu.is_some()
+                || self.daily.more.is_some())
+            && self.nav_focus.is_focused(w);
         self.preview = None;
         self.query = None;
         if matches!(op, Op::FilterPage) {
@@ -878,7 +887,7 @@ impl Desktop {
                 } else {
                     self.focus(w, cx);
                 }
-            } else if ui::focused_control(w, cx).is_some() {
+            } else if closing_navigation || ui::focused_control(w, cx).is_some() {
                 self.focus(w, cx);
             }
             cx.notify();

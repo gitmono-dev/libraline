@@ -108,6 +108,8 @@ impl Desktop {
             return Ok(());
         }
         if matches!(choice, Lock) {
+            self.mention = None;
+            self.references = None;
             self.delegation = None;
             let service = self.disk.store.as_ref().context("No graph")?;
             self.repository = None;

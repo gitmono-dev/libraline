@@ -649,3 +649,11 @@ With Memory open, use the toolbar search or press ⌘/ for commands. Esc returns
 
 - 第六轮整体审查 B9。在 1150 点宽窗口，修订前的 GPUI 测试复现了打开查找时标题从 315.5 点跳至 81 点。修订后保留 Memory 的布局，浮层期间禁用面板按钮和键盘入口。
 - GPUI 回归覆盖 680、1150、1745 点，核对已保存任务页的标题、首块圆点、选区焦点、文档和面板状态。另在宽窗口验证点击 Hide memory 所在位置只关闭命令菜单，第二次点击才隐藏面板。桌面 242 通过、1 忽略。上一版本重开 v3、v4 合成副本通过。实机验收单独记录。
+
+## LL-82 · 协作锁定后的键盘焦点
+
+在预览、查询、页面过滤、块菜单、日记更多菜单中按 ⌃⌘L，撤销连接后可以继续输入。锁定时仍在组字的查询保持隔离。
+Press ⌃⌘L to disable connections from a navigation panel. You can keep typing in the editor. Late input from a dismissed query stays separate.
+
+- 第七轮整体审查指出导航焦点可能停留在已关闭面板，命令锁定路径还可能留下展开的引用。修订前，查询界面锁定后焦点断言失败，命令锁定清理检查失败。
+- 修订后，五种入口均通过带有效授权的快捷键测试，分别检查停止交付、正文未变、编辑焦点和下一次输入。命令锁定清理引用，组字和延迟回调回归通过。桌面 244 通过、1 忽略，上一版本重开 v3 和 v4 合成副本通过。
