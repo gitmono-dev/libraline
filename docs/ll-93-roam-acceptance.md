@@ -173,3 +173,194 @@ In an ordinary page, put the caret on a named parent and choose Mark as template
 
 - Locked offline synthetic tests in isolated HOME. 228 desktop tests passed with one ignored. template_session_v3 checked name search, rejection inside the definition, two independent copies, styled text, internal and external targets, undo, redo, editing the first copy, stale source rejection and redb reopen. Ten editor tests passed including template_boundaries and template_revalidates_and_nests. They cover 100 descendants and 64 KiB of text, deeper levels, invalid content, protected rows and removed targets.
 - The previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-92 and rebuild to remove the commands. Inserted blocks remain ordinary document content.
+
+## LL-93 · 验收候选 B
+
+范围为 macOS 本地写作与导航。下列数据来自本轮隔离合成库，不能推断真人节省时间，也不能作为第五阶段真实仓接入的证据。按后续要求，B 界面只用英文，保留中文正文、搜索和输入法。左下角品牌字样、编辑区常驻状态说明、顶栏 Pages 与 Calendar 已移除。页面列表、日期跳转、保存告警和锁定入口保留。两种界面语言的测试结果仅适用于 A。
+
+- English. Open Daily Notes, use ⌘F to find a block and ⌘, to return. Shift-click a reference for a second pane. For a read-only view choose Preview reference from ⌘/. To leave Focus mode, close popovers and press Esc.
+- 中文操作。打开 Daily Notes 后用 ⌘F 查找块，⌘, 返回。按住 Shift 点引用可在另一栏打开。只读预览从 ⌘/ 选择 Preview reference，专注写作时先收起浮层再按 Esc 退出。
+
+### 冻结与复查
+
+产品提交 `79ca041dcda11577c012bbffdb281f74d6760d879da068935c01024a7e34a95e`。交接只改文档。LL-75 到 LL-92 和英文专项共 19 份独立审查输入及两路原始结论摘要见库外 receipts.json，完整提交逐一对应。逐卡操作、可撤销范围和退回上版的结果见上文。基线及计时定义见 [LL-75](ll-75-roam-baseline.md)。
+
+| B 的 SHA-256 对象 | 摘要 |
+| --- | --- |
+| sources，102 个 Rust 与 Cargo 文件 | d99819531c58c59e0b9873d3de25e11c3d6bfeaedab6d4d26642d96b980d50bd |
+| full，150 个文件，沿用 A 的范围 | 15f472d1ec7941d2d6e79601f162cb32eb322e52b08e0d074a6ae8efb033a1f4 |
+| Cargo.lock | aeb2bdda326d1cc9750961cf262e95ff06cd643ddcdc529f0d16916780134ae9 |
+| 普通 Release，与安装版逐字节一致 | 1bfcd679e0cc318a0caaf15eff1d06ca50a7acd5edb347ddce0d22412d188de7 |
+| 统一实机测量 Release | 11d49e9e192cdbe23c1fd6147bab8381b1969ceec7f606b4252aca7fe20acd02 |
+| 两包 libraline-mcp | 96baa1a7a1dcd5efd2a210139671e2d10b73cf3e9ab52c3366a75562c6dc491e |
+| seed-hashes，含 A 的独立 depth=60 种子 | e9ee000e49410ddb6533d0c9306706852ed467d9a8b6e3831b13626355248ac5 |
+| receipts.json | c145d0dd1e6908499220eb1d0af8d8337610076c513ca62777e9817042d9c429 |
+
+本机归档 ll-writing.GWd1Vda3/b97。macOS 27.2.1 (26B131)，Apple M4 Max，Retina 2×。两包均在独立副本用 `sh crates/libraline-desktop/package-mac.sh release` 构建并以 codesign 严格校验。普通安装包未用于计时。复查时在 frozen 中执行 `shasum -a 256 -c ../full`，在归档根核对 seed-hashes。相对 A 的锁文件仅移除桌面直接依赖 sys-locale，探针删掉已移除的语言初始化调用，位于开始计时前。Metal 回调、滚动填充核验、时间边界和样本沿用 A。每次启动复核种子并复制到全新 HOME，禁止联网与访问项目、真实工作区和用户文稿。系统时间未改。微信输入法与按键只作用于本轮隔离测量包。
+
+- 两个包的标识都是 dev.gitmono.libraline，ad hoc 签名，无 Team ID。普通及测量包的 CandidateCDHashFull 分别为 `b1a3a2eefe4ecf78427c104dbf380d2ab05b590bbe7c38a04417952849f64ad9`、`4a120dc060bb3d7c1753aa3ad794c505a0397c141fd662e890b553e69cd2ef52`。AppKit 实查未列 Inter，系统字体 .AppleSystemUIFont，另有 PingFangSC-Regular、Menlo-Regular。A 的公式字体资源清单 saved-font-hashes 摘要为 `588605a65247500159cbcf61411050fc316ead780c27216fdf66b4bb57068a43`，已复核。
+- probe-index 为 `289da3f9e4854ea88c204a4f2da432813a7391c0099b4098bf1a17841ea085ad`。逐文件对比 A，只有 probe/run 移除计时前的语言加载，probe/build 另加 touch 刷新两个源文件的编译时间戳。测量代码在全套 B 采集前固定。签名包身份以可执行文件摘要为准。
+- helpers93 为 `6b29f9aae0086b14d90f831cb0f6b6c8a2d5cae68e2ad9ddcc11ebab9da13713`。库外追加断言与产品测试分别统计，不能直接在仓库按下列新增名称筛选。每项从干净副本重建，隔离 HOME，离线锁定依赖。先在归档根按 SHA-256 逐项核验 helpers93 和 probe-index。
+- reopenB 在服务层 policy/tests.rs 末尾加 read.rs、verifyClosed.rs、saved-depth.rs，分别运行 writing_check_keys、writing_verify_closed_views、writing_depth_check。桌面 tests.rs 追加 dates.rs 与 saved-history.rs 后过滤 writing_，从 229 增至 232 个测试，8 通过、224 被过滤。edge-run 在独立副本仅加 edges93.rs，aliases-run 由 aliases.py 生成 aliases.rs、overview93.rs、query93.rs 并分别追加到桌面 tests.rs、ui/overview.rs、核心 graph.rs。日志见 logs/edges222、logs/alias93。
+- pair-extra.rs 追加到服务层 policy/tests.rs，W75 指向内含 frozen 的合成目录，w75_closed_pair 写出 pairs 下的关闭副本。writing_reopen_closed_pair 从 PAIR 读副本，B 检查 A 时含终止授权断言。回退则用 saved-rollback.rs 单独追加到 A 与 LL-92，读取 B 的 check/pairs。均为测试副本，未加入签名程序或 V5 根测试计数。
+
+### V1 布局与视觉
+
+按窗口内容区量，截图扣掉标题栏 64 个物理像素，再除以 2。五种宽度下逐一保留日记、普通页、查找、命令、设置和分栏原图。复查像素用 pixelsB.py。布局常量与实际文字墨迹分开记录。
+
+- 顶栏 45，标题 36/45，正文 14/21。普通页和日记标题框从 y=81 开始，首行 y=158，标题墨迹从 y=90 开始。1150、1745 宽的根圆点中心 x 分别为 329.5、627，左栏 225，正文宽 716，居中误差 0。680、727、728 单栏根圆点 x=42，首字墨迹在其右 13.5。727 分栏只见活动栏，728 分栏的两组圆点左缘墨迹从 x=17.5、386 开始，布局宽 360+8+360，窄栏内距 20。
+- geometry 截图中四级圆点中心从 (329.5,168.5) 到 (410.5,252.5)，相邻缩进 27、节距 28。bullet_hit_and_keyboard 在 GPUI 中右击中心及上下左右偏 5 均打开同一菜单，偏右 14 的首字未打开。画布、正文、左栏、圆点使用 #FFFFFF、#202B33、#182026、#394B59，色彩配置下左栏、圆点像素为 #1A2025、#3D4B58。字体沿用 A 的回退环境，代码用 Menlo。
+- 命令框 y=183 至 481，400×298，距行底 4，首行选区 390×32。1150 打开菜单、悬停及开关查找后，标题和圆点像素区域相同。选中色 #D6DADE，悬停 #E9EDF0。键盘测试 F6、Tab、Shift+Tab、Esc、查找、命令与设置均已留图。系统输入源切换徽标可短暂覆盖局部内容。
+
+| 手册 | 边框与阴影 | 留白与层级 | 保留的差异 |
+| --- | --- | --- | --- |
+| 02 | 顶栏胶囊下有浅边白色浮层及外阴影 | 覆盖在正文上，标题和块保留 | 单独的输入行和 Esc，标题先于块结果，不含云端预览 |
+| 16 | 细边、白底和投影，灰色选中行 | 列表靠光标，边缘内留 5 点，右列显示快捷键 | 前三项为 TODO、页面引用、块引用，后续只列本地命令 |
+| 32 | 深色双栏和遮罩，输入框描边 | 左列分类，右侧内容与底部操作分层 | 仅 Preferences 与 Hotkeys，保留图名确认，不提供账户或云端同步设置 |
+
+补充实机见 B-hit 系列。在 1150 内容区首块中心及上下左右偏 5 点分别右击，五次均见菜单，无法折叠的单块显示 Collapse · No children。右偏 14 点未打开菜单。728 的 B-sideA、B-sideB、B-findSplit 与 B-back 显示命令和查找边框在活动栏内，另一栏保持原位。680 编辑长标题，在输入 64 个 a 后，⌘←、⌘→、b 可见最后一行只露出局部，与 A 同类。B-title-scroll 向下、向上、再向下滚动，分别可见完整尾行、首行和完整尾行。滚动可达，自动跟随光标仍有裁切，保留为已知缺陷。
+
+- 命中边界由 ui/block_menu.rs 的两个绝对偏差分别不超过 6.5 决定。库外 GPUI 补测 extra93_edges 核对 x、y 各取 −6.5、0、6.5 的九个组合全部命中，四向偏 6.6 均不命中。extra93_dock 在普通页 680×450 的第九行测到行中心 y=392.5，菜单 y=158～378，选择上侧。在 680×222，正文两侧剩余空间都放不下一行，列表停靠在 y=176～218，按七次下键后第八行 y=186～218 完整可见。见 logs/edges222。另测从日记进入正文后窗口为 187、210 高的场景。130 高的模拟窗口无可定位行，未取得菜单数据，保留在 interrupted，不作为通过依据。
+- 长标签规则由 ui.rs 的命令行渲染代码核对。可用宽度低于 56 加名称字符数乘 8 加快捷键字符数乘 7 时不显示快捷键。名称容器允许缩至零并截断，keyboard 使用完整名称。按字符数估算，不能保证每种字形的像素宽度，未做 VoiceOver 朗读验证。
+
+shared_writing_toolbar 在五个宽度对日记和普通页各切换三轮，搜索胶囊位置一致。B-728-en-split 只见一排顶栏。非颜色提示包括锁定与禁用的文字说明、当前项的图标、未保存时的 Unsaved 和空标题错误文字。实际操作可在 Graphs and Settings 点击 Hotkeys，或在该弹窗内用 ⌘F，ui.rs 的设置分支会调 ShortcutTab(true)。
+
+### V2 输入、焦点与回退
+
+- 五种窗口各三轮。普通页 Harbour 首块开头，⌘R、Esc 取消改名，/、h2、回车应用二级标题，再 ⌘F、alpha、回车、⌘, 返回。按组合键、连续文本、点击、滚动段各一次计，最差分别为 2、3、4 步，均等于 A。1150 加测 ⌘D、⌘J、⌘W，三轮恢复原栏。逐轮断言分别见 logs/checkB 和 checkB.py。728 第一组第 2 轮退出时日志仅收到 9/14 个 KEY，原因未确定。原组三轮均保留于 interrupted。随后在相同包和种子上完整重测三轮，逐轮都是 14/14。按键计数不是人类计时。
+- 1150 各三次鼠标与键盘操作。普通页输入标题 a，连续点正文两次只提交一个新修订。日记空日首字 b 后点击历史日，另从历史日进入并输入 a。普通页通过 `((log` 选择一个块引用，⌘/ → Preview reference，每轮均从 r7 进入只读视图，Esc 返回 r7，恢复正文焦点。搜索 bay 在正文上方显示 Create page。分组原图见 B-click、B-preview、B-v2。独立打开 / 后点击窗口内 (410,236) 与 (410,492)，首末完整行都关闭菜单，r1→r2，原图为任务与提案样式。
+- 微信拼音在正文、标题、搜索、命令、空日分别输入 nihao，每组取消与确认各自从新副本开始。10 次均有组字和候选窗，注入跨日与过期修订均记录 `INJECT true Err(Stale)`，焦点未被抢走。取消零个「你好」，确认恰好一个，标题、搜索、命令只改相应字段。搜索取消另有两次、命令确认另有一次未出现候选，保留于 interrupted。不能保证刚切换输入源即能组字。
+- 单独跟随检查 B-follow-0，正文首尾各输入取消一次，测试窗口 (351,224,1150,792)，候选窗 (694,442,484,30) 移到 (799,442,484,30)，顶缘位于首行下方，正文仍为 r1。标题、查找、命令、空日各自的候选窗左上角为 (681,390)、(969,345)、(705,444)、(694,445)，只读取两类窗口的几何。
+- 确认命令检索词后按 Esc、⌘Z、⇧⌘Z、⌘/。q0 从首行加 b 再左移打开菜单，字段一个「你好」，正文零，r2。撤销回到 r3 原文，重做 r4 恢复 b，重开菜单检索词为空。history 在 b 后输入 / 是字面输入，menuHistory 未有正文历史，两组都不作该断言的依据。
+- 680 的 depth60 从第 0 块向下移动 60 次，End、b，屏幕可见 Depth 43 至 Depth 60b。混合库的深度只有 59，在首块按 ⌘↓ 后输入 b 仍改首块，不能代替上述用例。连续 110 个 a 后左移插入 b，长词换行。B-extra-ime-en 是组字，B-extra-error-en 为空标题确认时显示错误，B-extra-overflow-en 与 end、start、title 为长标题边界。
+
+
+实机退出后，writing_check_keys 重开副本逐字核对普通与混合两组各 100 个字符及原首块余文，均为 r101，长词为 r112。writing_verify_closed_views 核对 61 个块的全文与深度、q0 的 r4 正文、64 个 a 加 b 的 r2 标题、三次点击改名的标题与原首块，以及三次预览返回后均为 r7 单块单引用。截图与落盘结果分别核对。
+
+**输入源切换补查**　同一隔离包、初始工作区和窗口尺寸，分别在空字段与先填入 abc 后输入 nihao。每处三次，切换后延长至三个 350 ms 等待段。每次查看组字标志、候选窗并截取测试窗口，再在搜索及标题按 Esc，在命令按空格。日志为 logs/fields、logs/FF-*。以下横坐标、纵坐标使用屏幕逻辑点，比较相同窗口原点的独立副本，非拖动中的连续轨迹。
+
+| 输入位置 | 无前缀时左上角 | abc 后左上角 | abc 后编辑行深色墨迹最下点 | 有组字和候选的次数 |
+| --- | --- | --- | --- | --- |
+| 搜索 | 969,345 | 994,345 | 338 | 3/3 |
+| 命令 | 705,444（来自 B-ime-menu-space） | 730,443 | 437 | 1/3 |
+| 标题 | 681,390 | 742,395 | 381.5 | 2/3 |
+
+有效组字的位置变化与前缀宽度一致，候选窗在文字下方。命令 FF-menu-0 和 FF-menu-2、标题 FF-title-1 的截图显示普通拉丁字母 nihao，输入源标识仍为微信拼音，但没有任何组字帧或候选窗。与此前三次异常相同，bench.rs 在组字帧才发出 INJECT，这六次均未发出。因此原 13 次中有 10 次、补查 9 次中有 6 次可检验中文组字，未进入组字的样本没有计作取消或确认成功。无法单靠输入源标识判定微信内部中英文模式，尚未定位间歇直输的原因。已进入组字的样本未观察到丢字或重复确认。
+
+### V3 关系
+
+每组使用独立的合成数据。下表使用候选自带的核心和 GPUI 测试，精确日期与下方别名、撤销后重开追加断言使用库外副本，实机截图只补充观察。字母是固定输入中的角色，测试断言用本次创建的实际文档与块 ID。
+
+| 复核入口 | 实测结果 |
+| --- | --- |
+| linked_sources_v3、mention_one_at_a_time | 站点链接来源 a、b，a 的重复链接不增来源数。仅 c 未链接。确认后增至 a、b、c，撤销恢复。另测失效范围、样式和 URL 排除。 |
+| filter_paths_v3、filter_page_click_v3、query_pages_v3、query_pages_temporary | P 与 Q 命中 a、c，b 作路径上下文。排除 P 剩 d、e。Q 或 R 得 a、c、d，P 排除 Q 得 b，P 且 (Q 或 R) 得 a、c，P 与 R 交集空。独立变体加 f，分组查询增 f，P 与 Q 不变。 |
+| local_graph_v3_and_limits、local_graph_navigation | A 入 1 为 A、C、J，排除日记后 A、C。出 2 为 A、B、C。双中心零深度为 A、K。稠密图保留至多 500 节点与 2000 边。 |
+| preview_block_v3、preview_block_limit、template_session_v3 | [p,t]、[g,p,t]、[t]，最后只见望远镜。另测兄弟互引、深层祖先回指、空范围和截断。两次模板副本分别由 v1 指 u1、v2 指 u2，均保持对 w 的外引用。修改 u1 不动定义与第二份，撤销重做及重开后复查。 |
+| insert_date_relative、insert_date_picker、insert_date_cancel_saved_target | 本地 2027-01-01 的相对日为 2026-12-31、2027-01-01、2027-01-02。取消不写链接，已确认保存的目标可以保留。另测过期响应。writing_dates_exact_ids 逐项匹配日期与目标文档 ID，含 2028-02-28 加一日为 2028-02-29。四个独立副本均先试无效的 2027-02-29，文档 ID 列表和原文不变。 |
+
+paired_reference_returns、paired_reference_same_document、paired_reference_daily 覆盖旁览进退。stale_search_does_not_follow_same_text、workspace_switch_search_and_dirty_cancel、cross_lock_preserves_marked_text_and_dirty_source_blocks_delivery、daily_links_flags_lock 分别复核旧结果、换库、锁定和旧权限。不得用新建同名内容顶替失效 ID。
+
+本轮独立副本 ID 对照保存在 logs/alias93，摘要 `c69874c54bfc69627c874940bb8a5a9db765f715eb8be760c2928526ddcf4671`。补测复用已有测试，增加输出别名与撤销后重开断言。实测核心 1 个和桌面 7 个，零失败。每行是同一副本内部的映射，重新建库时核对角色与关系，勿跨库套用随机 ID。
+
+```text
+ core 1 BBBBBBBBBBBB
+ core 2 CCCCCCCCCCCC
+ core 3 DDDDDDDDDDDD
+ core 4 EEEEEEEEEEEE
+ core 5 FFFFFFFFFFFF
+ core 6 GGGGGGGGGGGG
+ core 7 HHHHHHHHHHHH
+ core 8 IIIIIIIIIIII
+ core 9 JJJJJJJJJJJJ
+ core 10 KKKKKKKKKKKK
+ linked_sources_v3 page=DrrOiN3WAW_x a=NtG-TQdmw-72 b=aNK9JDXDiWcP c=xheJkysnZz1x
+ linked_sources_v3 Station page=Qnuvvwa8oQCS wind=jqWA7m8vPwY3
+ mention_one_at_a_time page=FLaF0LQb9Lne a=eqXqDyeQ_ldW b=lYvvdLK2pBFT c=R_WNEvEJK_SV
+ mention_one_at_a_time Station page=hp1SN8uJ2EsJ wind=lQy2oamnda1T
+ preview_block_v3 page=NrVehA5RNc46 g=BVnZmmgK2zMp p=0-hxQimQFa24 t=lcy-nzCSPm2Z
+ preview_block_v3 Notes page=Y9aWEo5PJlF3 ref=L5FsNrpGDbg5
+ query_pages_temporary page=Oh6kLcudG47w a=viUKdNrlXmX_ b=0Bi8VmEQlK87 c=L8Xb07Czg5zm d=DookAbb3_KXk e=62HO0253I3nz
+ pages P=4tCijXIjbiWs Q=sb7wbopbuflJ R=CiTXKA9k3z6L
+ template_session_v3 page=NSZI49rZnlcc root=EcosSKwpLg54 u=2uvyIpG6kwp0 v=IIXB3BY-uOEu w=dWqb4NRCmL5d u1=bqDwjfnuOf_U v1=FTCY5uiZVbSX u2=Q7ckMOGb7RPo v2=C3OP7JRfDq6R
+ undo page=VtPaqCdHJcfs a=ZRsIGN-_9f7x b=3hWHA9MvQtZs c=UDAYIDNlY-Ju
+ undo Station page=Qu-MfTQtEsub wind=HA0bXGjRkFq_
+ graph A=AAAAAAAAAAAA B=BAAAAAAAAAAA C=CAAAAAAAAAAA J=DAAAAAAAAAAA K=EAAAAAAAAAAA
+2027-01-01 -1 2026-12-31 = 9r-03X7a21T2
+2027-01-01 +0 2027-01-01 = gzYMM4xDUBs3
+2027-01-01 +1 2027-01-02 = UamMH9-cpdS2
+2028-02-28 +1 2028-02-29 = 1w3KdvD0P11U
+```
+
+核心查询 1～10 依次为 P、Q、R、手册、a、b、c、d、e、变体 f。mention_one_at_a_time 转换并撤销后重试，保存再关闭，重开时逐块匹配转换结果。另一个 alias93_undo_reopen 副本在撤销后直接保存并关闭，按 ID 取回手册与站点，两个块列表都与转换前完全一致。
+
+### V4 持久、边界与回退
+
+- 断网沙箱内用 B 的 w75_closed_pair 新建 v3 和 v4，分别关闭并复制。使用 A 的服务层与 writing_reopen_closed_pair 重开，逐项比对原生恢复快照和重导出字节。覆盖文档及块 ID、修订、顺序、深度、中英文、emoji、强调、任务、引用和图片。v3 的规范备份 SHA-256 为 `9816d394119a07c2bc829d3b679f83723a7e946c75845c8df2105aa58349bcb9`，v4 为 `750daca00d4dc0a838cdd5fbce5e69b90783e1a1570ae11dede9c9b8b3edf1f7`。两次重开均一致。反向另由 B 打开 A 的关闭副本，两个版本各有一项已终止授权，交付均被拒绝。原生备份和授权历史分开核对。
+- logs/fault 中 disk_inflight_timeout 在 r7 写入期间追加至 r10，重试只留下最新正文。disk_reconnect_after_full_disk 对 r3→r5 注入 ENOSPC，退出被阻止，继续输入至 r7 后重试，重新读取只有一个文档且等于 r7。process_boundaries 覆盖另一个进程占用，denied_and_full_disk 覆盖目录拒绝及磁盘满。失败时保持会话，等待重试回执再退出或换库。
+- Markdown 适用于阅读与交换。块身份与修订、原生引用目标、样式与特殊块语义、附件原件、任务排期、来源证据及授权历史不能依赖 Markdown 完整恢复。仅对原生内容备份做往返断言，恢复后须单独核对权限。回退时保留已确认的笔记，关闭后复制验证，绝不把旧库写回覆盖新内容。
+
+- LL-93 仅更新交接文档，回退为 LL-92 文档即可。另用 LL-92 的 writing_reopen_closed_pair 重开上述 B 的两个关闭副本，快照和重导出摘要均相同，锁定后未交付，见 logs/LL92-reopen-B。实机测试进程退出，恢复微信拼音，保留只读种子和关闭快照。
+
+### 验收范围
+
+V1 的指定尺寸和命中、V2 的操作与有效组字样本、V3 的关系断言、V4 的持久与回退均达到本轮规定的核对项。切换输入源后间歇直输、长标题自动跟随裁切及超长重名模板的区分问题保留为局限。V5 开库按用户批准的同场口径通过，原对照的失败项完整列在下表。逐卡与整体审查结论由独立审查记录给出。
+
+### V5 性能和回归
+
+临时 HOME，锁定依赖，`cargo fmt --all --check` 通过，`cargo test --locked --offline` 合计 423 通过、7 忽略（排除有过滤的子进程重复结果）。另跑 `cargo test --locked --offline -p libraline-desktop`，228 通过、1 忽略。两套均零失败。忽略项包括独立的真实仓、外部程序和物理桥接试验，不作为本轮验证结果。
+
+打开耗时单位为毫秒。1150×760。各自一次预热后三轮，从 open_for 前直至挂载且已确认焦点的首帧编码。A 的中位数固定为 LL-75 表中值。上限为每个比值 1.25。稀疏、千块、混合三库的冷开及稀疏、混合两库的复开超预算。原始门槛未通过。
+
+| 样本 | 冷开三轮 | 中位 | B/A | 同进程复开三轮 | 中位 | B/A |
+| --- | --- | --- | --- | --- | --- | --- |
+| dense | 351.556 / 331.689 / 323.835 | 331.689 | 1.142 | 326.791 / 361.949 / 322.786 | 326.791 | 1.211 |
+| sparse | 110.289 / 113.81 / 120.368 | 113.81 | 1.473 | 166.444 / 141.028 / 161.423 | 161.423 | 1.811 |
+| long | 134.97 / 132.319 / 131.382 | 132.319 | 1.330 | 192.739 / 158.851 / 148.34 | 158.851 | 1.204 |
+| mix | 115.055 / 119.917 / 115.253 | 115.253 | 1.464 | 146.364 / 166.028 / 128.294 | 146.364 | 1.761 |
+
+#### 同场重放与诊断
+
+原始固定值比较中有 5 项失败。为排查时间差异，2027-01-01 22:20–22:22（UTC+7）再次使用 LL-75 的 A 原包和本轮 B 原包。每次独立启动校验签名、可执行文件完整摘要、相同种子及还原副本字节，使用新 HOME，窗口与计时边界不变。冷开按 AB、BA、AB、BA 顺序，首对预热。复开先 A 后 B，各在自己的进程内先预热再测三轮。下表以毫秒计，见 diagnose.py 与 logs/diagnostic*。两轮独立列出，不混合样本。相同 A 包本轮也有耗时变化，无法据此确定具体环境因素。
+
+| 样本 | 项目 | A 三轮 | A 中位 | B 三轮 | B 中位 | B/A |
+| --- | --- | --- | --- | --- | --- | --- |
+| mix | 冷开 | 121.803 / 121.906 / 119.131 | 121.803 | 113.526 / 126.842 / 120.036 | 120.036 | 0.985 |
+| mix | 复开 | 155.982 / 158.519 / 153.599 | 155.982 | 148.059 / 161.849 / 132.881 | 148.059 | 0.949 |
+| sparse | 冷开 | 112.182 / 121.235 / 118.723 | 118.723 | 124.27 / 124.132 / 121.771 | 124.132 | 1.046 |
+| sparse | 复开 | 137.446 / 122.751 / 139.212 | 137.446 | 154.196 / 130.742 / 151.974 | 151.974 | 1.106 |
+| long | 冷开 | 139.426 / 131.843 / 144.612 | 139.426 | 131.185 / 131.33 / 140.548 | 131.33 | 0.942 |
+| long | 复开 | 188.786 / 131.527 / 199.67 | 188.786 | 198.884 / 172.634 / 194.03 | 194.03 | 1.028 |
+| dense | 冷开 | 346.331 / 317.566 / 345.295 | 345.295 | 331.982 / 335.023 / 323.798 | 331.982 | 0.961 |
+| dense | 复开 | 330.591 / 360.274 / 329.463 | 330.591 | 344.846 / 359.695 / 335.203 | 344.846 | 1.043 |
+
+2027-01-01 用户明确批准“允许，采用同场 A/B 并保留原失败记录”。仅对开库时间改用本轮同场 A/B 比值。原 LL-75 数值对照有 5 项超标，保留为原始失败记录。按新口径逐项核对，同场 8 项为 0.942～1.106，全部不超过 1.25。固定的 A 和 B 可执行文件、计时方法、窗口、种子和阈值均未改变。按键仍对比 LL-75 固定数值，滚动仍按原逐轮门槛。
+
+另在临时源码副本中对 checked_open 分段计时，脚本首次直接复制只读权限导致拒绝访问，保留于 interrupted/trace-readonly。仅为新副本设置 0600 并复核字节后，预热一次再跑三次。连续库 open_for 中位 270.118 ms，其中校验副本与主库的元数据检查及索引重建段中位分别为 77.977 和 80.726 ms。混合库对应值为 96.202、12.671、15.320 ms。各段独立统计，未计入 V5，不改产品校验或持久化逻辑。复核见 logs/trace 与 analysistrace.py。
+
+#### 滚动和输入
+
+每个尺寸与样本单独预热，再做三轮，每轮 400 步。表内依次为去重后的非零呈现帧数、相邻帧最近秩 p95 毫秒、停滚填充上界毫秒、回顶第 2→10 次挂载数。用 audit.py 逐轮核对稳定窗、各可见正文和回顶位置。原始记录见 logs/metrics、logs/results。
+
+| 样本 | 宽度 | 第 1 轮 | 第 2 轮 | 第 3 轮 |
+| --- | --- | --- | --- | --- |
+| dense | 1150 | 400/8.333/149.899/5→5 | 400/8.333/149.916/5→5 | 400/8.333/149.899/5→5 |
+| dense | 680 | 399/8.333/149.885/5→5 | 400/8.333/149.883/5→5 | 400/8.333/149.875/5→5 |
+| dense | 1745 | 400/8.333/149.912/7→7 | 400/8.333/149.902/7→7 | 400/8.333/149.898/7→7 |
+| sparse | 1150 | 400/8.333/149.905/5→5 | 400/8.333/149.903/5→5 | 400/8.333/149.902/5→5 |
+| sparse | 680 | 400/8.333/149.886/5→5 | 400/8.333/149.905/5→5 | 400/8.333/149.88/5→5 |
+| sparse | 1745 | 400/8.333/149.894/7→7 | 400/8.333/149.919/7→7 | 400/8.333/149.906/7→7 |
+| long | 1150 | 400/8.333/149.886/3→3 | 400/8.333/149.895/3→3 | 400/8.333/149.918/3→3 |
+| long | 680 | 400/8.333/149.89/3→3 | 400/8.333/149.912/3→3 | 400/8.333/149.903/3→3 |
+| long | 1745 | 400/8.333/149.898/3→3 | 399/8.333/149.892/3→3 | 400/8.333/149.911/3→3 |
+| mix | 1150 | 400/8.333/149.899/2→2 | 400/8.333/149.893/2→2 | 400/8.333/149.865/2→2 |
+| mix | 680 | 400/8.333/149.903/2→2 | 400/8.333/149.761/2→2 | 400/8.333/149.774/2→2 |
+| mix | 1745 | 400/8.333/149.76/2→2 | 400/8.333/149.915/2→2 | 400/8.333/149.777/2→2 |
+
+普通与混合各 100 键，按顺序键入十遍 abcdefghij。按 present.py 逐键关联 KEY、对应正文修订及下一键前第一个非零 Metal 呈现，要求 100 个不同呈现时间。p95 分别为 51.323 与 51.189 ms，相对 A 的 49.098 与 49.083 ms 分别为 1.045 和 1.043 倍，均未超过 1.25 倍。
+
+### 差异和后续
+
+当前只含本地工作区、手动链接一条提及、临时查询、只读单层引用预览和同页会话模板。没有云端托管、多人同步、持久查询、可编辑嵌入、跨库模板或浏览器账户设置。付费、发布、扩展与 Desk 不在本轮范围内。重名超长模板的 ID 后缀可能被截断，建议用不同的名称前缀。按名称搜索时 ASCII 忽略大小写，其余字符原样匹配。
+
+原始合成截图清单 images 共 110 张，SHA-256 `81317645437a12778a5392a895a21668dfd55faf1fdfeb5223db6924a047b3fc`。日志、关闭副本和失败尝试清单 run-index 为 `843ae7d6d7f620cb7a6dd7e15d0ab96bab771c8eb5bfae6d31c0383924dab952`。两份清单均在归档根用 `shasum -a 256 -c` 复核。
