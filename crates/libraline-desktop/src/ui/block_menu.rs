@@ -43,7 +43,7 @@ impl Menu {
                 self.children.then_some(Op::Fold),
             ),
             ("Copy block reference", Some(Op::CopyRef)),
-            ("Toggle task", Some(Op::Task)),
+            ("Toggle task", Some(Op::Toggle)),
             ("Heading 1", Some(Op::Style(Format::H1))),
             ("Heading 2", Some(Op::Style(Format::H2))),
             ("Heading 3", Some(Op::Style(Format::H3))),
@@ -320,6 +320,19 @@ impl Desktop {
         let Ok(v) = session.view(id) else {
             return;
         };
+        // Only convert non-tasks. Cycling a completed task to a paragraph
+        // would also drop its schedule on save.
+        let action = if matches!(action, Op::Toggle) {
+            let Ok(block) = session.doc().block(menu.block) else {
+                return;
+            };
+            match block.content.kind {
+                Kind::Task { .. } => Op::Toggle,
+                _ => Op::Task,
+            }
+        } else {
+            action
+        };
         let (scroll, folded, day) = (
             v.scroll,
             v.folded.clone(),
@@ -383,6 +396,12 @@ impl Desktop {
             .is_err()
         {
             return;
+        }
+        if self.daily.current.is_some() {
+            // The validated, visible bullet is now the caret target.
+            let flow = self.daily.flow.get_mut();
+            flow.reading = false;
+            flow.hidden = false;
         }
         self.sync(cx);
         self.act(action, w, cx);

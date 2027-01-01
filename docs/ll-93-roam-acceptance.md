@@ -532,3 +532,12 @@ After copying a block reference or saving a template, open Find or the command m
 
 - copied_reference_keeps_editor_in_place 在原实现复现查找打开后正文上移 22.5 px。调整后在 680 和 1150 px 下核对提示出现、打开查找或命令菜单、取消时的标题、块圆点、搜索框位置和文档快照。另查草稿保留告警不进入顶栏成功提示。
 - 根测试 433 通过、7 忽略，桌面测试 238 通过、1 忽略。用上一卡 LL-80 版本重开上轮关闭的 v3、v4 副本并核对快照、备份、任务和授权。上文实机数据仍仅对应原测量包。
+
+## LL-80 · 切换已计划任务与日记可见行
+
+块菜单 Toggle task 在非任务块上创建任务。已有任务只切换完成状态，日期随任务保留。滚动到其他日记后，可对当前可见圆点操作。
+Use Toggle task on a bullet to create a task or switch its completion state. A scheduled task keeps its date. After scrolling, use the menu on a visible bullet.
+
+- 第四轮复审的日期丢失已复现。原块菜单在已完成任务上再次切换，会转为普通段落。保存、撤销、再保存并重开后，2028-02-29 的计划日期丢失。修订后测了新建、计划、完成、重开任务、撤销、持久化后重新读取日期映射与完整块。原有显式类型转换与普通段落的日期清理语义不变。
+- 另复现原光标在视区外时历史日菜单被拒绝。现在目标可见且选区定位成功后，使用新目标的编辑状态。测试滚动后右击昨天圆点，核对目标确实成为任务，今天的内容不变。
+- 桌面测试 240 通过、1 忽略。a25f4b14 重开 v3、v4 副本通过。实机验收仍待同包重测。

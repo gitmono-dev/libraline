@@ -10353,3 +10353,91 @@ fn copied_reference_keeps_editor_in_place(cx: &mut TestAppContext) {
         assert!(v.debug_bounds("toolbar-notice").is_none());
     }
 }
+
+#[gpui::test]
+fn bullet_toggle_preserves_schedule_after_undo(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.title(cx, "Task toggle");
+    f.input(cx, "source");
+    let menu = |cx: &mut TestAppContext| {
+        f.keys(cx, "shift-f10 down down enter cmd-s");
+        f.settle(cx);
+    };
+    menu(cx);
+    let initial = f.doc(cx);
+    let key = (initial.id, initial.blocks[0].id);
+    let day = "2028-02-29".parse::<chrono::NaiveDate>().unwrap();
+    assert_eq!(initial.blocks[0].content.kind, Kind::Task { done: false });
+    f.op(cx, Op::Schedule);
+    f.input(cx, &day.to_string());
+    f.keys(cx, "enter");
+    menu(cx);
+    let done = f.doc(cx);
+    assert_eq!(done.blocks[0].content.kind, Kind::Task { done: true });
+    let date = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.disk
+                .store
+                .as_ref()
+                .unwrap()
+                .history(None)
+                .unwrap()
+                .access
+                .dates
+                .get(&key)
+                .copied()
+        })
+    };
+    assert_eq!(date(cx), Some(day));
+    menu(cx);
+    let toggled = f.doc(cx);
+    let after = date(cx);
+    f.keys(cx, "cmd-z cmd-s");
+    f.settle(cx);
+    assert_eq!(f.doc(cx).blocks, done.blocks);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let store = libraline_service::NoteService::open(dir.path()).unwrap();
+    assert_eq!(
+        store.snapshot().unwrap().docs[&initial.id].blocks,
+        done.blocks
+    );
+    assert_eq!(
+        store.history(None).unwrap().access.dates.get(&key),
+        Some(&day)
+    );
+    assert_eq!(after, Some(day));
+    assert_eq!(toggled.blocks, initial.blocks);
+}
+
+#[gpui::test]
+fn bullet_visible_day_replaces_hidden_caret(cx: &mut TestAppContext) {
+    let (f, _dir, day) = Fixture::stream_sample(cx, 10, 1, false);
+    let older = day - chrono::Duration::days(1);
+    let before = f.doc(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.update(cx, |h, _, c| h.scroll_days(340., c));
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
+    let b = v.debug_bounds(format!("daily-{older}").leak()).unwrap();
+    f.right_click(cx, b.origin + gpui::point(px(13.5), px(10.5)));
+    assert!(f.update(cx, |h, _, _| h.bullet_menu.is_some()));
+    f.keys(cx, "down down enter");
+    assert_eq!(f.doc(cx).title, daily::title(older));
+    assert_eq!(
+        f.doc(cx).blocks[0].content.kind,
+        Kind::Task { done: false },
+        "{}",
+        f.update(cx, |h, _, _| h.status.clone())
+    );
+    assert_eq!(
+        before,
+        f.update(cx, |h, _, _| h
+            .workspace
+            .documents()
+            .find(|d| d.id == before.id)
+            .unwrap()
+            .clone())
+    );
+}
