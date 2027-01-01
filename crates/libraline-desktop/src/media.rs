@@ -153,9 +153,19 @@ impl Desktop {
         value: String,
         cx: &mut Context<Self>,
     ) {
+        self.show_field_with_margins(source, detail, value, (8., 5.), cx);
+    }
+    pub(super) fn show_field_with_margins(
+        &mut self,
+        source: Option<Id>,
+        detail: Option<Target>,
+        value: String,
+        margins: (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
         let mut doc = Document::new();
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
-        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(8., 5.);
+        doc.config.fill_margins_pt = gpui_rich::model::style::Edges::xy(margins.0, margins.1);
         let mut body = InlineContent::empty();
         body.push_text(&value, InlineStyle::default());
         let local = doc.add_paragraph(body, Default::default());
@@ -171,6 +181,9 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            overview: None,
+            switcher: None,
+            settings: false,
             excerpt: None,
             memory: None,
             date: None,

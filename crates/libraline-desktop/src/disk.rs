@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
+    Recent(usize),
     Open,
     Create,
     Quit,
@@ -60,7 +61,30 @@ impl Desktop {
             owner.lock_access();
         }
     }
+    // Searching graphs and viewing an unchanged name have no edits to protect.
+    // A pending rename or IME composition must still be resolved explicitly.
+    fn dismiss_graphs_for_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.field else { return };
+        if f.switcher.is_none() && f.overview.is_none() && !f.settings {
+            return;
+        }
+        if f.view
+            .update(cx, |v, c| v.marked_text_range(w, c))
+            .is_some()
+        {
+            return;
+        }
+        if f.settings {
+            let blocks = f.view.read(cx).document().blocks();
+            if blocks.len() != 1 || text(&blocks[0]) != self.prefs.name {
+                return;
+            }
+        }
+        self.field = None;
+        self.focus(w, cx);
+    }
     pub fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.dismiss_graphs_for_exit(w, cx);
         if !self.blocked() && (self.dirty_tab().is_none() || self.pristine()) {
             self.shutdown_connections();
             return true;
@@ -76,8 +100,15 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action == Intent::Quit {
+            self.dismiss_graphs_for_exit(w, cx);
+        }
         if self.blocked() {
-            self.status = "请先完成输入、选择或在途保存".into();
+            self.status = if self.field.as_ref().is_some_and(|f| f.settings) {
+                "请按回车保存工作区名称，或按 Esc 取消改名后退出".into()
+            } else {
+                "请先完成输入、选择或在途保存".into()
+            };
             return;
         }
         if action != Intent::FirstSave && !discard && self.dirty_tab().is_some() && !self.pristine()
@@ -96,29 +127,44 @@ impl Desktop {
         let before = self.revisions();
         let original_tab = self.tab;
         let evidence = self.repo_evidence;
-        let choice = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                if action == Intent::Open {
-                    "打开工作区目录"
-                } else if evidence {
-                    "在此目录新建 v4 实验工作区，旧版无法打开"
-                } else {
-                    "在此目录新建工作区"
-                }
-                .into(),
-            ),
+        let recent = if let Intent::Recent(index) = action {
+            let Some((path, _)) = self.recents.entries.get(index) else {
+                self.disk.choosing = false;
+                return;
+            };
+            Some(path.clone())
+        } else {
+            None
+        };
+        let choice = recent.is_none().then(|| {
+            cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: Some(
+                    if action == Intent::Open {
+                        "打开工作区目录"
+                    } else if evidence {
+                        "在此目录新建 v4 实验工作区，旧版无法打开"
+                    } else {
+                        "在此目录新建工作区"
+                    }
+                    .into(),
+                ),
+            })
         });
         cx.spawn_in(w, async move |weak, cx| {
-            let Some(path) = choice
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .and_then(|p| p.into_iter().next())
-            else {
+            let path = if let Some(choice) = choice {
+                choice
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .flatten()
+                    .and_then(|p| p.into_iter().next())
+            } else {
+                recent
+            };
+            let Some(path) = path else {
                 let _ = weak.update(cx, |h, cx| {
                     h.disk.choosing = false;
                     cx.notify()
@@ -128,7 +174,7 @@ impl Desktop {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let store = if action == Intent::Open {
+                    let store = if matches!(action, Intent::Open | Intent::Recent(_)) {
                         Store::open_for(&path, evidence)
                     } else {
                         Store::create_for(&path, evidence)
@@ -143,6 +189,8 @@ impl Desktop {
                 } else {
                     let result = result.and_then(|(path, store)| {
                         if action == Intent::FirstSave {
+                            h.prefs = home::Preferences::load(&path);
+                            h.recents.remember(&path, &h.prefs.name);
                             h.disk.path = path;
                             h.disk.store = Some(store.into());
                             h.watch_collaboration(cx);
@@ -206,6 +254,8 @@ impl Desktop {
         self.returns.clear();
         self.prune = false;
         self.shutdown_connections();
+        self.prefs = home::Preferences::load(&path);
+        self.recents.remember(&path, &self.prefs.name);
         self.disk = Disk {
             store: Some(store.into()),
             path,

@@ -8,7 +8,25 @@ use gpui_rich::gpui::view::ViewState;
 use std::collections::BTreeMap;
 
 const BATCH: usize = 14;
-const HEADER: f32 = 96.;
+const HEADER: f32 = 113.;
+fn date_label(day: Day) -> String {
+    use chrono::Datelike;
+    let suffix = match day.day() {
+        1 | 21 | 31 => "st",
+        2 | 22 => "nd",
+        3 | 23 => "rd",
+        _ => "th",
+    };
+    format!(
+        "{} {}{}, {}",
+        day.format("%B"),
+        day.day(),
+        suffix,
+        day.year()
+    )
+}
+const HINT: &str = "Click here to start writing. Type '/' to see commands.";
+
 const TAIL: f32 = 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,10 +59,11 @@ struct Row {
     day: Day,
     doc: Option<(usize, Id)>,
     height: f32,
+    minimum: f32,
 }
 impl Row {
     fn extent(self) -> f32 {
-        HEADER + self.height + TAIL
+        (HEADER + self.height + TAIL).max(self.minimum)
     }
 }
 
@@ -186,7 +205,15 @@ impl Desktop {
             cx.notify()
         }
     }
-    fn day_rows(&self, key: Key, cx: &Context<Self>) -> Vec<Row> {
+    fn day_rows(&self, key: Key, height: f32, cx: &Context<Self>) -> Vec<Row> {
+        // Preserve a visible target on the following day in short windows.
+        let minimum = |day| {
+            if day == self.calendar.today {
+                (height - 290.).clamp(270., 597.)
+            } else {
+                270.
+            }
+        };
         let mut days: BTreeMap<Day, Row> = BTreeMap::new();
         let end = self
             .calendar
@@ -219,6 +246,7 @@ impl Desktop {
                 days.insert(
                     day,
                     Row {
+                        minimum: minimum(day),
                         day,
                         doc: None,
                         height: 80.,
@@ -235,14 +263,24 @@ impl Desktop {
             days.insert(
                 day,
                 Row {
+                    minimum: minimum(day),
                     day,
                     doc: Some((i, d.id)),
                     height: height.max(32.) + 8.,
                 },
             );
         }
-        for day in [self.calendar.today, key.1] {
+        // Give a new graph the same writing targets as a populated stream.
+        // These dates are virtual and do not enter the store or search.
+        let today = self.calendar.today;
+        let mut visible_days = vec![today, key.1];
+        if !days.keys().any(|d| *d < today) {
+            visible_days
+                .extend((1..=2).filter_map(|n| today.checked_sub_days(chrono::Days::new(n))));
+        }
+        for day in visible_days {
             days.entry(day).or_insert(Row {
+                minimum: minimum(day),
                 day,
                 doc: None,
                 height: 60.,
@@ -314,7 +352,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let rows = self.day_rows(key, cx);
+        let rows = self.day_rows(key, w.viewport_size().height.into(), cx);
         let mut f = self.daily.flow.borrow_mut();
         if f.origin.is_none() {
             f.reset(key)
@@ -401,10 +439,14 @@ impl Desktop {
             let mut conflict = false;
             let mut heading = div()
                 .absolute()
-                .top(px(y + 24.))
+                .top(px(y + 31.))
                 .left(px(inset))
                 .right(px(inset))
-                .child(appearance::title().child(daily::title(row.day)));
+                .child(
+                    appearance::title()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(date_label(row.day)),
+                );
             let mut note = String::new();
             let mut body = div()
                 .absolute()
@@ -465,12 +507,50 @@ impl Desktop {
                     .child(ui::outline(p, s.view(p.id).unwrap()));
                 mounted += 1;
             } else if active && let Some(view) = &self.daily.blank {
-                note.push_str("直接输入 · ⌘S 保存");
-                body = body.child(RichEditor::new(view).size_full());
+                body = body.left(px(inset + 13.)).child(
+                    gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(view), false)
+                        .size_full(),
+                );
+                if !self.daily.composing
+                    && !self.daily.retained
+                    && view
+                        .read(cx)
+                        .document()
+                        .blocks()
+                        .iter()
+                        .all(|b| text(b).is_empty())
+                {
+                    body = body.child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .top_0()
+                            .text_sm()
+                            .text_color(rgb(0xa6b8c4))
+                            .child(HINT),
+                    );
+                }
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .left(px(inset - 2.5))
+                        .top(px(top + 8.))
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(rgb(0x394b59)),
+                );
                 mounted += 1;
             } else {
                 match self.resolve_day(day) {
-                    Ok(daily::Page::Empty) => body = body.child("•   点击写日记"),
+                    Ok(daily::Page::Empty) => {
+                        body = body
+                            .left(px(inset - 3.))
+                            .text_sm()
+                            .text_color(rgb(0xa6b8c4))
+                            .cursor_pointer()
+                            .child(div().w(px(16.)).text_color(rgb(0x394b59)).child("•"))
+                            .child(HINT)
+                    }
                     result => {
                         conflict = true;
                         let ids = match result {
@@ -501,8 +581,19 @@ impl Desktop {
                     }),
                 );
             }
-            if row.day == rows[0].day {
-                note.push_str(" · 最新");
+            if row.day != rows[0].day {
+                stack = stack.child(
+                    div()
+                        .absolute()
+                        .left(px(inset))
+                        .right(px(inset))
+                        .top(px(y - 30.))
+                        .h(px(1.))
+                        .bg(rgb(0x8395a1)),
+                );
+            }
+            if note == "已保存" {
+                note.clear();
             }
             heading = heading.child(div().text_xs().text_color(rgb(0x536879)).child(note));
             body = body.top(px(top + local)).h(px(size));
@@ -666,6 +757,7 @@ mod tests {
         let mut diary = daily::Daily::default();
         let rows: Vec<_> = (0..365)
             .map(|i| Row {
+                minimum: 270.,
                 day: start - chrono::Duration::days(i),
                 doc: None,
                 height: if i == 13 { 28000. } else { 280. },
@@ -724,6 +816,7 @@ mod tests {
         more.insert(
             0,
             Row {
+                minimum: 270.,
                 day: start.succ_opt().unwrap(),
                 doc: None,
                 height: 60.,

@@ -21,6 +21,7 @@ mod probe;
 mod projection;
 use assets::{Assets, Raster};
 use std::{cell::RefCell, rc::Rc};
+mod home;
 mod ui;
 use gpui_kit::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, Focusable, Window,
@@ -49,6 +50,17 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    Workspaces,
+    ClearWorkspace,
+    CycleWorkspace(bool),
+    SelectWorkspace(usize),
+    CreateFound,
+    Settings,
+    Star,
+    Tools,
+    Sidebar,
+    Overview,
+    Graph(ui::overview::Action),
     Evidence(repository::Action),
     Daily,
     Diary,
@@ -149,6 +161,9 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    overview: Option<ui::overview::Map>,
+    switcher: Option<home::Switcher>,
+    settings: bool,
     excerpt: Option<disk::Excerpt>,
     memory: Option<collaboration::Browser>,
     date: Option<(Id, libraline_core::access::Schedule)>,
@@ -161,6 +176,8 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    recents: home::Recents,
+    prefs: home::Preferences,
     repo_evidence: bool,
     repository: Option<repository::Panel>,
     experimental: bool,
@@ -222,6 +239,8 @@ impl Desktop {
         })
         .detach();
         let mut this = Self {
+            recents: Default::default(),
+            prefs: Default::default(),
             #[cfg(target_os = "macos")]
             measurement: None,
             #[cfg(target_os = "macos")]
@@ -311,7 +330,7 @@ impl Desktop {
             w.focus(&v.read(cx).focus_handle(cx), cx);
             return;
         }
-        if self.calendar.visible || (self.daily.unbound() && self.field.is_none()) {
+        if (self.calendar.visible || self.daily.unbound()) && self.field.is_none() {
             w.focus(&self.calendar.focus, cx);
             return;
         }
@@ -686,6 +705,9 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(op, Op::Workspaces | Op::Overview) && self.disk.confirm.is_some() {
+            return;
+        }
         if self.nav.take().is_some() {
             self.focus(w, cx);
         }
@@ -740,8 +762,25 @@ impl Desktop {
         self.sync(cx);
         self.focus(w, cx)
     }
+    fn create_named(&mut self, name: String, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        self.daily.ordinary(&name)?;
+        let doc = self.workspace.create(name)?;
+        let p = self.pane(doc, w, cx)?;
+        self.workspace.edit(
+            p.id,
+            0,
+            vec![Edit::Insert(Slot::default(), Content::default())],
+        )?;
+        self.tab = self.tabs.len();
+        self.tabs.push(vec![p]);
+        self.side = 0;
+        Ok(())
+    }
     fn run(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         use Op::*;
+        if matches!(op,Show(i) if i>=self.tabs.len()) {
+            return Err(Error::Stale);
+        }
         if self.disk.publishing {
             return Err(Error::Dirty);
         }
@@ -755,6 +794,15 @@ impl Desktop {
             return self.blank_form(op, w, cx);
         }
         if let Some(f) = &self.field {
+            if f.overview.is_some() {
+                return self.graph_action(op, w, cx);
+            }
+            if f.switcher.is_some() {
+                return self.switcher_action(op, w, cx);
+            }
+            if f.settings {
+                return self.settings(op, w, cx);
+            }
             // A delayed file picker from an ordinary pane must never target its
             // selection once the user has moved to an unbound day.
             if self.daily.unbound() && f.search.is_none() && f.palette.is_none() {
@@ -790,7 +838,20 @@ impl Desktop {
             if f.palette.is_some() {
                 return self.palette_op(op, w, cx);
             }
-            if f.search.is_some() {
+            if let Some(search) = &f.search {
+                if matches!(op, CreateFound) {
+                    let name = search.query.trim().to_owned();
+                    if search.composing || name.is_empty() || name.chars().any(char::is_control) {
+                        return Err(Error::Range);
+                    }
+                    if self.workspace.documents().any(|d| d.title == name) {
+                        return Err(Error::Duplicate);
+                    }
+                    self.create_named(name, w, cx)?;
+                    self.field = None;
+                    self.daily.leave();
+                    return Ok(());
+                }
                 let result = self.search_op(op, cx);
                 if result.is_ok() && self.field.is_none() && !matches!(op, Cancel) {
                     self.daily.leave();
@@ -909,6 +970,39 @@ impl Desktop {
         if self.daily.composing {
             return Err(Error::Composing);
         }
+        if matches!(
+            op,
+            Workspaces | Settings | Star | Tools | Sidebar | Overview
+        ) {
+            if self.disk.store.is_none()
+                || self.disk.choosing
+                || self.active().marked
+                || self.repository.is_some()
+            {
+                return Err(Error::Stale);
+            }
+            match op {
+                Workspaces => self.show_switcher(w, cx),
+                Settings => {
+                    if self.calendar.visible {
+                        self.calendar.visible = false;
+                    }
+                    self.show_field(None, None, self.prefs.name.clone(), cx);
+                    self.field.as_mut().unwrap().settings = true;
+                }
+                Star => {
+                    if self.daily.unbound() || self.calendar.visible {
+                        return Err(Error::Missing);
+                    }
+                    self.toggle_star(self.workspace.session(self.active().id)?.doc().id);
+                }
+                Tools => self.prefs.tools = !self.prefs.tools,
+                Sidebar => self.prefs.collapsed = !self.prefs.collapsed,
+                Overview => self.show_graph(w, cx),
+                _ => unreachable!(),
+            }
+            return Ok(());
+        }
         if matches!(op, Diary) {
             return self.open_diary(w, cx);
         }
@@ -1009,18 +1103,7 @@ impl Desktop {
                 .map(|n| format!("未命名 {n}"))
                 .find(|title| !self.workspace.documents().any(|d| d.title == *title))
                 .unwrap();
-            self.daily.ordinary(&name)?;
-            let doc = self.workspace.create(name)?;
-            let p = self.pane(doc, w, cx)?;
-            self.workspace.edit(
-                p.id,
-                0,
-                vec![Edit::Insert(Slot::default(), Content::default())],
-            )?;
-            self.tab = self.tabs.len();
-            self.tabs.push(vec![p]);
-            self.side = 0;
-            return Ok(());
+            return self.create_named(name, w, cx);
         }
         let p = &self.tabs[self.tab][self.side];
         let id = p.id;
@@ -1074,8 +1157,10 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..)
-            | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
+            | Settings | Star | Tools | Sidebar | Overview | Graph(_) | PickDay | DateMove(..)
+            | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus
+            | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),
@@ -1559,6 +1644,7 @@ fn main() {
                         return desktop;
                     }
                     desktop.start_calendar(w, cx);
+                    desktop.start_home(w, cx);
                     desktop
                 })
             },

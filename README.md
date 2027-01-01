@@ -12,11 +12,13 @@ LibraLine is a proposed desktop companion to [Libra](https://github.com/libra-to
 
 **Default macOS writing interface.** The Roam-style layout opens automatically, including when Daily Notes is off. Open the document list with ⇧⌘B. Press F6 to reach buttons, Tab or Shift+Tab to move, Return to activate and Esc to go back. Use / for block commands or ⌘/ anywhere in the editor. Today groups local tasks. See [UI comparison and acceptance results](docs/ll-65-ui-acceptance.md).
 
-**Daily Notes (macOS preview, on by default).** Run `cargo run --locked -p libraline-desktop` and open a test workspace. Today’s writing page appears automatically. Scroll down to edit older entries, or use ⌘/ → 跳转日期. A blank date stays virtual until you edit it, save it or explicitly create it. Save each draft with ⌘S. The title format `Daily · YYYY-MM-DD` is reserved in this mode. Existing notes with matching titles appear in the stream. Restart with `--no-daily-notes` for the task home and ordinary document editing. [Usage and verification limits](docs/ll-74-daily-acceptance.md).
+**Graph Overview** maps page links and block references in the open workspace, including drafts. Search by title, hover to inspect connections, or click a node to open its page.
+
+**Daily Notes (macOS preview, on by default).** LibraLine creates or opens `~/.libraline` at startup. Click the workspace name to search recent local workspaces, open a folder or create a workspace. Choose **Graphs and Settings** or click the gear to rename the current workspace. Press Return to save. The database stays in place. Today’s writing page appears automatically. Scroll down to edit older entries, or use ⌘/ → 跳转日期. A blank date stays virtual until you edit it, save it or explicitly create it. Save each draft with ⌘S. The title format `Daily · YYYY-MM-DD` is reserved in this mode. Existing notes with matching titles appear in the stream. Restart with `--no-daily-notes` for the task home and ordinary document editing. [Usage and verification limits](docs/ll-74-daily-acceptance.md).
 
 Type `/` at the start of a block, after whitespace, or with text selected to open the command menu. Filter with `h2` or `todo`, press Return to apply or Esc to cancel. Use ⌘/ anywhere in the editor or `//` for a literal slash.
 
-**Today** opens on the local date with no workspace selected. Choose 打开工作区 or 新建工作区, or press Esc to write. On a saved task, use ⌘/ → 安排日期 to set a local date (YYYY-MM-DD) or clear it. Press Return to save the date immediately. Use ⌘/ → 今天 to see today’s tasks and unfinished work once each. Click a row to jump to its original block. Dates stay local and are included in workspace backups.
+**Today** groups tasks by local date. Choose 打开工作区 or 新建工作区, or press Esc to write. On a saved task, use ⌘/ → 安排日期 to set a local date (YYYY-MM-DD) or clear it. Press Return to save the date immediately. Use ⌘/ → 今天 to see today’s tasks and unfinished work once each. Click a row to jump to its original block. Dates stay local and are included in workspace backups.
 
 ## Build and launch
 

@@ -7156,3 +7156,239 @@ fn daily_default_and_opt_out(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn workspace_settings_and_named_search(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    let before = f.doc(cx);
+    f.op(cx, Op::Settings);
+    f.input(cx, "写作测试");
+    f.keys(cx, "enter");
+    assert_eq!(home::Preferences::load(dir.path()).name, "写作测试");
+    assert_eq!(f.doc(cx), before);
+    f.op(cx, Op::Settings);
+    f.input(cx, "   ");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| f.settings)));
+    f.keys(cx, "escape");
+    assert_eq!(home::Preferences::load(dir.path()).name, "写作测试");
+    f.keys(cx, "cmd-f");
+    f.input(cx, "A new page");
+    f.op(cx, Op::CreateFound);
+    let doc = f.doc(cx);
+    assert_eq!(doc.title, "A new page");
+    f.op(cx, Op::Star);
+    assert_eq!(
+        home::Preferences::load(dir.path()).stars,
+        [doc.id.to_string()]
+    );
+    f.op(cx, Op::Star);
+    assert!(home::Preferences::load(dir.path()).stars.is_empty());
+}
+
+#[gpui::test]
+fn workspace_header_alignment(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for (width, name) in [
+        (1150., "LibraLine"),
+        (1745., "写作笔记"),
+        (865., "很长的工作区名称".repeat(8).as_str()),
+    ] {
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        f.update(cx, |h, _, c| {
+            h.prefs.name = name.into();
+            c.notify()
+        });
+        f.draw(cx);
+        let [icon, title, arrow] = ["workspace-icon", "workspace-name", "workspace-arrow"]
+            .map(|key| v.debug_bounds(key).unwrap());
+        assert_eq!(icon.center().y, title.center().y);
+        assert_eq!(arrow.center().y, title.center().y);
+        assert!(icon.right() <= title.left() && title.right() <= arrow.left());
+        assert!(arrow.right() < px(appearance::RAIL - 24.));
+        v.simulate_click(arrow.center(), Default::default());
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| {
+            h.field.as_ref().is_some_and(|f| f.switcher.is_some())
+        }));
+        f.keys(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn workspace_switch_search_and_dirty_cancel(cx: &mut TestAppContext) {
+    let (f, a) = Fixture::diary(cx);
+    let b = tempfile::tempdir().unwrap();
+    drop(libraline_service::NoteService::create(b.path()).unwrap());
+    f.update(cx, |h, _, _| {
+        h.recents.remember(b.path(), "Other");
+        h.recents.remember(a.path(), "Home");
+    });
+    f.op(cx, Op::Workspaces);
+    f.input(cx, "absent");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_some()));
+    f.op(cx, Op::ClearWorkspace);
+    f.input(cx, "OTH");
+    f.keys(cx, "enter");
+    f.settle(cx);
+    assert!(f.update(cx, |h, _, _| h.disk.path == b.path()));
+    f.input(cx, "草稿");
+    let before = f.doc(cx);
+    f.op(cx, Op::Workspaces);
+    f.keys(cx, "down enter");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm == Some(Intent::Recent(1))));
+    f.keys(cx, "escape");
+    assert_eq!(f.doc(cx), before);
+    f.op(cx, Op::Workspaces);
+    let mut visual = gpui::VisualTestContext::from_window(f.window, cx);
+    let settings = visual.debug_bounds("⚙︎  Graphs and Settings").unwrap();
+    visual.simulate_click(settings.center(), Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.field.as_ref().is_some_and(|f| f.settings)));
+}
+
+#[test]
+fn workspace_recents_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recents = home::Recents::load(dir.path());
+    for i in 0..14 {
+        recents.remember(&dir.path().join(i.to_string()), "笔记");
+    }
+    let renamed = dir.path().join("10");
+    recents.remember(&renamed, "写作");
+    let saved = home::Recents::load(dir.path());
+    assert_eq!(saved.entries.len(), 12);
+    assert_eq!(saved.entries[0].0, renamed);
+    assert_eq!(saved.matching(" 写作 "), [0]);
+    assert_eq!(saved.matching("笔记").len(), 11);
+}
+
+#[gpui::test]
+fn graph_exit_respects_name_and_document_edits(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.op(cx, Op::Settings);
+    f.input(cx, "改名中");
+    assert!(!f.update(cx, |h, w, c| h.request_exit(w, c)));
+    assert!(f.update(cx, |h, _, _| h.field.is_some() && h.status.contains("Esc")));
+    f.keys(cx, "escape");
+    f.op(cx, Op::Settings);
+    assert!(f.update(cx, |h, w, c| h.request_exit(w, c)));
+    let (g, _other) = Fixture::diary(cx);
+    g.input(cx, "正文");
+    let before = g.doc(cx);
+    g.op(cx, Op::Workspaces);
+    g.input(cx, "搜索");
+    g.keys(cx, "cmd-q");
+    assert!(g.update(cx, |h, _, _| h.field.is_none()
+        && h.disk.confirm == Some(Intent::Quit)));
+    g.keys(cx, "escape");
+    assert_eq!(before, g.doc(cx));
+}
+
+#[gpui::test]
+fn overview_links_search_and_jump(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    use ui::overview::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "核心页面");
+    f.input(cx, "引用目标");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let a = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "孤立页");
+    f.keys(cx, "cmd-n");
+    f.title(cx, "页面 B");
+    f.input(cx, "[[核心");
+    f.choose(cx, Target::page(a.id));
+    f.input(cx, "((引用");
+    f.choose(cx, Target::row(a.id, a.blocks[0].id));
+    let before = f.doc(cx);
+    f.op(cx, Op::Overview);
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .field
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .counts()),
+        (3, 1)
+    );
+    f.op(cx, Op::Graph(Action::Linked));
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .field
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .counts()),
+        (2, 1)
+    );
+    f.input(cx, "孤立");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_some()));
+    f.keys(cx, "escape");
+    assert_eq!(before, f.doc(cx));
+    f.op(cx, Op::Overview);
+    f.input(cx, "页面");
+    f.keys(cx, "down up enter");
+    assert_eq!(a.id, f.doc(cx).id);
+    f.op(cx, Op::Overview);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let node = v.debug_bounds("graph-node-2").unwrap();
+    v.simulate_click(node.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(before, f.doc(cx));
+    assert!(f.dirty(cx));
+}
+
+#[gpui::test]
+fn overview_virtual_day_stays_empty(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let before = f.doc(cx);
+    f.op(cx, Op::Overview);
+    assert_eq!(
+        f.update(cx, |h, _, _| h
+            .field
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .counts()),
+        (0, 0)
+    );
+    f.keys(cx, "escape");
+    assert_eq!(before, f.doc(cx));
+    assert!(f.update(cx, |h, _, _| h.daily.unbound() && h.pristine()));
+}
+
+#[gpui::test]
+fn overview_keyboard_from_daily(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "今天的草稿");
+    let before = f.doc(cx);
+    let day = f.update(cx, |h, _, _| h.daily.current);
+    assert!(day.is_some());
+    f.op(cx, Op::Overview);
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| {
+        h.field.as_ref().is_some_and(|f| f.overview.is_some())
+    }));
+    f.keys(cx, "escape");
+    assert_eq!(day, f.update(cx, |h, _, _| h.daily.current));
+    assert_eq!(before, f.doc(cx));
+    f.op(cx, Op::Overview);
+    f.keys(cx, "down enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_none() && h.daily.current.is_none()));
+    assert_eq!(before, f.doc(cx));
+    assert!(f.dirty(cx));
+}

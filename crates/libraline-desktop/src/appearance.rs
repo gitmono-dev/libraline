@@ -24,7 +24,7 @@ pub fn header() -> gpui_kit::Div {
         .flex_none()
 }
 
-pub const RAIL: f32 = 232.;
+pub const RAIL: f32 = 225.;
 pub fn docked(width: f32) -> bool {
     width >= RAIL + 640.
 }

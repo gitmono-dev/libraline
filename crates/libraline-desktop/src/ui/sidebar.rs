@@ -1,0 +1,530 @@
+use super::*;
+use std::sync::{Arc, LazyLock};
+
+static WORKSPACE_ICON: LazyLock<Arc<gpui_kit::Image>> = LazyLock::new(|| {
+    Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        include_bytes!("../../../../assets/libraline-macos.png").to_vec(),
+    ))
+});
+
+fn workspace_label(name: &str, cx: &Context<Desktop>) -> impl IntoElement {
+    let logo = div()
+        .flex_none()
+        .size(px(24.))
+        .child(gpui_kit::img(WORKSPACE_ICON.clone()).size_full());
+    let title = div()
+        .min_w_0()
+        .truncate()
+        .line_height(px(22.))
+        .child(name.to_owned());
+    let arrow = div()
+        .flex_none()
+        .size(px(16.))
+        .child(symbol("chevron", 0xb0c7d6));
+    #[cfg(test)]
+    let (logo, title, arrow) = (
+        logo.debug_selector(|| "workspace-icon".into()),
+        title.debug_selector(|| "workspace-name".into()),
+        arrow.debug_selector(|| "workspace-arrow".into()),
+    );
+    div()
+        .id("workspace-settings")
+        .keyboard("切换工作区")
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .on_click(cx.listener(|h, _, w, c| h.act(Op::Workspaces, w, c)))
+        .child(logo)
+        .child(title)
+        .child(arrow)
+}
+
+fn tool(
+    label: &'static str,
+    glyph: &'static str,
+    op: Op,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
+    let item = div().id(label).keyboard(label);
+    #[cfg(test)]
+    let item = item.debug_selector(move || label.into());
+    item.flex_none()
+        .cursor_pointer()
+        .rounded_md()
+        .px_1()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .text_color(rgb(0x586e7e))
+        .text_size(px(17.))
+        .hover(|s| s.bg(rgb(0xedf2f5)))
+        .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
+        .when(matches!(op, Op::PickDay), |s| {
+            s.child(symbol("calendar", 0x586e7e))
+        })
+        .when(!matches!(op, Op::PickDay), |s| s.child(glyph))
+}
+
+fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -> impl IntoElement {
+    div()
+        .id(label)
+        .keyboard(label)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .px_3()
+        .h(px(34.))
+        .hover(|s| s.bg(rgb(0x253540)).text_color(rgb(0xd5e3ed)))
+        .child(div().w(px(25.)).child(symbol(icon, 0x849eae)))
+        .child(label)
+        .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
+}
+
+impl Desktop {
+    pub(super) fn sidebar_visible(&self, width: f32) -> bool {
+        self.disk.store.is_some()
+            && !self.prefs.collapsed
+            && self.nav.is_none()
+            && appearance::docked(width)
+            && (self.daily.current.is_some()
+                || self.calendar.visible
+                || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
+                || appearance::fits_pair(width - appearance::RAIL))
+    }
+
+    pub(super) fn diary_bar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+        use Op::*;
+        appearance::header()
+            .id("diary-header")
+            .overflow_x_scroll()
+            .gap_1()
+            .when(!self.sidebar_visible(width), |bar| {
+                bar.child(self.nav_button(cx))
+                    .child(tool("日历", "▦", PickDay, cx))
+                    .child(tool("Graph Overview", "⚯", Overview, cx))
+                    .child(tool("工作区", "⌄", Workspaces, cx))
+                    .when(appearance::docked(width), |s| {
+                        s.child(tool("展开侧栏", "»", Sidebar, cx))
+                    })
+            })
+            .child(div().flex_1())
+            .when(
+                self.daily
+                    .current
+                    .is_some_and(|k| k.1 != self.calendar.today),
+                |s| s.child(button("回到今天", Diary, false, cx)),
+            )
+            .child(div().size(px(10.)).rounded_full().bg(rgb(0x69b999)).mr_2())
+            .child(
+                div()
+                    .id("find-note")
+                    .keyboard("查找文档或块")
+                    .flex_none()
+                    .w(px(200.))
+                    .h(px(30.))
+                    .border_1()
+                    .border_color(rgb(0xc4ccd2))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(rgb(0x637381))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xf6f9fa)))
+                    .on_click(cx.listener(|h, _, w, c| h.act(Search, w, c)))
+                    .child(symbol("search", 0x526575))
+                    .child("Find or Create Page"),
+            )
+            .when(self.sidebar_visible(width), |s| {
+                s.child(tool("日历", "▦", PickDay, cx))
+            })
+            .child(tool("新建", "＋", New, cx))
+            .child(tool("更多操作", "•••", Tools, cx))
+            .child(tool("分栏", "◫", Split, cx))
+            .child(tool("Settings", "⚙︎", Settings, cx))
+            .child(tool("命令", "／", Commands { typed_slash: false }, cx))
+    }
+
+    pub(super) fn sidebar(
+        &self,
+        body: gpui_kit::Div,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        if !self.sidebar_visible(w.viewport_size().width.into()) {
+            return body;
+        }
+        let mut list = div().id("shortcuts").flex_1().min_h_0().overflow_y_scroll();
+        if !self.prefs.stars.is_empty() {
+            for (index, t) in self.tabs.iter().enumerate() {
+                let Ok(session) = self.workspace.session(t[0].id) else {
+                    continue;
+                };
+                let doc = session.doc();
+                if !self.prefs.stars.contains(&doc.id.to_string()) {
+                    continue;
+                }
+                let view = t[0].id;
+                let entry = div()
+                    .id(("shortcut", index))
+                    .keyboard(doc.title.clone())
+                    .cursor_pointer()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .hover(|s| s.bg(rgb(0x304351)))
+                    .child(div().truncate().child(doc.title.clone()))
+                    .on_click(cx.listener(move |h, _, w, c| {
+                        if h.field.is_some()
+                            || h.disk.confirm.is_some()
+                            || h.tabs.get(index).is_none_or(|t| t[0].id != view)
+                        {
+                            return;
+                        }
+                        if h.calendar.visible {
+                            h.act(Op::Resume, w, c)
+                        }
+                        h.act(Op::Show(index), w, c)
+                    }));
+                list = list.child(entry);
+            }
+        }
+        let rail = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .h_full()
+            .w(px(appearance::RAIL))
+            .bg(rgb(0x182026))
+            .text_color(rgb(0x849eae))
+            .text_size(px(16.))
+            .font_weight(gpui_kit::FontWeight::MEDIUM)
+            .flex()
+            .flex_col()
+            .capture_key_down(cx.listener(Self::key))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px_3()
+                    .h(px(38.))
+                    .mb_1()
+                    .text_color(rgb(0xd5e3ed))
+                    .child(workspace_label(&self.prefs.name, cx))
+                    .child(
+                        div()
+                            .id("collapse")
+                            .keyboard("收起侧栏")
+                            .cursor_pointer()
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .child(symbol("collapse", 0xd5e3ed))
+                            .on_click(cx.listener(|h, _, w, c| h.act(Op::Sidebar, w, c))),
+                    ),
+            )
+            .when(self.diary_available(), |s| {
+                s.child(row("Daily Notes", "calendar", Op::Diary, cx))
+            })
+            .child(row("Graph Overview", "graph", Op::Overview, cx))
+            .child(
+                div()
+                    .id("all-pages")
+                    .keyboard("All Pages")
+                    .cursor_pointer()
+                    .h(px(34.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .hover(|s| s.bg(rgb(0x253540)))
+                    .on_click(cx.listener(|h, _, w, c| h.toggle_nav(w, c)))
+                    .child(div().w(px(25.)).child("≡"))
+                    .child("All Pages"),
+            )
+            .child(div().mx_3().my_2().h(px(1.)).bg(rgb(0x394b59)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(38.))
+                    .px_3()
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::BOLD)
+                    .child("★    SHORTCUTS")
+                    .child(div().flex_1())
+                    .when(!self.daily.unbound() && !self.calendar.visible, |s| {
+                        let added = self
+                            .workspace
+                            .session(self.active().id)
+                            .is_ok_and(|s| self.prefs.stars.contains(&s.doc().id.to_string()));
+                        s.child(
+                            div()
+                                .id("pin-page")
+                                .keyboard("切换当前页快捷方式")
+                                .cursor_pointer()
+                                .text_lg()
+                                .child(if added { "−" } else { "＋" })
+                                .on_click(cx.listener(|h, _, w, c| h.act(Op::Star, w, c))),
+                        )
+                    }),
+            )
+            .child(list)
+            .child(
+                div()
+                    .id("settings-footer")
+                    .keyboard("Settings")
+                    .cursor_pointer()
+                    .px_3()
+                    .py_3()
+                    .text_color(rgb(0xe6eef3))
+                    .text_lg()
+                    .on_click(cx.listener(|h, _, w, c| h.act(Op::Settings, w, c)))
+                    .child("⚙︎   LibraLine"),
+            );
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .left(px(appearance::RAIL))
+                    .child(body),
+            )
+            .child(rail)
+    }
+}
+
+fn symbol(icon: &'static str, color: u32) -> impl IntoElement {
+    use gpui_kit::{PathBuilder, canvas, fill, point};
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
+            let mut path = PathBuilder::stroke(px(1.6));
+            let mut line = |x, y, u, v| {
+                path.move_to(at(x, y));
+                path.line_to(at(u, v));
+            };
+            match icon {
+                "chevron" => {
+                    path.move_to(at(4., 6.));
+                    path.line_to(at(8., 10.));
+                    path.line_to(at(12., 6.));
+                }
+                "collapse" => {
+                    for x in [3., 8.] {
+                        path.move_to(at(x + 4., 4.));
+                        path.line_to(at(x, 8.));
+                        path.line_to(at(x + 4., 12.));
+                    }
+                }
+                "calendar" => {
+                    for y in [3., 7., 11., 15.] {
+                        line(1., y, 15., y);
+                    }
+                    for x in [1.5, 14.5] {
+                        line(x, 3., x, 15.);
+                    }
+                    for x in [5.5, 10.5] {
+                        line(x, 0., x, 4.5);
+                        line(x, 7., x, 15.);
+                    }
+                }
+                "search" => {
+                    line(10., 10., 15., 15.);
+                    for i in 0..=32 {
+                        let t = i as f32 * std::f32::consts::TAU / 32.;
+                        let p = at(6.5 + 5.25 * t.cos(), 6.5 + 5.25 * t.sin());
+                        if i == 0 {
+                            path.move_to(p)
+                        } else {
+                            path.line_to(p)
+                        }
+                    }
+                }
+                _ => {
+                    for (x, y) in [(2., 3.), (14., 3.), (6., 14.), (8., 8.)] {
+                        line(x, y, 8., 8.);
+                        let r = if x == 8. { 3. } else { 2. };
+                        w.paint_quad(
+                            fill(
+                                Bounds::new(at(x - r, y - r), size(px(2. * r), px(2. * r))),
+                                rgb(color),
+                            )
+                            .corner_radii(px(r)),
+                        );
+                    }
+                }
+            }
+            if let Ok(path) = path.build() {
+                w.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(16.))
+}
+
+fn workspace_action(label: &'static str, op: Op, cx: &Context<Desktop>) -> impl IntoElement {
+    let item = div().id(label).keyboard(label);
+    #[cfg(test)]
+    let item = item.debug_selector(move || label.to_string());
+    item.cursor_pointer()
+        .flex_none()
+        .h(px(29.))
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .px_2()
+        .text_sm()
+        .text_color(rgb(0x516271))
+        .when(matches!(op, Op::Settings), |s| {
+            s.bg(rgb(0xf3f7f9))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+        })
+        .hover(|s| s.bg(rgb(0xe5eff5)))
+        .child(label)
+        .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
+}
+
+impl Desktop {
+    pub(super) fn workspace_popup(
+        &self,
+        body: gpui_kit::Div,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        let Some((view, menu)) = self
+            .field
+            .as_ref()
+            .and_then(|f| f.switcher.as_ref().map(|m| (&f.view, m)))
+        else {
+            return body;
+        };
+        let hits = self.recents.matching(&menu.query);
+        let mut list = div()
+            .id("recent-workspaces")
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .max_h(px(
+                (f32::from(w.viewport_size().height) - 230.).clamp(52., 246.)
+            ));
+        if hits.is_empty() {
+            list = list.child(div().px_2().py_1().text_sm().child("No matching graphs"))
+        }
+        for (pos, &index) in hits.iter().enumerate() {
+            let (path, name) = &self.recents.entries[index];
+            let current = *path == self.disk.path;
+            let duplicate = self
+                .recents
+                .entries
+                .iter()
+                .any(|(p, n)| n == name && p != path);
+            let item = div()
+                .id(("workspace-choice", index))
+                .keyboard(name.clone())
+                .cursor_pointer()
+                .rounded_sm()
+                .px_2()
+                .py_1()
+                .text_sm()
+                .when(pos == menu.selected, |s| s.bg(rgb(0xeaf3fa)))
+                .hover(|s| s.bg(rgb(0xe0ecf4)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        .when(current, |s| {
+                            s.child(div().text_color(rgb(0x277b69)).child("✓"))
+                        }),
+                )
+                .when(duplicate, |s| {
+                    s.child(div().text_xs().truncate().child(path.display().to_string()))
+                })
+                .on_click(cx.listener(move |h, _, w, c| h.act(Op::SelectWorkspace(index), w, c)));
+            list = list.child(item);
+        }
+        let search = div()
+            .h(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(0xced7dd))
+            .px_1()
+            .child(symbol("search", 0x899ba8))
+            .child(div().relative().flex_1().min_w_0().h(px(28.)).child(
+                gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(view), false).size_full(),
+            ))
+            .child(
+                div()
+                    .id("clear-graph-query")
+                    .keyboard("清空搜索")
+                    .cursor_pointer()
+                    .text_lg()
+                    .text_color(rgb(0x8195a4))
+                    .on_click(cx.listener(|h, _, w, c| h.act(Op::ClearWorkspace, w, c)))
+                    .child("⊗"),
+            );
+        let popup = div()
+            .absolute()
+            .top(px(36.))
+            .left(px(12.))
+            .w(px(202.))
+            .p_2()
+            .bg(rgb(0xffffff))
+            .text_color(rgb(0x475662))
+            .rounded_md()
+            .shadow_lg()
+            .occlude()
+            .flex()
+            .flex_col()
+            .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::MoveDown, w, c| {
+                c.stop_propagation();
+                h.act(Op::CycleWorkspace(true), w, c);
+            }))
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::MoveUp, w, c| {
+                c.stop_propagation();
+                h.act(Op::CycleWorkspace(false), w, c);
+            }))
+            .child(search)
+            .child(
+                div()
+                    .px_2()
+                    .mt_3()
+                    .mb_1()
+                    .text_xs()
+                    .text_color(rgb(0x697e8d))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("LOCAL GRAPHS"),
+            )
+            .child(list)
+            .child(div().my_2().h(px(1.)).bg(rgb(0xe3e9ed)))
+            .child(workspace_action("Open Graph…", Op::OpenWorkspace, cx))
+            .child(workspace_action("New Graph…", Op::CreateWorkspace, cx))
+            .child(workspace_action("⚙︎  Graphs and Settings", Op::Settings, cx));
+        div()
+            .size_full()
+            .relative()
+            .child(body)
+            .child(div().absolute().inset_0().occlude().on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|h, _, w, c| {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    h.act(Op::Cancel, w, c)
+                }),
+            ))
+            .child(popup)
+    }
+}

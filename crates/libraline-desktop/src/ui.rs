@@ -1,3 +1,5 @@
+pub(super) mod overview;
+mod sidebar;
 use super::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -240,6 +242,11 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if cmd && key == "," && shift && self.field.is_none() && self.disk.store.is_some() {
+            self.act(Op::Settings, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let toggle = cmd && shift && !k.modifiers.control && !k.modifiers.alt && key == "b";
         if toggle || (self.nav.is_some() && !(cmd && key == "q")) {
             if toggle || key == "escape" {
@@ -334,7 +341,7 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
-        if self.calendar.visible {
+        if self.calendar.visible && self.field.is_none() {
             let op = match (cmd, shift, key) {
                 (false, _, "escape" | "enter") => Op::Resume,
                 (true, false, "o") => Op::OpenWorkspace,
@@ -368,6 +375,12 @@ impl Desktop {
                 return;
             }
             match (cmd, key) {
+                (false, "up" | "down") if f.overview.is_some() => {
+                    self.act(Op::Graph(overview::Action::Next(key == "down")), w, cx)
+                }
+                (false, "up" | "down") if f.switcher.is_some() => {
+                    self.act(Op::CycleWorkspace(key == "down"), w, cx)
+                }
                 (false, "up" | "down") if self.daily.picker.is_some() => {
                     self.move_picker(key == "down", w, cx)
                 }
@@ -638,13 +651,23 @@ impl Render for Desktop {
         }
         self.prune_repository();
         self.sync_title(|title| w.set_window_title(title));
+        if let Some(f) = &self.field
+            && let Some(map) = &f.overview
+        {
+            return map.render(&f.view, w, cx);
+        }
         let window_width = f32::from(w.viewport_size().width);
         let dock = self.nav.is_some()
             && appearance::docked(window_width)
             && (self.calendar.visible
                 || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
                 || appearance::fits_pair(window_width - appearance::RAIL));
-        let width = window_width - if dock { appearance::RAIL } else { 0. };
+        let width = window_width
+            - if dock || self.sidebar_visible(window_width) {
+                appearance::RAIL
+            } else {
+                0.
+            };
         if self.calendar.visible {
             return self.shell(self.daily_view(width, cx), dock, w, cx);
         }
@@ -735,6 +758,17 @@ impl Render for Desktop {
                 false,
                 cx,
             ));
+        let top = top.when(
+            self.disk.store.is_some() && !self.sidebar_visible(window_width),
+            |s| {
+                s.child(button("Graph Overview", Overview, false, cx))
+                    .child(button("Settings", Settings, false, cx))
+                    .when(
+                        self.prefs.collapsed && appearance::docked(window_width),
+                        |s| s.child(button("展开侧栏", Sidebar, false, cx)),
+                    )
+            },
+        );
         let mut root = div()
             .size_full()
             .flex()
@@ -787,7 +821,25 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .child(top);
+            .when(self.daily.current.is_none(), |s| s.child(top))
+            .when(self.daily.current.is_some(), |s| {
+                s.child(self.diary_bar(window_width, cx))
+            })
+            .when(self.daily.current.is_some() && self.prefs.tools, |s| {
+                s.child(
+                    bar()
+                        .id("more")
+                        .overflow_x_scroll()
+                        .child(button("今天 · 任务", Daily, false, cx))
+                        .child(button("返回编辑器", Resume, false, cx))
+                        .when(self.daily.bound.is_some(), |s| {
+                            s.child(button("打开原件", Show(self.tab), false, cx))
+                        })
+                        .child(button("打开工作区", OpenWorkspace, false, cx))
+                        .child(button("新建工作区", CreateWorkspace, false, cx))
+                        .child(button("Settings", Settings, false, cx)),
+                )
+            });
         root = self.safety_bars(root, cx);
         if let Some(preview) = self
             .field
@@ -806,10 +858,16 @@ impl Render for Desktop {
                     .child(preview.clone()),
             );
         }
-        if let Some(f) = self.field.as_ref().filter(|f| f.palette.is_none()) {
+        if let Some(f) = self
+            .field
+            .as_ref()
+            .filter(|f| f.palette.is_none() && f.switcher.is_none())
+        {
             root = root.child(
                 bar()
-                    .child(if let Some(browser) = &f.memory {
+                    .child(if f.settings {
+                        "Settings · 工作区名称"
+                    } else if let Some(browser) = &f.memory {
                         browser.label()
                     } else if self.daily.picker.is_some() {
                         "跳转日期 · YYYY-MM-DD"
@@ -941,6 +999,15 @@ impl Render for Desktop {
                 .px_3()
                 .text_sm()
                 .child(summary);
+            if !search.composing
+                && !search.query.trim().is_empty()
+                && !self
+                    .workspace
+                    .documents()
+                    .any(|d| d.title == search.query.trim())
+            {
+                header = header.child(button("创建此页面", CreateFound, false, cx));
+            }
             if total > 8 {
                 header = header
                     .child(button("上一页", SearchPage(false), false, cx))
@@ -988,17 +1055,24 @@ impl Render for Desktop {
             } else {
                 self.status.clone()
             };
-            root = root.child(stream).child(
-                bar()
-                    .text_sm()
-                    .child(button(format!("编辑 {}", key.1), JumpFocus, hidden, cx))
-                    .child(div().flex_1().truncate().child(if hidden {
-                        "已离开编辑位置 · 点击日期跳回".into()
-                    } else {
-                        status
-                    }))
-                    .child(button("保存", Save, false, cx)),
-            );
+            let idle = !hidden
+                && self.daily.unbound()
+                && self.field.is_none()
+                && (self.status.is_empty() || self.status.starts_with("工作区已打开"));
+            root = root.child(stream);
+            if !idle {
+                root = root.child(
+                    bar()
+                        .text_sm()
+                        .child(button(format!("编辑 {}", key.1), JumpFocus, hidden, cx))
+                        .child(div().flex_1().truncate().child(if hidden {
+                            "已离开编辑位置 · 点击日期跳回".into()
+                        } else {
+                            status
+                        }))
+                        .child(button("保存", Save, false, cx)),
+                );
+            }
             return self.shell(self.with_commands(root, false, w, cx), dock, w, cx);
         }
         if let Some(collaboration::Confirmation {
@@ -1038,9 +1112,14 @@ impl Render for Desktop {
         if self
             .field
             .as_ref()
-            .is_some_and(|f| f.palette.is_none() && f.review.is_none())
+            .is_some_and(|f| f.palette.is_none() && f.review.is_none() && f.switcher.is_none())
         {
-            return root.child(bar().text_sm().child(self.status.clone()));
+            return self.shell(
+                root.child(bar().text_sm().child(self.status.clone())),
+                dock,
+                w,
+                cx,
+            );
         }
         if self.board.memory == Some(d.id)
             && self.field.is_none()
@@ -2164,7 +2243,10 @@ impl Desktop {
                     )),
             )
         });
-        let Some(cursor) = self.nav else { return body };
+        let Some(cursor) = self.nav else {
+            let body = self.sidebar(body, w, cx);
+            return self.workspace_popup(body, w, cx);
+        };
         let mut list = div()
             .id("notes")
             .overflow_y_scroll()
