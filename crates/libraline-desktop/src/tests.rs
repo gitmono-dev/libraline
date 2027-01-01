@@ -5494,6 +5494,34 @@ fn daily_identity_restore_and_preview(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.update(cx, |h, w, c| {
+        assert!(h.last_title.ends_with(" · 1 栏"));
+        h.daily.enabled = true;
+        h.start_calendar(w, c);
+        h.sync_title(|title| assert_eq!(title, "今天 — LibraLine"));
+        assert_eq!(h.last_title, "今天 — LibraLine");
+    });
+    f.attach(cx, &dir, true);
+    f.draw(cx);
+    f.update(cx, |h, _, _| {
+        let daily = format!("每日日记 · {} — LibraLine", h.daily.current.unwrap().1);
+        assert_eq!(h.last_title, daily);
+        for _ in 0..400 {
+            h.sync_title(|_| panic!("unchanged title"));
+        }
+        h.daily.composing = true;
+        h.sync_title(|title| assert_eq!(title, format!("{daily} · 拼音")));
+        assert!(h.last_title.ends_with(" · 拼音"));
+        h.daily.composing = false;
+        h.sync_title(|title| assert_eq!(title, daily));
+        assert_eq!(h.last_title, daily);
+    });
+}
+
+#[gpui::test]
 fn daily_home_empty_and_navigation(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);

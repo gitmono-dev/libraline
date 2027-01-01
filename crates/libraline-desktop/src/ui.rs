@@ -598,6 +598,36 @@ pub(super) fn bar() -> gpui_kit::Div {
         .py_2()
         .flex_none()
 }
+impl Desktop {
+    // AppKit also updates the Window menu. Publish only the final title for this frame.
+    pub(super) fn sync_title(&mut self, publish: impl FnOnce(&str)) {
+        let title = if self.calendar.visible {
+            "今天 — LibraLine".to_owned()
+        } else if let Some(key) = self.daily.current {
+            let composing = self.daily.composing || self.active().marked;
+            format!(
+                "每日日记 · {} — LibraLine{}",
+                key.1,
+                if composing { " · 拼音" } else { "" }
+            )
+        } else {
+            let pane = self.active();
+            let doc = self.workspace.session(pane.id).unwrap().doc();
+            format!(
+                "{} — LibraLine · r{} · {} 栏{}",
+                doc.title,
+                doc.revision,
+                self.side + 1,
+                if pane.marked { " · 拼音" } else { "" }
+            )
+        };
+        if self.last_title != title {
+            publish(&title);
+            self.last_title = title;
+        }
+    }
+}
+
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use Op::*;
@@ -607,6 +637,7 @@ impl Render for Desktop {
             self.board.flush();
         }
         self.prune_repository();
+        self.sync_title(|title| w.set_window_title(title));
         let window_width = f32::from(w.viewport_size().width);
         let dock = self.nav.is_some()
             && appearance::docked(window_width)
@@ -615,7 +646,6 @@ impl Render for Desktop {
                 || appearance::fits_pair(window_width - appearance::RAIL));
         let width = window_width - if dock { appearance::RAIL } else { 0. };
         if self.calendar.visible {
-            w.set_window_title("今天 — LibraLine");
             return self.shell(self.daily_view(width, cx), dock, w, cx);
         }
         let p = self.active();
@@ -635,24 +665,6 @@ impl Render for Desktop {
             w.focus(&self.panel_focus, cx);
         } else if !panel_only && self.nav.is_none() && self.panel_focus.is_focused(w) {
             self.focus(w, cx);
-        }
-        w.set_window_title(&format!(
-            "{} — LibraLine · r{} · {} 栏{}",
-            d.title,
-            d.revision,
-            self.side + 1,
-            if p.marked { " · 拼音" } else { "" }
-        ));
-        if let Some(key) = self.daily.current {
-            w.set_window_title(&format!(
-                "每日日记 · {} — LibraLine{}",
-                key.1,
-                if self.daily.composing || p.marked {
-                    " · 拼音"
-                } else {
-                    ""
-                }
-            ));
         }
         let top = appearance::header()
             .id("editor-top")
