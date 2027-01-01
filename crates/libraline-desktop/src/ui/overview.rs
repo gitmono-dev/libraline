@@ -11,6 +11,11 @@ pub(crate) enum Action {
     Fit,
     Zoom(f32),
     Linked,
+    HideDays,
+    Local,
+    Pin,
+    All,
+    Depth(bool),
 }
 struct Node {
     id: Id,
@@ -28,6 +33,14 @@ impl Node {
 pub(crate) struct Map {
     nodes: Vec<Node>,
     edges: BTreeSet<(usize, usize)>,
+    raw: BTreeSet<(usize, usize)>,
+    shown: BTreeSet<Id>,
+    centres: Vec<usize>,
+    incoming: u8,
+    outgoing: u8,
+    hide_days: bool,
+    limited: bool,
+    conflict: bool,
     current: Option<Id>,
     linked: bool,
     query: String,
@@ -114,7 +127,15 @@ impl Map {
             .flatten();
         let mut map = Self {
             nodes,
-            edges,
+            edges: Default::default(),
+            raw: edges,
+            shown: Default::default(),
+            centres: vec![],
+            incoming: 1,
+            outgoing: 1,
+            hide_days: false,
+            limited: false,
+            conflict: false,
             current,
             linked: false,
             query: String::new(),
@@ -125,11 +146,75 @@ impl Map {
             pan: (0., 0.),
             drag: None,
         };
-        map.filter(String::new());
+        map.rebuild();
         map
     }
     fn visible(&self, n: &Node) -> bool {
-        !self.linked || n.degree() > 0
+        self.shown.contains(&n.id)
+    }
+    fn rebuild(&mut self) {
+        let visible = |i: usize| !self.hide_days || daily::parse(&self.nodes[i].title).is_none();
+        let mut incoming = vec![vec![]; self.nodes.len()];
+        let mut outgoing = incoming.clone();
+        for &(i, j) in &self.raw {
+            if (visible(i) || self.centres.contains(&i))
+                && (visible(j) || self.centres.contains(&j))
+            {
+                outgoing[i].push(j);
+                incoming[j].push(i);
+            }
+        }
+        let linked = |i: usize| !incoming[i].is_empty() || !outgoing[i].is_empty();
+        self.conflict = self
+            .centres
+            .iter()
+            .any(|&i| !visible(i) || (self.linked && !linked(i)));
+        let mut distances = vec![u8::MAX; self.nodes.len()];
+        if self.centres.is_empty() {
+            for (i, dist) in distances.iter_mut().enumerate() {
+                if visible(i) && (!self.linked || linked(i)) {
+                    *dist = 0;
+                }
+            }
+        } else {
+            for (adj, limit) in [(&incoming, self.incoming), (&outgoing, self.outgoing)] {
+                let mut queue = VecDeque::new();
+                let mut seen = vec![false; self.nodes.len()];
+                for &i in &self.centres {
+                    queue.push_back((i, 0u8));
+                    seen[i] = true;
+                }
+                while let Some((i, d)) = queue.pop_front() {
+                    distances[i] = distances[i].min(d);
+                    if d < limit {
+                        for &next in &adj[i] {
+                            if !seen[next] {
+                                seen[next] = true;
+                                queue.push_back((next, d + 1));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut order = distances
+            .into_iter()
+            .enumerate()
+            .filter(|(_, d)| *d != u8::MAX)
+            .map(|(i, d)| (d, self.nodes[i].id))
+            .collect::<Vec<_>>();
+        order.sort_unstable();
+        self.shown = order.iter().take(500).map(|&(_, id)| id).collect();
+        let mut edges = self
+            .raw
+            .iter()
+            .copied()
+            .filter(|&(i, j)| self.visible(&self.nodes[i]) && self.visible(&self.nodes[j]))
+            .collect::<Vec<_>>();
+        edges.sort_unstable_by_key(|&(i, j)| (self.nodes[i].id, self.nodes[j].id));
+        self.limited = order.len() > 500 || edges.len() > 2000;
+        self.edges = edges.into_iter().take(2000).collect();
+        self.filter(self.query.clone());
     }
     fn filter(&mut self, q: String) {
         self.query = q;
@@ -142,6 +227,28 @@ impl Map {
             .collect();
         self.index = (!self.query.is_empty() && !self.hits.is_empty()).then_some(0);
         self.reset();
+    }
+    // A second center may be disconnected, filtered, or beyond the
+    // rendered cap. Exact ID/title search can still select it.
+    fn pin_candidate(&self) -> Option<usize> {
+        if self.selected().is_some() || self.query.is_empty() {
+            return self.selected();
+        }
+        let mut exact = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                n.id.to_string().to_ascii_lowercase() == self.query
+                    || n.title.to_lowercase() == self.query
+            })
+            .map(|(i, _)| i);
+        if let Some(i) = exact.next()
+            && exact.next().is_none()
+        {
+            return Some(i);
+        }
+        None
     }
     fn selected(&self) -> Option<usize> {
         self.index.and_then(|i| self.hits.get(i).copied())
@@ -243,7 +350,45 @@ impl Desktop {
             }
             Op::Graph(Action::Linked) => {
                 map.linked = !map.linked;
-                map.filter(map.query.clone());
+                map.rebuild();
+            }
+            Op::Graph(Action::HideDays) => {
+                map.hide_days = !map.hide_days;
+                map.rebuild();
+            }
+            Op::Graph(Action::Local) => {
+                if let Some(i) = map.nodes.iter().position(|n| Some(n.id) == map.current) {
+                    map.centres = vec![i];
+                    map.rebuild();
+                }
+            }
+            Op::Graph(Action::Pin) => {
+                if let Some(i) = map.pin_candidate() {
+                    if map.centres.contains(&i) {
+                        map.centres.retain(|&k| k != i);
+                    } else {
+                        map.centres.truncate(1);
+                        map.centres.push(i);
+                    }
+                    map.rebuild();
+                }
+            }
+            Op::Graph(Action::All) => {
+                map.centres.clear();
+                map.hide_days = false;
+                map.linked = false;
+                map.incoming = 1;
+                map.outgoing = 1;
+                map.rebuild();
+            }
+            Op::Graph(Action::Depth(input)) => {
+                let d = if input {
+                    &mut map.incoming
+                } else {
+                    &mut map.outgoing
+                };
+                *d = (*d + 1) % 6;
+                map.rebuild();
             }
             Op::Graph(Action::Open(_)) | Op::Apply | Op::Enter => {
                 let id = if let Op::Graph(Action::Open(id)) = op {
@@ -253,6 +398,13 @@ impl Desktop {
                 } else {
                     return Ok(());
                 };
+                if !map.shown.contains(&id) {
+                    return Err(Error::Stale);
+                }
+                if !map.centres.is_empty() && map.current.is_some() {
+                    self.field = None;
+                    return self.jump(Target::page(id), cx);
+                }
                 let i = self
                     .tabs
                     .iter()
@@ -336,6 +488,46 @@ impl Map {
             .child(button("−", Op::Graph(Action::Zoom(0.8)), false, cx))
             .child(button("+", Op::Graph(Action::Zoom(1.25)), false, cx))
             .child(button("Reset", Op::Graph(Action::Fit), false, cx))
+            .child(button(
+                "Hide daily notes",
+                Op::Graph(Action::HideDays),
+                self.hide_days,
+                cx,
+            ))
+            .when(self.current.is_some(), |s| {
+                s.child(button("Local graph", Op::Graph(Action::Local), false, cx))
+            })
+            .when_some(self.pin_candidate(), |s, i| {
+                s.child(button(
+                    format!(
+                        "{} center · {}",
+                        if self.centres.contains(&i) {
+                            "Remove"
+                        } else {
+                            "Set"
+                        },
+                        self.nodes[i].title.chars().take(22).collect::<String>()
+                    ),
+                    Op::Graph(Action::Pin),
+                    false,
+                    cx,
+                ))
+            })
+            .when(!self.centres.is_empty(), |s| {
+                s.child(button(
+                    format!("In {}", self.incoming),
+                    Op::Graph(Action::Depth(true)),
+                    false,
+                    cx,
+                ))
+                .child(button(
+                    format!("Out {}", self.outgoing),
+                    Op::Graph(Action::Depth(false)),
+                    false,
+                    cx,
+                ))
+            })
+            .child(button("All nodes", Op::Graph(Action::All), false, cx))
     }
     fn surface(
         width: f32,
@@ -409,6 +601,12 @@ impl Map {
         let (mut left, mut right, mut top, mut bottom) = (0_f32, 0_f32, 0_f32, 0_f32);
         let mut count = 0;
         for n in self.nodes.iter().filter(|n| self.visible(n)) {
+            if count == 0 {
+                left = n.x;
+                right = n.x;
+                top = n.y;
+                bottom = n.y;
+            }
             left = left.min(n.x);
             right = right.max(n.x);
             top = top.min(n.y);
@@ -498,7 +696,7 @@ impl Map {
                 0x358dc0
             } else if hot.is_some() {
                 0xb6c7d1
-            } else if Some(n.id) == self.current {
+            } else if self.centres.contains(&i) || Some(n.id) == self.current {
                 0x219878
             } else if n.degree() == 0 {
                 0x93aaba
@@ -591,6 +789,32 @@ impl Map {
         } else {
             "Drag to pan, scroll to zoom, click a node to open its page".into()
         };
+        let detail = format!(
+            "{}{}{}{}",
+            if self.limited {
+                "Limit reached · Narrow the graph. "
+            } else {
+                ""
+            },
+            if self.conflict {
+                "Center kept despite filter. "
+            } else {
+                ""
+            },
+            if self.centres.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Centers: {} · ",
+                    self.centres
+                        .iter()
+                        .map(|&i| self.nodes[i].title.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+            detail
+        );
         let header = self.header(width, view, cx);
         div()
             .size_full()
@@ -650,4 +874,106 @@ fn layout_rings_are_finite_and_distinct() {
         assert!(x.is_finite() && y.is_finite());
         assert!(occupied.insert((x.round() as i32, y.round() as i32)));
     }
+}
+
+#[test]
+fn local_graph_v3_and_limits() {
+    let id = |i: usize| {
+        let mut key = [0; 12];
+        key[0] = (i % 64) as u8;
+        key[1] = (i / 64) as u8;
+        Id::encode(key)
+    };
+    let node = |i| Node {
+        id: id(i),
+        title: if i == 3 {
+            "Daily · 2027-01-01".into()
+        } else {
+            format!("Page {i}")
+        },
+        x: i as f32,
+        y: 0.,
+        incoming: 0,
+        outgoing: 0,
+    };
+    let mut m = Map {
+        nodes: (0..5).map(node).collect(),
+        raw: BTreeSet::from([(0, 1), (1, 2), (2, 0), (3, 0)]),
+        edges: Default::default(),
+        current: Some(id(0)),
+        linked: false,
+        shown: Default::default(),
+        centres: vec![0],
+        incoming: 1,
+        outgoing: 0,
+        hide_days: false,
+        limited: false,
+        conflict: false,
+        query: String::new(),
+        hits: vec![],
+        index: None,
+        hover: None,
+        zoom: 1.,
+        pan: (0., 0.),
+        drag: None,
+    };
+    m.rebuild();
+    assert_eq!(m.shown, BTreeSet::from([id(0), id(2), id(3)]));
+    m.hide_days = true;
+    m.rebuild();
+    assert_eq!(m.shown, BTreeSet::from([id(0), id(2)]));
+    m.incoming = 0;
+    m.outgoing = 2;
+    m.rebuild();
+    assert_eq!(m.shown, BTreeSet::from([id(0), id(1), id(2)]));
+    assert_eq!(m.edges.len(), 3);
+    m.filter("page 4".into());
+    assert_eq!(m.pin_candidate(), Some(4));
+    m.filter("ge 4".into());
+    assert_eq!(m.pin_candidate(), None);
+    let original = m.nodes[0].title.clone();
+    m.nodes[0].title = "Page 4 extras".into();
+    m.filter("page 4".into());
+    assert_eq!(m.pin_candidate(), Some(0));
+    m.nodes[0].title = original;
+    m.filter("page 4".into());
+    m.centres.push(4);
+    m.outgoing = 0;
+    m.linked = true;
+    m.rebuild();
+    assert!(m.conflict);
+    assert_eq!(m.shown, BTreeSet::from([id(0), id(4)]));
+    assert!(m.edges.is_empty());
+    m.centres = vec![3];
+    m.rebuild();
+    assert_eq!(m.shown, BTreeSet::from([id(3)]));
+    assert!(m.conflict);
+    m.centres = vec![504];
+    m.nodes = (0..505).map(node).collect();
+    m.hide_days = false;
+    m.raw = (0..505)
+        .flat_map(|i| (1..8).map(move |k| (i, (i + k) % 505)))
+        .collect();
+    m.rebuild();
+    assert_eq!(m.shown, BTreeSet::from([id(504)]));
+    m.centres.clear();
+    m.rebuild();
+    assert!(m.limited);
+    assert_eq!(m.counts(), (500, 2000));
+    assert_eq!(
+        m.shown,
+        (0..505)
+            .map(id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(500)
+            .collect()
+    );
+    assert!(
+        m.edges
+            .iter()
+            .all(|&(i, j)| m.shown.contains(&id(i)) && m.shown.contains(&id(j)))
+    );
+    m.scale(1.25, 10., 10.);
+    assert!(m.zoom > 1.);
 }

@@ -146,3 +146,12 @@ Use ⌘/ → Query pages. Pick pages with AND, OR or AND NOT. After choosing P, 
 
 - Locked offline synthetic workspace. 45 core tests passed. query_pages_v3 compared ordered document and block IDs for all four expressions, empty intersection, extra sibling, invalid targets, capacity and truncation. 223 desktop tests passed with one ignored. query_pages_builder_bounds verified operator and size limits. query_pages_temporary clicked the group and result controls, located row c, then returned to the original caret with the same document.
 - Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-89 and rebuild. No query data is persisted.
+
+## LL-90 · Local graph
+
+Open Graph Overview and scroll the top controls to Local graph. Search for a page, then Set center to include a second page. Toggle Hide daily notes or Linked only. In and Out cycle independently from 0 to 5. All nodes clears the centers and structural filters. Click a local result to open the original, then ⌘, to go back.
+
+在 Graph Overview 顶栏横向滚到 Local graph，从当前页进入局部图；按标题搜索并用 Set center 选择第二中心。In 和 Out 分别在 0 至 5 层循环。All nodes 清除中心与图过滤，点击节点打开原文，⌘, 返回。
+
+- Locked offline synthetic graphs. 225 desktop tests passed with one ignored. local_graph_v3_and_limits checked A,B,C,J,K, correct directional reachability, journal filtering, isolated centers, center priority, zoom and 505 distinct nodes with 3,535 edges capped at 500 and 2,000. local_graph_navigation checked 0 outgoing hops, pinning an adjacent page outside the current depth, reset, opening a local result and returning without changing the document. overview_links_search_and_jump exercised clicking and linked-only behavior.
+- Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-90 and rebuild. No new data is stored.

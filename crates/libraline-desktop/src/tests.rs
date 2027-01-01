@@ -9635,3 +9635,38 @@ fn query_pages_temporary(cx: &mut TestAppContext) {
     f.keys(cx, "escape");
     assert!(f.update(cx, |h, _, _| h.query.is_none()));
 }
+
+#[gpui::test]
+fn local_graph_navigation(cx: &mut TestAppContext) {
+    use ui::overview::Action;
+    let (f, _dir, [p, _, _]) = link_sample(cx);
+    let before = f.doc(cx);
+    let caret = f.focus_point(cx);
+    f.op(cx, Op::Overview);
+    f.op(cx, Op::Graph(Action::Local));
+    let counts = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        h.field
+            .as_ref()
+            .unwrap()
+            .overview
+            .as_ref()
+            .unwrap()
+            .counts()
+    };
+    assert_eq!(f.update(cx, counts), (4, 3));
+    for _ in 0..5 {
+        f.op(cx, Op::Graph(Action::Depth(false)));
+    }
+    assert_eq!(f.update(cx, counts), (1, 0));
+    f.input(cx, "Station");
+    f.op(cx, Op::Graph(Action::Pin));
+    assert_eq!(f.update(cx, counts), (2, 1));
+    f.op(cx, Op::Graph(Action::All));
+    assert_eq!(f.update(cx, counts), (4, 3));
+    f.op(cx, Op::Graph(Action::Local));
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).id, p);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), before);
+    assert_eq!(f.focus_point(cx), caret);
+}
