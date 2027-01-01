@@ -731,72 +731,6 @@ impl Render for Desktop {
         } else if !panel_only && self.nav.is_none() && self.panel_focus.is_focused(w) {
             self.focus(w, cx);
         }
-        let top = appearance::header()
-            .id("editor-top")
-            .overflow_x_scroll()
-            .text_sm()
-            .child(self.nav_button(cx))
-            .when(self.diary_available(), |s| {
-                s.child(button("日历", PickDay, self.daily.picker.is_some(), cx))
-            })
-            .when(split && !self.daily.unbound(), |s| {
-                s.child(button(
-                    if self.side == 0 {
-                        "① → ②"
-                    } else {
-                        "② → ①"
-                    },
-                    Other,
-                    true,
-                    cx,
-                ))
-            })
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("find-note")
-                    .keyboard("查找文档或块")
-                    .flex_none()
-                    .w(px(if width >= 640. { 200. } else { 76. }))
-                    .h(px(30.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(0xf5f7f9))
-                    .text_color(rgb(0x485f70))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|h, _, w, cx| h.act(Search, w, cx)))
-                    .child(if width >= 640. {
-                        tr(cx, "⌕  Find a page   ⌘F", "⌕  查找文档或块   ⌘F")
-                    } else {
-                        tr(cx, "Find", "查找")
-                    }),
-            )
-            .child(button("新建", New, false, cx))
-            .child(button(
-                if split { "关栏" } else { "分栏" },
-                if split { Close } else { Split },
-                false,
-                cx,
-            ))
-            .child(button(
-                "/  命令",
-                Commands { typed_slash: false },
-                false,
-                cx,
-            ));
-        let top = top.when(
-            self.disk.store.is_some() && !self.sidebar_visible(window_width),
-            |s| {
-                s.child(button("Graph Overview", Overview, false, cx))
-                    .child(button("工作区", Workspaces, false, cx))
-                    .when(
-                        self.prefs.collapsed && appearance::docked(window_width),
-                        |s| s.child(button("展开侧栏", Sidebar, false, cx)),
-                    )
-            },
-        );
         let mut root = div()
             .size_full()
             .flex()
@@ -863,11 +797,23 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .when(self.daily.current.is_none(), |s| s.child(top))
-            .when(self.daily.current.is_some(), |s| {
-                s.child(self.diary_bar(window_width, cx))
-            });
+            .child(self.writing_bar(width, split, cx));
         root = self.safety_bars(root, cx);
+        if !self.status.is_empty()
+            && !self.status.starts_with("工作区已打开")
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|f| f.title || f.palette.is_some())
+        {
+            root = root.child(
+                div()
+                    .px_3()
+                    .text_sm()
+                    .text_color(rgb(0x536879))
+                    .child(self.status.clone()),
+            );
+        }
         if let Some(preview) = self
             .field
             .as_ref()
@@ -1089,33 +1035,15 @@ impl Render for Desktop {
             if self.daily.flow.borrow().failed {
                 root = root.child(bar().child(button("加载失败 · 重试", RetryDays, true, cx)));
             }
-            let status = if self.status.is_empty() {
-                "按规范标题识别 · 与原文共享草稿".to_owned()
-            } else {
-                self.status.clone()
-            };
-            let idle = !hidden
-                && self.daily.unbound()
-                && self.field.as_ref().is_none_or(|f| f.palette.is_some())
-                && (self.status.is_empty() || self.status.starts_with("工作区已打开"));
-            root = root.child(stream);
-            if !idle {
-                root = root.child(
-                    bar()
-                        .text_sm()
-                        .child(button(
-                            format!("{} {}", tr(cx, "Editing", "编辑"), key.1),
-                            JumpFocus,
-                            hidden,
-                            cx,
-                        ))
-                        .child(div().flex_1().truncate().child(if hidden {
-                            locale::label(cx, "已离开编辑位置 · 点击日期跳回").into()
-                        } else {
-                            locale::label(cx, &status).to_owned()
-                        })),
-                );
+            if hidden {
+                root = root.child(bar().child(button(
+                    format!("Return to {}", key.1),
+                    JumpFocus,
+                    true,
+                    cx,
+                )));
             }
+            root = root.child(stream);
             return self.shell(self.with_commands(root, false, w, cx), dock, w, cx);
         }
         if let Some(collaboration::Confirmation {
@@ -1591,49 +1519,19 @@ impl Render for Desktop {
         if let Some(repo) = &self.repository {
             panes = panes.child(repo.render(cx));
         }
-        let state = if self.disk.uncertain.contains(&d.id) {
-            "结果待确认"
-        } else if self.disk.pending.contains_key(&d.id) {
-            "保存中"
-        } else if self.disk.failed.contains(&d.id) && session.dirty() {
-            "保存失败 · 重试"
-        } else if session.dirty() {
-            "未保存"
-        } else {
-            "已保存"
-        };
-        let indicator = div().text_xs().text_color(rgb(0x768b99));
-        #[cfg(test)]
-        let indicator = indicator.debug_selector(|| state.into());
-        let hint = if p.marked {
-            "正在组合输入"
-        } else if self.status.is_empty() {
-            "输入 / 查看命令 · F6 选择按钮"
-        } else {
-            self.status.as_str()
-        };
-        root = root.child(panes).child(
-            bar()
-                .text_sm()
-                .text_color(rgb(0x536879))
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child(locale::label(cx, hint).to_string()),
-                )
-                .when_some(
-                    current.and_then(|b| {
-                        self.board
-                            .current
-                            .as_ref()?
-                            .access
-                            .children
-                            .values()
-                            .any(|c| c.task == b.id)
-                            .then_some(b.id)
-                    }),
-                    |bar, _| {
+        let message = self.save_warning(d.id);
+        let related = current.is_some_and(|b| {
+            self.board
+                .current
+                .as_ref()
+                .is_some_and(|board| board.access.children.values().any(|c| c.task == b.id))
+        });
+        if related || message.is_some() {
+            root = root.child(
+                bar()
+                    .text_sm()
+                    .children(message.map(|m| div().text_color(rgb(0x8a5314)).child(m)))
+                    .when(related, |bar| {
                         bar.child(button(
                             if session.dirty() {
                                 "协作 · 尚未核对草稿"
@@ -1644,40 +1542,10 @@ impl Render for Desktop {
                             false,
                             cx,
                         ))
-                    },
-                )
-                .when_some(current.filter(|b| b.depth > 7), |s, b| {
-                    s.child(format!("{} {}", tr(cx, "Level", "层级"), b.depth + 1))
-                })
-                .child(format!(
-                    "{} {}",
-                    d.blocks.len(),
-                    tr(
-                        cx,
-                        if d.blocks.len() == 1 {
-                            "block"
-                        } else {
-                            "blocks"
-                        },
-                        "块"
-                    )
-                ))
-                .child(indicator.child(if state == "保存失败 · 重试" {
-                    tr(cx, "Save failed · Retry with ⌘S", "保存失败 · ⌘S 重试")
-                } else if self.needs_binding(d.id) {
-                    tr(
-                        cx,
-                        "⌘S to add this draft to the graph",
-                        "按 ⌘S 将本草稿加入工作区",
-                    )
-                } else if state == "未保存" && self.unsaved(p.id) {
-                    tr(cx, "Unsaved", "未保存")
-                } else if state == "已保存" || state == "未保存" {
-                    ""
-                } else {
-                    locale::label(cx, state)
-                })),
-        );
+                    }),
+            );
+        }
+        root = root.child(panes);
         self.shell(
             self.with_commands(root, split && !compact, w, cx),
             dock,
@@ -2236,7 +2104,7 @@ fn cross_label(expiry: Option<u64>) -> String {
 }
 
 impl Desktop {
-    fn toggle_nav(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_nav(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.daily.confirm.is_some() {
             return;
         }
@@ -2291,20 +2159,6 @@ impl Desktop {
             }
         }
     }
-    pub(super) fn nav_button(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id("nav-toggle")
-            .keyboard("文档")
-            .flex_none()
-            .text_sm()
-            .text_color(rgb(0x415465))
-            .px_2()
-            .py_1()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(0xe8eef3)))
-            .on_click(cx.listener(|h, _, w, cx| h.toggle_nav(w, cx)))
-            .child(locale::label(cx, "☰  文档"))
-    }
     fn shell(
         &self,
         body: gpui_kit::Div,
@@ -2320,7 +2174,7 @@ impl Desktop {
                     .absolute()
                     .left(px(20.))
                     .right(px(20.))
-                    .bottom(px(48.))
+                    .top(px(appearance::TOP))
                     .px_3()
                     .py_1()
                     .rounded_md()

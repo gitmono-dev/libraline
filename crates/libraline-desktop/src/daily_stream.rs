@@ -440,7 +440,7 @@ impl Desktop {
             let mut conflict = false;
             let mut heading = div()
                 .absolute()
-                .top(px(y + 31.))
+                .top(px(y + 36.))
                 .left(px(inset))
                 .right(px(inset))
                 .child(

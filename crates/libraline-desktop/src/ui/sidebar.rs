@@ -44,6 +44,25 @@ fn workspace_label(name: &str, cx: &Context<Desktop>) -> impl IntoElement {
         .child(arrow)
 }
 
+struct Toolbar {
+    search: f32,
+    pair: bool,
+    commands: bool,
+}
+impl Toolbar {
+    fn new(width: f32, leading: usize) -> Self {
+        // Padding, status, spacer, gaps and More always stay on screen.
+        let free = width - 24. - 10. - 28. - 12. - leading as f32 * 32.;
+        let pair = free >= 296.;
+        let commands = free >= 232.;
+        Self {
+            search: free.clamp(76., 200.),
+            pair,
+            commands,
+        }
+    }
+}
+
 fn tool(
     label: &'static str,
     glyph: &'static str,
@@ -56,18 +75,13 @@ fn tool(
     item.flex_none()
         .cursor_pointer()
         .rounded_md()
-        .px_1()
-        .h(px(28.))
+        .size(px(28.))
         .flex()
         .items_center()
-        .text_color(rgb(0x586e7e))
-        .text_size(px(17.))
+        .justify_center()
         .hover(|s| s.bg(rgb(0xedf2f5)))
         .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
-        .when(matches!(op, Op::PickDay), |s| {
-            s.child(symbol("calendar", 0x586e7e))
-        })
-        .when(!matches!(op, Op::PickDay), |s| s.child(glyph))
+        .child(symbol(glyph, 0x586e7e))
 }
 
 fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -> impl IntoElement {
@@ -97,36 +111,89 @@ impl Desktop {
                 || appearance::fits_pair(width - appearance::RAIL))
     }
 
-    pub(super) fn diary_bar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn save_warning(&self, id: Id) -> Option<&'static str> {
+        if self.disk.uncertain.contains(&id) {
+            Some("Waiting for save confirmation")
+        } else if self.disk.failed.contains(&id) {
+            Some("Save failed · Retry with ⌘S")
+        } else if self.needs_binding(id) {
+            Some("⌘S to add this draft to the graph")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn write_state(&self) -> &'static str {
+        if !self.disk.uncertain.is_empty() {
+            "结果待确认"
+        } else if !self.disk.failed.is_empty() {
+            "保存失败 · 重试"
+        } else if !self.disk.pending.is_empty() {
+            "保存中"
+        } else if self.disk.store.is_none()
+            || self.daily.composing
+            || self.daily.retained
+            || self
+                .tabs
+                .iter()
+                .flatten()
+                .any(|p| p.marked || self.unsaved(p.id))
+        {
+            "未保存"
+        } else {
+            "已保存"
+        }
+    }
+
+    pub(super) fn writing_bar(
+        &self,
+        width: f32,
+        split: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         use Op::*;
+        let expand = self.prefs.collapsed
+            && self.disk.store.is_some()
+            && appearance::docked(width)
+            && (!split || appearance::fits_pair(width - appearance::RAIL))
+            && self.repository.is_none();
+        let today = self
+            .daily
+            .current
+            .is_some_and(|k| k.1 != self.calendar.today);
+        let other = split && self.repository.is_none();
+        let layout = Toolbar::new(
+            width,
+            usize::from(expand) + usize::from(today) + usize::from(other),
+        );
+        let find = div().id("find-note").keyboard("查找文档或块");
+        #[cfg(test)]
+        let find = find.debug_selector(|| "writing-search".into());
+        let state = self.write_state();
+        let dot = div()
+            .flex_none()
+            .size(px(10.))
+            .rounded_full()
+            .bg(rgb(match state {
+                "已保存" => 0x69b999,
+                "保存失败 · 重试" | "结果待确认" => 0xb64040,
+                _ => 0x849eae,
+            }));
+        #[cfg(test)]
+        let dot = dot.debug_selector(|| state.into());
         appearance::header()
-            .id("diary-header")
-            .overflow_x_scroll()
-            .gap_1()
-            .when(!self.sidebar_visible(width), |bar| {
-                bar.child(self.nav_button(cx))
-                    .child(tool("日历", "▦", PickDay, cx))
-                    .child(tool("Graph Overview", "⚯", Overview, cx))
-                    .child(tool("工作区", "⌄", Workspaces, cx))
-                    .when(appearance::docked(width), |s| {
-                        s.child(tool("展开侧栏", "»", Sidebar, cx))
-                    })
-            })
-            .child(div().flex_1())
-            .when(
-                self.daily
-                    .current
-                    .is_some_and(|k| k.1 != self.calendar.today),
-                |s| s.child(button("回到今天", Diary, false, cx)),
-            )
-            .child(div().size(px(10.)).rounded_full().bg(rgb(0x69b999)).mr_2())
+            .id("writing-bar")
+            .gap(px(4.))
+            .when(expand, |s| s.child(tool("展开侧栏", "expand", Sidebar, cx)))
+            .when(today, |s| s.child(tool("回到今天", "today", Diary, cx)))
+            .when(other, |s| s.child(tool("切换栏", "switch", Other, cx)))
+            .child(div().flex_1().min_w_0())
+            .child(dot)
             .child(
-                div()
-                    .id("find-note")
-                    .keyboard("查找文档或块")
-                    .flex_none()
-                    .w(px(200.))
+                find.flex_none()
+                    .w(px(layout.search))
                     .h(px(30.))
+                    .bg(rgb(0xffffff))
                     .border_1()
                     .border_color(rgb(0xc4ccd2))
                     .rounded_full()
@@ -140,15 +207,29 @@ impl Desktop {
                     .hover(|s| s.bg(rgb(0xf6f9fa)))
                     .on_click(cx.listener(|h, _, w, c| h.act(Search, w, c)))
                     .child(symbol("search", 0x526575))
-                    .child(locale::label(cx, "Find or Create Page")),
+                    .child(div().truncate().min_w_0().child(if layout.search < 190. {
+                        "Find"
+                    } else {
+                        "Find or Create Page"
+                    })),
             )
-            .when(self.sidebar_visible(width), |s| {
-                s.child(tool("日历", "▦", PickDay, cx))
+            .when(layout.pair, |s| s.child(tool("新建", "new", New, cx)))
+            .child(tool("更多操作", "more", Tools, cx))
+            .when(layout.pair, |s| {
+                s.child(if split {
+                    tool("关栏", "split", Close, cx)
+                } else {
+                    tool("分栏", "split", Split, cx)
+                })
             })
-            .child(tool("新建", "＋", New, cx))
-            .child(tool("更多操作", "•••", Tools, cx))
-            .child(tool("分栏", "◫", Split, cx))
-            .child(tool("命令", "／", Commands { typed_slash: false }, cx))
+            .when(layout.commands, |s| {
+                s.child(tool(
+                    "命令",
+                    "commands",
+                    Commands { typed_slash: false },
+                    cx,
+                ))
+            })
     }
 
     pub(super) fn sidebar(
@@ -275,15 +356,7 @@ impl Desktop {
                         )
                     }),
             )
-            .child(list)
-            .child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .text_color(rgb(0xe6eef3))
-                    .text_lg()
-                    .child("LibraLine"),
-            );
+            .child(list);
         div()
             .size_full()
             .relative()
@@ -321,6 +394,48 @@ fn symbol(icon: &'static str, color: u32) -> impl IntoElement {
                         path.line_to(at(x, 8.));
                         path.line_to(at(x + 4., 12.));
                     }
+                }
+                "expand" => {
+                    for x in [3., 8.] {
+                        line(x, 4., x + 4., 8.);
+                        line(x + 4., 8., x, 12.);
+                    }
+                }
+                "new" => {
+                    line(2., 8., 14., 8.);
+                    line(8., 2., 8., 14.);
+                }
+                "more" => {
+                    for x in [2.5, 8., 13.5] {
+                        w.paint_quad(
+                            fill(
+                                Bounds::new(at(x - 1.65, 6.35), size(px(3.3), px(3.3))),
+                                rgb(color),
+                            )
+                            .corner_radii(px(1.65)),
+                        );
+                    }
+                    return;
+                }
+                "commands" => line(5., 15., 11., 1.),
+                "split" => {
+                    for x in [1.5, 8., 14.5] {
+                        line(x, 2., x, 14.);
+                    }
+                    for y in [2., 14.] {
+                        line(1., y, 15., y);
+                    }
+                }
+                "switch" => {
+                    line(1., 5., 14., 5.);
+                    line(11., 2., 14., 5.);
+                    line(15., 11., 2., 11.);
+                    line(2., 11., 5., 14.);
+                }
+                "today" => {
+                    line(2., 8., 8., 2.);
+                    line(8., 2., 14., 8.);
+                    line(8., 2., 8., 15.);
                 }
                 "tasks" => {
                     line(1., 8., 5., 12.);
@@ -571,6 +686,30 @@ impl Desktop {
         items
     }
 
+    fn more_actions(&self) -> Vec<(&'static str, Op)> {
+        use Op::*;
+        let mut items = self.day_actions();
+        if self.diary_available() && self.daily.current.is_none() {
+            items.push(("跳转日期", PickDay));
+        }
+        if self.repository.is_none() {
+            items.push(("All Pages", Pages));
+            if self.disk.store.is_some() {
+                items.extend([("Graph Overview", Overview), ("工作区", Workspaces)]);
+            }
+        }
+        items.push(("新建", New));
+        items.push(
+            if self.daily.current.is_none() && self.tabs[self.tab].len() == 2 {
+                ("关栏", Close)
+            } else {
+                ("分栏", Split)
+            },
+        );
+        items.push(("命令", Commands { typed_slash: false }));
+        items
+    }
+
     pub(super) fn more_key(
         &mut self,
         key: &str,
@@ -578,7 +717,7 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = self.day_actions();
+        let items = self.more_actions();
         let Some(index) = self.daily.more else { return };
         let n = items.len();
         match key {
@@ -622,8 +761,8 @@ impl Desktop {
             .occlude()
             .track_focus(&self.nav_focus)
             .capture_key_down(cx.listener(Self::key));
-        for (i, (label, op)) in self.day_actions().into_iter().enumerate() {
-            let item = div().id(label);
+        for (i, (label, op)) in self.more_actions().into_iter().enumerate() {
+            let item = div().id(("more-item", i));
             #[cfg(test)]
             let item = item.debug_selector(move || label.into());
             popup = popup.child(

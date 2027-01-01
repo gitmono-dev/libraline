@@ -61,6 +61,7 @@ enum Op {
     SetLanguage(Language),
     Star,
     Tools,
+    Pages,
     BrowseDay(daily::Key),
     Sidebar,
     Overview,
@@ -733,11 +734,16 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(op, Op::Pages) {
+            self.daily.more = None;
+            self.toggle_nav(w, cx);
+            return;
+        }
         if matches!(op, Op::Tools)
             && (self.field.is_some()
                 || self.menu.is_some()
                 || self.daily.confirm.is_some()
-                || self.daily.current.is_none())
+                || self.daily.picker.is_some())
         {
             return;
         }
@@ -1016,10 +1022,10 @@ impl Desktop {
             op,
             Workspaces | Settings | Star | Tools | Sidebar | Overview
         ) {
-            if (self.disk.store.is_none() && !matches!(op, Settings))
+            if (self.disk.store.is_none() && !matches!(op, Settings | Tools))
                 || self.disk.choosing
                 || self.active().marked
-                || self.repository.is_some()
+                || (self.repository.is_some() && !matches!(op, Tools))
             {
                 return Err(Error::Stale);
             }
@@ -1200,9 +1206,9 @@ impl Desktop {
         match op {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
-            | Settings | SetLanguage(_) | Star | Tools | BrowseDay(_) | Sidebar | Overview
-            | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_)
-            | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            | Settings | SetLanguage(_) | Star | Tools | Pages | BrowseDay(_) | Sidebar
+            | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..)
+            | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

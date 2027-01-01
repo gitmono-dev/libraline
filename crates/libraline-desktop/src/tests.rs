@@ -6957,13 +6957,13 @@ fn controls_keyboard(cx: &mut TestAppContext) {
         cx.simulate_window_resize(f.window, size(px(width), px(700.)));
         f.draw(cx);
         f.keys(cx, "f6");
-        assert_eq!(f.control(cx).as_deref(), Some("文档"));
-        f.keys(cx, "tab");
         assert_eq!(f.control(cx).as_deref(), Some("查找文档或块"));
-        f.keys(cx, "shift-tab");
+        f.keys(cx, "tab tab");
+        assert_eq!(f.control(cx).as_deref(), Some("更多操作"));
         f.activate_control(cx, "enter");
+        f.keys(cx, "enter");
         assert!(f.update(cx, |h, w, _| h.nav_focus.is_focused(w)));
-        f.keys(cx, "escape f6 tab");
+        f.keys(cx, "escape f6");
         f.activate_control(cx, "space");
         assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().search.is_some()));
         f.keys(cx, "escape f6 escape");
@@ -7008,7 +7008,7 @@ fn controls_keyboard_protects_input(cx: &mut TestAppContext) {
     f.keys(cx, "tab");
     assert_eq!(f.doc(cx).blocks[1].depth, 1);
     f.keys(cx, "f6 tab");
-    assert_eq!(f.control(cx).as_deref(), Some("日历"));
+    assert_eq!(f.control(cx).as_deref(), Some("新建"));
     f.keys(cx, "escape cmd-/ f6");
     assert!(f.control(cx).is_none());
     f.keys(cx, "escape");
@@ -8022,5 +8022,70 @@ fn autosave_receipt_never_labels_a_newer_title_saved(cx: &mut TestAppContext) {
             current
         );
         assert!(!h.status.contains("已保存 r"));
+    });
+}
+
+#[gpui::test]
+fn shared_writing_toolbar(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
+    let before = f.doc(cx);
+    for width in [680., 727., 728., 1150., 1745.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(700.)));
+        for _ in 0..3 {
+            f.op(cx, Op::Diary);
+            f.draw(cx);
+            let search = vt.debug_bounds("writing-search").unwrap();
+            assert_eq!(search.size, size(px(200.), px(30.)));
+            f.op(cx, Op::Resume);
+            f.draw(cx);
+            assert_eq!(vt.debug_bounds("writing-search"), Some(search));
+            let mut right = search.right();
+            for label in ["新建", "更多操作", "分栏", "命令"] {
+                let bounds = vt.debug_bounds(label).unwrap();
+                assert_eq!(bounds.size, size(px(28.), px(28.)));
+                assert!(bounds.left() >= right && bounds.right() <= px(width));
+                right = bounds.right();
+            }
+            f.op(cx, Op::Tools);
+            assert!(vt.debug_bounds("跳转日期").is_some());
+            f.keys(cx, "escape");
+            if width >= 1150. {
+                f.op(cx, Op::Sidebar);
+                assert!(vt.debug_bounds("展开侧栏").is_some());
+                f.op(cx, Op::Sidebar);
+            }
+        }
+    }
+    assert_eq!(before, f.doc(cx));
+}
+
+#[gpui::test]
+fn save_warning_belongs_to_its_page(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "day");
+    f.op(cx, Op::Save);
+    f.settle(cx);
+    let first = f.doc(cx).id;
+    f.op(cx, Op::New);
+    let other = f.doc(cx).id;
+    assert_ne!(first, other);
+    f.update(cx, |h, _, _| {
+        // Model a second pane whose draft is independent of the first.
+        assert_eq!(h.tabs.len(), 2);
+        let dirty = h.tabs.iter().position(|tab| h.unsaved(tab[0].id)).unwrap();
+        let pane = h.tabs.remove(dirty);
+        assert!(!h.unsaved(h.tabs[0][0].id));
+        h.tabs[0].extend(pane);
+        assert_eq!(h.write_state(), "未保存");
+        let pane = h.tabs[0].split_off(1);
+        h.tabs.insert(dirty, pane);
+        let original = h.save_warning(other);
+        h.disk.failed.insert(first);
+        assert_eq!(h.save_warning(first), Some("Save failed · Retry with ⌘S"));
+        assert_eq!(h.save_warning(other), original);
+        h.disk.uncertain.insert(first);
+        assert_eq!(h.save_warning(first), Some("Waiting for save confirmation"));
+        assert_eq!(h.save_warning(other), original);
     });
 }

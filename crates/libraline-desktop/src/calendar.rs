@@ -289,7 +289,6 @@ impl Desktop {
                 appearance::header()
                     .id("today-top")
                     .overflow_x_scroll()
-                    .child(self.nav_button(cx))
                     .children(
                         self.diary_available()
                             .then(|| button("每日日记", Diary, false, cx)),
