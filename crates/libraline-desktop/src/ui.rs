@@ -1717,11 +1717,13 @@ impl Desktop {
             } else {
                 for (i, (label, _, action)) in entries.into_iter().enumerate() {
                     let (name, shortcut, icon) = commands::command_row(label, action);
-                    let row = div().id(("cmd", i));
+                    let execute = Execute(i, f.view.entity_id(), commands.generation);
+                    let row = div().id(("cmd", i)).keyboard(name);
                     #[cfg(test)]
                     let row = row.debug_selector(move || format!("slash-row-{i}"));
                     list = list.child(
                         row.flex()
+                            .flex_none()
                             .items_center()
                             .h(px(commands::ROW))
                             .px(px(6.))
@@ -1731,11 +1733,21 @@ impl Desktop {
                             .when(i == commands.index, |s| s.bg(rgb(0xd5dade)))
                             .when(i != commands.index, |s| s.hover(|s| s.bg(rgb(0xe8edf0))))
                             .child(div().flex_1().min_w_0().truncate().child(name))
-                            .child(
-                                div()
-                                    .text_color(rgb(0x91a0ad))
-                                    .text_size(px(12.))
-                                    .child(shortcut),
+                            .when(
+                                !shortcut.is_empty()
+                                    && pos.width
+                                        >= 56.
+                                            + name.chars().count() as f32 * 8.
+                                            + shortcut.chars().count() as f32 * 7.,
+                                |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(rgb(0x91a0ad))
+                                            .text_size(px(12.))
+                                            .child(shortcut),
+                                    )
+                                },
                             )
                             .child(
                                 div()
@@ -1748,7 +1760,7 @@ impl Desktop {
                             .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| {
                                 w.prevent_default()
                             })
-                            .on_click(cx.listener(move |h, _, w, c| h.act(Execute(i), w, c))),
+                            .on_click(cx.listener(move |h, _, w, c| h.act(execute, w, c))),
                     );
                 }
             }

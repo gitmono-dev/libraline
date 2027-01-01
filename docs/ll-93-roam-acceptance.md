@@ -45,3 +45,12 @@ Click Find or press ⌘F. Page titles precede matching blocks. Use ↑↓ or Pag
 
 - In an isolated HOME with locked offline dependencies, 195 desktop tests passed with one ignored. search_popover_keeps_editor_in_place checks three cycles in an empty day, a written day and both sides of a split editor using mouse and keyboard at 1150 × 760. The original block row stays within two points after navigation and cancellation. Selection and content are unchanged. search_popover_paging_and_guarded_creation checks 20 hits, two page advances, one move, a jump, stale actions, one new page with Chinese and emoji, empty and duplicate titles. search_snippet_preserves_graphemes verifies both cut points with emoji and combining accents. search_preedit, click_second_search_page, search_thousand, search_paths_jump_back and stale_search_does_not_follow_same_text also passed. Native V2 remains separate.
 - The LL-77 source reopened the closed v3 and v4 copies, matched the restored snapshots and backup digests and denied delivery. Reverting the search UI leaves created pages intact.
+
+## LL-79 · Slash commands
+
+Type / at a word boundary for writing commands. Type a keyword such as backup to include graph operations, or open Commands with ⌘/ for the full list. Search View remains a keyword for Find. Choose with ↑↓ and Return or click a row. Escape cancels. Type // for a literal slash.
+
+正文中用 / 打开写作命令。输入关键词仍可找到工作区与协作操作，⌘/ 或工具栏命令按钮显示全部可用项。方向键选中后按回车，或点击一行。Esc 取消，连续两个斜杠输入单个斜杠。
+
+- In an isolated HOME with locked offline dependencies and synthetic pages, 197 desktop tests passed with one ignored. slash_click_visible_rows_and_keyboard checks the 400 × 298 menu with 32-point rows, clicks the first, middle and last visible actions, undoes each and reproduces it with the keyboard. slash_modes_and_stale_mouse_rows checks scope, keyword lookup, Find and stale clicks. slash_in_active_pane, daily_slash_menu_shows_rows_at_the_editor, slash_paging_and_literal_contexts and slash_native_input also passed. Real input method tests remain separate.
+- The preceding version reopened both closed v3 and v4 copies, checked restored snapshots and backup digests and denied delivery. Revert only the menu and its action routing to restore the previous menu.

@@ -12,6 +12,8 @@ pub(super) struct Palette {
     pub evidence: bool,
     pub diary: bool,
     split_available: bool,
+    writing: bool,
+    pub generation: u64,
     pub escape_armed: bool,
     pub index: usize,
     pub query: String,
@@ -135,6 +137,27 @@ impl Palette {
         ENTRIES
             .iter()
             .copied()
+            // Keep full command keywords reachable even when typing directly in a block.
+            .filter(|(_, _, op)| {
+                !self.writing
+                    || !q.is_empty()
+                    || !matches!(
+                        op,
+                        Op::CreateWorkspace
+                            | Op::OpenWorkspace
+                            | Op::Restore
+                            | Op::Backup
+                            | Op::Export
+                            | Op::Delegate(_)
+                            | Op::Collaborate
+                            | Op::Memory
+                            | Op::Browse
+                            | Op::RebuildMemory
+                            | Op::Evidence(_)
+                            | Op::UpgradeEvidence
+                            | Op::Upgrade
+                    )
+            })
             .filter(|(_, _, op)| self.diary || !matches!(op, Op::Diary | Op::PickDay))
             .filter(|(_, _, op)| self.split_available || !matches!(op, Op::Close | Op::Other))
             .filter(|(_, _, op)| {
@@ -234,6 +257,7 @@ impl Desktop {
             owner,
             anchor,
             evidence: self.repo_evidence,
+            writing: typed_slash,
             escape_armed: typed_slash,
             ..Default::default()
         });
@@ -264,6 +288,7 @@ impl Desktop {
                 return;
             }
             if menu.composing != composing || menu.query != query {
+                menu.generation += 1;
                 menu.escape_armed = false;
                 menu.query = query.to_string();
                 menu.composing = composing;
@@ -311,8 +336,11 @@ impl Desktop {
         }
         let action = match op {
             Op::InsertTrigger(_) => op,
-            Op::Apply | Op::Enter | Op::Execute(_) => {
-                let index = if let Op::Execute(i) = op {
+            Op::Apply | Op::Enter | Op::Execute(..) => {
+                let index = if let Op::Execute(i, field, generation) = op {
+                    if field != f.view.entity_id() || menu.generation != generation {
+                        return Err(Error::Stale);
+                    }
                     i
                 } else {
                     menu.index
@@ -390,13 +418,17 @@ impl Palette {
         } else {
             0.
         };
-        let port = v.query(ViewportBounds);
+        // During a resize the view can still report the former column's bounds.
+        let port = v.query(ViewportBounds).filter(|bounds| {
+            let x = f32::from(bounds.center().x) - rail;
+            x >= fallback && x <= fallback + column && first.is_none_or(|s| s == size)
+        });
         let left = port
             .map_or(fallback, |b| f32::from(b.origin.x) - rail)
-            .clamp(0., available - 1.);
+            .clamp(fallback, (fallback + column - 1.).max(fallback));
         let right = port
             .map_or(fallback + column, |b| f32::from(b.right()) - rail)
-            .clamp(left + 1., available);
+            .clamp(left + 1., fallback + column);
         let width = (right - left).min(400.);
         // A daily block can be only one line tall; use the entire stream for the popup.
         let max_y = (f32::from(size.height) - 4.).max(1.);
@@ -440,7 +472,13 @@ impl Palette {
         let above = (start - 4. - top).max(0.);
         let below = (end - finish - 4.).max(0.);
         let want = 10. + ROW * n.clamp(1, 9) as f32;
-        let (y, height) = if below < want && above > below {
+        let mut input_y = ((start + finish) / 2. - 12.).clamp(top, (end - 24.).max(top));
+        let (y, height) = if above.max(below) < ROW + 10. {
+            // Dock the input and scrolling list together, never one over the other.
+            input_y = top.min((max_y - 28. - ROW - 10.).max(0.));
+            let y = input_y + 28.;
+            (y, (max_y - y).max(0.).min(want))
+        } else if below < want && above > below {
             let h = above.min(want);
             (start - 4. - h, h)
         } else {
@@ -458,7 +496,7 @@ impl Palette {
             width,
             height,
             input_x: x.clamp(left, (right - input_width).max(left)),
-            input_y: ((start + finish) / 2. - 12.).max(0.),
+            input_y,
             input_width,
         }
     }
@@ -474,7 +512,7 @@ pub(super) fn command_row(
         Task => ("TODO", "Cmd-enter", "✓"),
         InsertTrigger("[[") => ("Page Reference", "[[", "⑂"),
         InsertTrigger("((") => ("Block Reference", "((", "⊹"),
-        Search => ("Search View", "Cmd-f", "⌕"),
+        Search => ("Find", "Cmd-f", "⌕"),
         Style(Format::H1) => ("Heading 1", "Cmd-alt-1", "H₁"),
         Style(Format::H2) => ("Heading 2", "Cmd-alt-2", "H₂"),
         Style(Format::H3) => ("Heading 3", "Cmd-alt-3", "H₃"),

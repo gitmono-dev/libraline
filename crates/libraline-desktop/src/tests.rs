@@ -8268,3 +8268,78 @@ fn search_snippet_preserves_graphemes() {
         format!("…{}needle{}…", "👩‍🔬".repeat(16), "e\u{301}".repeat(46))
     );
 }
+
+#[gpui::test]
+fn slash_modes_and_stale_mouse_rows(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "body");
+    f.keys(cx, "home /");
+    let old = f.doc(cx);
+    let contains_backup = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.field
+                .as_ref()
+                .unwrap()
+                .palette
+                .as_ref()
+                .unwrap()
+                .entries()
+                .iter()
+                .any(|(_, _, op)| matches!(op, Op::Backup))
+        })
+    };
+    assert!(!contains_backup(cx));
+    let stale = f.update(cx, |h, _, _| {
+        let field = h.field.as_ref().unwrap();
+        Op::Execute(
+            0,
+            field.view.entity_id(),
+            field.palette.as_ref().unwrap().generation,
+        )
+    });
+    f.input(cx, "backup");
+    assert!(contains_backup(cx));
+    f.keys(cx, "escape cmd-/");
+    assert!(contains_backup(cx));
+    f.keys(cx, "escape /");
+    f.op(cx, stale);
+    assert_eq!(old, f.doc(cx));
+    assert!(!contains_backup(cx));
+    f.input(cx, "search view");
+    assert_eq!(commands::command_row("Find", Op::Search).0, "Find");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().search.is_some()));
+    f.keys(cx, "escape");
+    assert_eq!(old, f.doc(cx));
+}
+
+#[gpui::test]
+fn slash_click_visible_rows_and_keyboard(cx: &mut TestAppContext) {
+    for i in [0usize, 4, 8] {
+        let (f, _dir) = Fixture::diary(cx);
+        cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        f.input(cx, "test");
+        let original = f.doc(cx);
+        f.keys(cx, "home /");
+        f.draw(cx);
+        let menu = v.debug_bounds("palette").unwrap();
+        assert!((menu.size.height - px(298.)).abs() <= px(2.));
+        assert!((menu.size.width - px(400.)).abs() <= px(2.));
+        let row = v.debug_bounds(format!("slash-row-{i}").leak()).unwrap();
+        assert!((row.size.height - px(32.)).abs() <= px(1.));
+        assert!(row.top() >= menu.top() && row.bottom() <= menu.bottom());
+        v.simulate_click(row.center(), Default::default());
+        f.draw(cx);
+        let clicked = f.doc(cx);
+        assert_ne!(clicked.blocks, original.blocks);
+        f.keys(cx, "cmd-z");
+        assert_eq!(original.blocks, f.doc(cx).blocks);
+        f.keys(cx, "home /");
+        for _ in 0..=i {
+            f.keys(cx, "down");
+        }
+        f.keys(cx, "up enter");
+        assert_eq!(clicked.blocks, f.doc(cx).blocks);
+    }
+}

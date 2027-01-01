@@ -98,7 +98,7 @@ enum Op {
     Review(Id, usize, libraline_core::review::Action),
     Delegate(delegation::Choice),
     Commands { typed_slash: bool },
-    Execute(usize),
+    Execute(usize, gpui_kit::EntityId, u64),
     InsertTrigger(&'static str),
     CommandPage(bool),
     Search,
@@ -1261,7 +1261,7 @@ impl Desktop {
             }
             New => unreachable!(),
             Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
-            Execute(_) | InsertTrigger(_) | CommandPage(_) => return Err(Error::Stale),
+            Execute(..) | InsertTrigger(_) | CommandPage(_) => return Err(Error::Stale),
             Search => return self.start_search(w, cx),
             SearchPage(_) | Found(_) => return Err(Error::Stale),
             Choose(i) if self.is_day_choice(i) => return self.choose_day_link(w, cx),
