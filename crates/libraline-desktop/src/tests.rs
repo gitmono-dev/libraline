@@ -8737,3 +8737,297 @@ fn all_pages_v3_table(cx: &mut TestAppContext) {
     f.keys(cx, "escape");
     assert_eq!(f.doc(cx), changed);
 }
+
+impl Fixture {
+    fn shift_link(&self, cx: &mut TestAppContext, index: usize) {
+        let p = self.bullet_point(cx, index) + gpui::point(px(21.), px(0.));
+        let mut v = gpui::VisualTestContext::from_window(self.window, cx);
+        v.simulate_click(
+            p,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        self.draw(cx);
+    }
+}
+#[gpui::test]
+fn paired_reference_returns(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    cx.simulate_window_resize(f.window, size(px(1160.), px(780.)));
+    f.title(cx, "Station");
+    f.input(cx, "wind 3 m/s");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let station = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Guide");
+    f.input(cx, "((wind");
+    f.choose(cx, Target::row(station.id, station.blocks[0].id));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let guide = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "Source");
+    f.input(cx, "[[Gui");
+    f.choose(cx, Target::page(guide.id));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let source = f.doc(cx);
+    f.keys(cx, "cmd-d cmd-j");
+    let sides = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.columns()
+                .into_iter()
+                .map(|(t, i)| h.tabs[t][i].id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let old = sides(cx);
+    assert_eq!(old.len(), 2);
+    let anchor = f.focus_point(cx);
+    f.keys(cx, "cmd-shift-b");
+    assert!(f.update(cx, |h, w, _| h.nav_docked(w.viewport_size().width.into())));
+    f.shift_link(cx, 0);
+    assert!(f.update(cx, |h, _, _| h.nav.is_none()));
+    assert_eq!(f.doc(cx).id, guide.id);
+    let ab = sides(cx);
+    assert_eq!(ab[0], old[0]);
+    assert_ne!(ab[1], old[1]);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for width in [727., 728., 1160.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(780.)));
+        f.draw(cx);
+        assert_eq!(v.debug_bounds("page-title-0").is_some(), width >= 728.);
+        assert!(v.debug_bounds("page-title-1").is_some());
+        assert_eq!(sides(cx), ab);
+    }
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx).id, station.id);
+    assert_eq!(f.focus_point(cx).block, station.blocks[0].id);
+    f.input(cx, "北岸 ");
+    f.update(cx,|h,_,c|{
+        let (t,i)=h.columns()[1];
+        let view=h.tabs[t][i].view.read(c);
+        let object=&view.document().blocks()[0].kind().inline_content().unwrap().objects[0].object;
+        assert!(matches!(object,gpui_rich::model::inline::InlineObject::SmartChip{label,..} if label.contains("北岸 wind 3 m/s")),"{object:?}");
+    });
+    let edited = f.doc(cx);
+    assert_eq!(edited.blocks[0].content.body.plain(), "北岸 wind 3 m/s");
+    f.keys(cx, "cmd-,");
+    assert_eq!(sides(cx), ab);
+    assert_eq!(f.doc(cx), guide);
+    f.keys(cx, "cmd-,");
+    assert_eq!(sides(cx), old);
+    assert_eq!(f.doc(cx), source);
+    assert_eq!(f.focus_point(cx), anchor);
+    f.keys(cx, "cmd-.");
+    assert_eq!(
+        f.update(cx, |h, _, _| h.active().root),
+        Some(source.blocks[0].id)
+    );
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx), guide);
+    f.keys(cx, "cmd-j cmd-,");
+    assert_eq!(sides(cx), old);
+    assert_eq!(
+        f.update(cx, |h, _, _| h.active().root),
+        Some(source.blocks[0].id)
+    );
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.update(cx, |h, _, _| h.active().root), None);
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx), guide);
+    f.keys(cx, "cmd-j cmd-.");
+    assert_eq!(
+        f.update(cx, |h, _, _| h.active().root),
+        Some(source.blocks[0].id)
+    );
+    f.keys(cx, "cmd-,");
+    assert_eq!(sides(cx), ab);
+    assert_eq!(f.update(cx, |h, _, _| h.active().root), None);
+    f.keys(cx, "cmd-,");
+    assert_eq!(sides(cx), old);
+    // Revisit A through the opposite pane, zoom and restore its older focus.
+    f.keys(cx, "cmd-.");
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx), guide);
+    f.update(cx, |h, w, c| {
+        let p = h.active();
+        assert!(h.side_link(
+            p.view.entity_id(),
+            p.map.revision,
+            Target::row(source.id, source.blocks[0].id),
+            w,
+            c
+        ));
+    });
+    f.draw(cx);
+    assert_eq!(f.doc(cx), source);
+    f.keys(cx, "cmd-. cmd-, cmd-,");
+    assert_eq!(f.doc(cx), guide);
+    f.keys(cx, "cmd-j cmd-,");
+    assert_eq!(sides(cx), old);
+    assert_eq!(
+        f.update(cx, |h, _, _| h.active().root),
+        Some(source.blocks[0].id)
+    );
+    f.keys(cx, "cmd-,");
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.shift_link(cx, 0);
+    f.keys(cx, "cmd-j");
+    f.input(cx, "mark");
+    let new_source = f.doc(cx);
+    f.keys(cx, "cmd-j");
+    f.input(cx, "heading");
+    let new_guide = f.doc(cx);
+    assert_eq!(new_source.id, source.id);
+    assert_eq!(new_guide.id, guide.id);
+    let mut expected_source = source.blocks[0].content.body.clone();
+    expected_source.0.push(libraline_core::Span::Text(
+        "mark".into(),
+        Default::default(),
+    ));
+    let mut expected_guide = guide.blocks[0].content.body.clone();
+    expected_guide.0.insert(
+        0,
+        libraline_core::Span::Text("heading".into(), Default::default()),
+    );
+    assert_eq!(new_source.blocks.len(), 1);
+    assert_eq!(new_guide.blocks.len(), 1);
+    assert_eq!(new_source.blocks[0].content.body, expected_source);
+    assert_eq!(new_guide.blocks[0].content.body, expected_guide);
+    f.keys(cx, "cmd-j cmd-w");
+    assert_eq!(sides(cx), old);
+    assert_eq!(f.doc(cx), new_source);
+    f.autosave_wait(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let db = libraline_service::NoteService::open(dir.path()).unwrap();
+    let after = db.snapshot().unwrap();
+    for d in [edited, new_source, new_guide] {
+        assert_eq!(after.docs[&d.id], d);
+    }
+}
+
+#[gpui::test]
+fn paired_reference_same_document(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    cx.simulate_window_resize(f.window, size(px(1160.), px(780.)));
+    f.title(cx, "Station");
+    f.input(cx, "wind 3 m/s");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    f.keys(cx, "enter");
+    f.input(cx, "((wind");
+    f.choose(cx, libraline_core::graph::Target::row(d.id, d.blocks[0].id));
+    let before = f.doc(cx);
+    let caret = f.focus_point(cx);
+    f.shift_link(cx, 1);
+    assert_eq!(f.focus_point(cx).block, d.blocks[0].id);
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_some() && h.side == 1));
+    f.input(cx, "风");
+    assert_ne!(f.doc(cx).blocks, before.blocks);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.doc(cx).blocks, before.blocks);
+    f.keys(cx, "cmd-w");
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_none()
+        && h.tabs[h.tab].len() == 1));
+    assert_eq!(f.focus_point(cx), caret);
+    f.select(cx, Selection::caret(Point::new(d.blocks[0].id, 0)));
+    f.op(cx, Op::Delete);
+    let missing = f.doc(cx);
+    let consumed = f.update(cx, |h, w, c| {
+        let p = h.active();
+        h.side_link(
+            p.view.entity_id(),
+            p.map.revision,
+            libraline_core::graph::Target::row(d.id, d.blocks[0].id),
+            w,
+            c,
+        )
+    });
+    assert!(!consumed);
+    f.shift_link(cx, 0);
+    assert_eq!(missing, f.doc(cx));
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_none()));
+}
+
+#[gpui::test]
+fn paired_reference_daily(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(760.)));
+    f.op(cx, Op::New);
+    f.title(cx, "Station");
+    f.input(cx, "wind 3 m/s");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    f.op(cx, Op::Diary);
+    f.input(cx, "[[Station");
+    f.choose(cx, libraline_core::graph::Target::page(d.id));
+    let before = f.doc(cx);
+    let state = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            let flow = h.daily.flow.borrow();
+            (h.daily.current, flow.top, flow.offset)
+        })
+    };
+    let old = state(cx);
+    let caret = f.focus_point(cx);
+    assert!(old.0.is_some());
+    f.shift_link(cx, 0);
+    assert_eq!(f.doc(cx).id, d.id);
+    assert!(state(cx).0.is_none());
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_some()));
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), before);
+    assert_eq!(state(cx), old);
+    assert_eq!(f.focus_point(cx), caret);
+    f.shift_link(cx, 0);
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_some()));
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.pair.is_none() && h.daily.current == old.0));
+    f.op(cx, Op::SingleDay(old.0.unwrap(), Some(before.id)));
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_none()
+        && h.daily.current.is_none()));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.keys(cx, "enter");
+    let day = f.doc(cx);
+    let id = day.blocks[1].id;
+    f.update(cx, |h, _, c| {
+        h.workspace
+            .edit(
+                h.active().id,
+                day.revision,
+                vec![Edit::Replace(
+                    id,
+                    0..0,
+                    libraline_core::Body(vec![
+                        libraline_core::graph::Target::row(day.id, day.blocks[0].id)
+                            .span(String::new()),
+                    ]),
+                )],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    f.draw(cx);
+    f.shift_link(cx, 1);
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_some()
+        && h.tabs[h.tab].len() == 2));
+    f.op(cx, Op::Diary);
+    assert!(f.update(cx, |h, _, _| h.daily.current == old.0
+        && h.tabs[h.tab].len() == 1));
+    f.op(cx, Op::SingleDay(old.0.unwrap(), Some(before.id)));
+    assert!(f.update(cx, |h, _, _| h.daily.current.is_none()
+        && !h.paired()
+        && h.columns().len() == 1));
+}

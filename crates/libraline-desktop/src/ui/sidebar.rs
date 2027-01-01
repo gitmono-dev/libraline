@@ -122,7 +122,7 @@ impl Desktop {
             && appearance::docked(width)
             && (self.daily.current.is_some()
                 || self.calendar.visible
-                || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
+                || (!self.paired() && self.repository.is_none())
                 || appearance::fits_pair(width - appearance::RAIL))
     }
 
@@ -741,13 +741,11 @@ impl Desktop {
             }
         }
         items.push(("New", New));
-        items.push(
-            if self.daily.current.is_none() && self.tabs[self.tab].len() == 2 {
-                ("Close pane", Close)
-            } else {
-                ("Split view", Split)
-            },
-        );
+        items.push(if self.daily.current.is_none() && self.paired() {
+            ("Close pane", Close)
+        } else {
+            ("Split view", Split)
+        });
         items.push(("Commands", Commands { typed_slash: false }));
         items
     }

@@ -37,6 +37,7 @@ use libraline_editor::{Forest, move_by, ordered};
 use projection::{Projection, project, text};
 
 struct Pane {
+    zoom_epoch: u64,
     host: gpui_kit::WeakEntity<Desktop>,
     id: ViewId,
     view: Entity<RichDocumentView>,
@@ -209,6 +210,7 @@ struct Desktop {
     #[cfg(target_os = "macos")]
     replay: Option<measure::Replay>,
     menu: Option<links::Menu>,
+    pair: Option<[ViewId; 2]>,
     returns: Vec<links::Return>,
     disk: Disk,
     #[cfg(debug_assertions)]
@@ -275,6 +277,7 @@ impl Desktop {
             board: Default::default(),
             delegation: None,
             menu: None,
+            pair: None,
             returns: vec![],
             disk: Disk::default(),
             #[cfg(debug_assertions)]
@@ -430,14 +433,12 @@ impl Desktop {
         let initial = map.build(session.doc(), session.view(id)?, None);
         let view = self.writing_editor(initial, cx);
         view.update(cx, |v, cx| {
-            v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx)
+            v.set_asset_provider(Some(self.assets.borrow().provider.clone()), cx);
+            map.track_links(v, session.doc(), cx)
         });
         let entity = view.entity_id();
         cx.on_focus(&view.read(cx).focus_handle(cx), w, move |this, _, cx| {
-            if let Some(i) = this.tabs[this.tab]
-                .iter()
-                .position(|p| p.id == id && p.view.entity_id() == entity)
-            {
+            if let Some((t, i)) = this.shown(id, entity) {
                 if this
                     .field
                     .as_ref()
@@ -446,10 +447,10 @@ impl Desktop {
                     this.field = None;
                     this.status = "Back in the editor. Confirmation canceled.".into();
                 }
-                if this.side != i {
+                if (this.tab, this.side) != (t, i) {
                     this.menu = None;
                 }
-                this.side = i;
+                (this.tab, this.side) = (t, i);
                 cx.notify();
             }
         })
@@ -505,20 +506,21 @@ impl Desktop {
         })
         .detach();
         cx.observe_in(&view, w, move |this, v, w, cx| {
-            let Some(i) = this.tabs[this.tab]
-                .iter()
-                .position(|p| p.id == id && p.view.entity_id() == entity)
-            else {
+            let Some((t, i)) = this.shown(id, entity) else {
                 return;
             };
-            if v.read(cx).focus_handle(cx).is_focused(w) && this.side != i {
-                if this.side != i {
+            if v.read(cx).focus_handle(cx).is_focused(w) && (this.tab, this.side) != (t, i) {
+                if (this.tab, this.side) != (t, i) {
                     this.menu = None;
                 }
-                this.side = i;
+                (this.tab, this.side) = (t, i);
                 cx.notify()
             }
             let marked = v.update(cx, |v, cx| v.marked_text_range(w, cx)).is_some();
+            let previous = (this.tab, this.side);
+            if this.tab != t {
+                (this.tab, this.side) = (t, i);
+            }
             match this.receive(i, marked, Some(w), cx) {
                 Ok(true) => {
                     #[cfg(target_os = "macos")]
@@ -532,6 +534,9 @@ impl Desktop {
                     this.status = format!("Input rejected · {e}");
                     this.sync(cx)
                 }
+            }
+            if previous.0 != t && this.tab == t {
+                (this.tab, this.side) = previous;
             }
             #[cfg(target_os = "macos")]
             if let Some(replay) = &mut this.replay {
@@ -550,6 +555,7 @@ impl Desktop {
         })
         .detach();
         Ok(Pane {
+            zoom_epoch: 0,
             host: cx.weak_entity(),
             id,
             view,
@@ -683,6 +689,12 @@ impl Desktop {
         Ok(false)
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
+        if self
+            .pair
+            .is_some_and(|pair| !pair.contains(&self.active().id))
+        {
+            self.pair = None;
+        }
         self.refresh_labels();
         if std::mem::take(&mut self.prune) {
             let clip = self
@@ -699,52 +711,70 @@ impl Desktop {
                 }
             }
         }
-        for (side, p) in self.tabs[self.tab].iter_mut().enumerate() {
-            let session = self.workspace.session(p.id).unwrap();
-            let d = session.doc();
-            let state = session.view(p.id).unwrap();
-            if p.typing.is_some()
-                && (state.selection.is_some_and(|s| {
-                    d.block(s.focus.block).is_ok_and(|b| {
-                        matches!(b.content.style, libraline_core::Style::Code { .. })
+        let peer = self
+            .current_pair()
+            .and_then(|pair| self.locate(pair[1 - self.column()]))
+            .map(|p| p.0)
+            .filter(|t| *t != self.tab);
+        for tab in std::iter::once(self.tab).chain(peer) {
+            for (side, p) in self.tabs[tab].iter_mut().enumerate() {
+                let session = self.workspace.session(p.id).unwrap();
+                let d = session.doc();
+                let state = session.view(p.id).unwrap();
+                if p.typing.is_some()
+                    && (state.selection.is_some_and(|s| {
+                        d.block(s.focus.block).is_ok_and(|b| {
+                            matches!(b.content.style, libraline_core::Style::Code { .. })
+                        })
+                    }) || (tab, side) != (self.tab, self.side)
+                        && p.map.selection(p.view.read(cx)).map(|s| s.focus.block)
+                            != state.selection.map(|s| s.focus.block))
+                {
+                    p.typing = None;
+                }
+                if let Some(root) = p.root
+                    && d.subtree(root).is_err()
+                {
+                    p.root = None
+                }
+                let anchor = if (tab, side) != (self.tab, self.side) {
+                    p.map.anchor(p.view.read(cx)).and_then(|(old, offset)| {
+                        let target = state.scroll.unwrap_or(old);
+                        Some((
+                            p.map.target(target)?,
+                            if old == target { offset } else { 0. },
+                        ))
                     })
-                }) || side != self.side
-                    && p.map.selection(p.view.read(cx)).map(|s| s.focus.block)
-                        != state.selection.map(|s| s.focus.block))
-            {
-                p.typing = None;
-            }
-            if let Some(root) = p.root
-                && d.subtree(root).is_err()
-            {
-                p.root = None
-            }
-            let anchor = if side != self.side {
-                p.map.anchor(p.view.read(cx)).and_then(|(old, offset)| {
-                    let target = state.scroll.unwrap_or(old);
-                    Some((
-                        p.map.target(target)?,
-                        if old == target { offset } else { 0. },
+                } else {
+                    None
+                };
+                let mut doc = p.map.build(d, state, p.root);
+                let mut selection = p.map.native(&doc, state.selection);
+                if selection.is_none() && p.root.take().is_some() {
+                    doc = p.map.build(d, state, None);
+                    selection = p.map.native(&doc, state.selection)
+                }
+                if selection.is_none() {
+                    selection = Some(DocumentSelection::caret(
+                        DocPos::top_level(doc.blocks()[0].id(), 0),
+                        Affinity::Downstream,
                     ))
+                }
+                p.view.update(cx, |v, cx| {
+                    project(
+                        v,
+                        doc,
+                        selection,
+                        p.marked,
+                        (tab, side) != (self.tab, self.side),
+                        anchor,
+                        cx,
+                    );
+                    if !p.marked {
+                        p.map.track_links(v, d, cx);
+                    }
                 })
-            } else {
-                None
-            };
-            let mut doc = p.map.build(d, state, p.root);
-            let mut selection = p.map.native(&doc, state.selection);
-            if selection.is_none() && p.root.take().is_some() {
-                doc = p.map.build(d, state, None);
-                selection = p.map.native(&doc, state.selection)
             }
-            if selection.is_none() {
-                selection = Some(DocumentSelection::caret(
-                    DocPos::top_level(doc.blocks()[0].id(), 0),
-                    Affinity::Downstream,
-                ))
-            }
-            p.view.update(cx, |v, cx| {
-                project(v, doc, selection, p.marked, side != self.side, anchor, cx)
-            })
         }
         cx.notify()
     }
@@ -1163,6 +1193,31 @@ impl Desktop {
                 _ => return Err(Error::Stale),
             }
         }
+        if let Some(pair) = self.current_pair() {
+            if matches!(op, Split | Other | Close | Back)
+                && self.tabs.iter().flatten().any(|p| p.marked)
+            {
+                return Err(Error::Composing);
+            }
+            match op {
+                Split | Other => {
+                    (self.tab, self.side) =
+                        self.locate(pair[1 - self.column()]).ok_or(Error::Stale)?;
+                    return Ok(());
+                }
+                Close => return self.close_pair(w, cx),
+                _ => {}
+            }
+        }
+        if matches!(op, New | Show(_)) && self.current_pair().is_some() {
+            if self.tabs.iter().flatten().any(|p| p.marked) {
+                return Err(Error::Composing);
+            }
+            self.close_pair(w, cx)?;
+            if self.daily.current.is_some() {
+                self.daily.leave();
+            }
+        }
         if matches!(op, New) {
             if !self.tabs.is_empty() && self.active().marked {
                 return Err(Error::Composing);
@@ -1447,14 +1502,16 @@ impl Desktop {
                     p.saved_y = p.y;
                     p.saved_anchor = p.map.bookmark(p.view.read(cx));
                 }
+                p.zoom_epoch = p.zoom_epoch.wrapping_add(1);
                 p.root = Some(at)
             }
-            ReturnPane(i) => {
-                self.side = i;
-                return self.run(Back, w, cx);
+            Back if self.return_from_source() || (p.root.is_none() && !self.returns.is_empty()) => {
+                return self.return_jump(w, cx);
             }
-            Back if p.root.is_none() && !self.returns.is_empty() => return self.return_jump(w, cx),
-            Back => {
+            ReturnPane(_) | Back => {
+                if let ReturnPane(i) = op {
+                    (self.tab, self.side) = *self.columns().get(i).ok_or(Error::Stale)?;
+                }
                 let p = &mut self.tabs[self.tab][self.side];
                 if p.root.take().is_some() {
                     let y = p.saved_y;

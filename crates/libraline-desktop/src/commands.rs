@@ -250,10 +250,11 @@ impl Desktop {
             .read(cx)
             .query(gpui_rich::gpui::view::CaretBounds);
         self.show_filter("", cx);
+        let split_available = self.daily.current.is_none() && self.paired();
         let f = self.field.as_mut().unwrap();
         f.palette = Some(Palette {
             diary: self.daily.enabled && self.disk.store.is_some(),
-            split_available: self.daily.current.is_none() && self.tabs[self.tab].len() == 2,
+            split_available,
             owner,
             anchor,
             evidence: self.repo_evidence,
@@ -413,7 +414,7 @@ impl Palette {
         } else {
             available
         };
-        let fallback = if split && host.side == 1 {
+        let fallback = if split && host.column() == 1 {
             column + 8.
         } else {
             0.

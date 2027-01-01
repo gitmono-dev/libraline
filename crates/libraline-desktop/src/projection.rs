@@ -15,8 +15,12 @@ use libraline_editor::visible;
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
+type LinkHits = Vec<(gpui_kit::Bounds<gpui_kit::Pixels>, core::graph::Target)>;
 #[derive(Default)]
 pub struct Projection {
+    pub anchors: std::rc::Rc<std::cell::RefCell<LinkHits>>,
+    tracked: Option<(u64, Vec<core::Id>)>,
+    overlay_count: usize,
     pub assets: std::rc::Rc<std::cell::RefCell<super::Assets>>,
     ids: BTreeMap<core::Id, BlockId>,
     pub rows: Vec<core::Id>,
@@ -476,5 +480,81 @@ impl Bookmark {
             .filter(|(_, id)| visible.contains(*id))
             .min_by_key(|(i, _)| (i.abs_diff(self.index), *i < self.index))?;
         Some((*id, if idx == self.index { self.offset } else { 0. }))
+    }
+}
+
+// The hit test API returns a caret, which also matches whitespace after the
+// last character. Use the layout engine's precise visible inline box instead.
+impl Projection {
+    pub fn track_links(
+        &mut self,
+        v: &mut RichDocumentView,
+        d: &core::Document,
+        cx: &mut Context<RichDocumentView>,
+    ) {
+        use gpui_kit::{IntoElement, div};
+        use gpui_rich::gpui::overlay::{
+            OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlaySpec,
+        };
+        if self
+            .tracked
+            .as_ref()
+            .is_some_and(|(rev, rows)| *rev == d.revision && *rows == self.rows)
+        {
+            return;
+        }
+        self.tracked = Some((d.revision, self.rows.clone()));
+        self.anchors.borrow_mut().clear();
+        let key = |i| OverlayId::new(format!("libraline/reference/{i}"));
+        for i in 0..self.overlay_count {
+            v.remove_overlay(&key(i), cx);
+        }
+        self.overlay_count = 0;
+        for (index, id) in self.rows.iter().enumerate() {
+            let Some(block) = v.document().blocks().get(index) else {
+                continue;
+            };
+            let Some(body) = block.kind().inline_content() else {
+                continue;
+            };
+            if body.objects.is_empty() {
+                continue;
+            }
+            let Ok(source) = d.block(*id) else { continue };
+            let block_id = block.id();
+            let entries = body.objects.iter().map(|o| o.id).collect::<Vec<_>>();
+            for (object_id, span) in entries.into_iter().zip(
+                source
+                    .content
+                    .body
+                    .0
+                    .iter()
+                    .filter(|s| !matches!(s, core::Span::Text(..) | core::Span::Break)),
+            ) {
+                let Some(target) = core::graph::Target::of(span) else {
+                    continue;
+                };
+                let hits = self.anchors.clone();
+                let spec = OverlaySpec::new(
+                    key(self.overlay_count),
+                    OverlayAnchor::InlineObject {
+                        block_id,
+                        object_id,
+                    },
+                    move |ctx, _, _| {
+                        hits.borrow_mut()
+                            .push((ctx.anchor_bounds.intersect(&ctx.viewport_bounds), target));
+                        div().into_any_element()
+                    },
+                )
+                .with_dismiss_policy({
+                    let mut policy = OverlayDismissPolicy::selection_toolbar();
+                    policy.on_blur = false;
+                    policy
+                });
+                v.set_overlay(spec, cx);
+                self.overlay_count += 1;
+            }
+        }
     }
 }

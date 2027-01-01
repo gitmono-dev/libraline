@@ -685,7 +685,7 @@ impl Desktop {
                 "{} — LibraLine · r{} · Pane {}{}",
                 doc.title,
                 doc.revision,
-                self.side + 1,
+                self.column() + 1,
                 if pane.marked { " · IME" } else { "" }
             )
         };
@@ -718,11 +718,7 @@ impl Render for Desktop {
             return self.pages_screen(f, s, table, w, cx);
         }
         let window_width = f32::from(w.viewport_size().width);
-        let dock = self.nav.is_some()
-            && appearance::docked(window_width)
-            && (self.calendar.visible
-                || (self.tabs[self.tab].len() == 1 && self.repository.is_none())
-                || appearance::fits_pair(window_width - appearance::RAIL));
+        let dock = self.nav_docked(window_width);
         let width = window_width
             - if dock || self.sidebar_visible(window_width) {
                 appearance::RAIL
@@ -743,7 +739,7 @@ impl Render for Desktop {
         let state = session.view(p.id).unwrap();
         let current = state.selection.and_then(|s| d.block(s.focus.block).ok());
         let kind = current.map(|b| &b.content.kind);
-        let split = self.daily.current.is_none() && self.tabs[self.tab].len() == 2;
+        let split = self.daily.current.is_none() && self.paired();
         let compact = !appearance::fits_pair(width);
         let panel_only = compact && self.repository.is_some() && self.field.is_none() && !p.marked;
         if panel_only
@@ -1341,8 +1337,11 @@ impl Render for Desktop {
             }
         }
         let mut panes = div().flex().flex_1().min_h_0().gap_2();
-        for (i, pane) in self.tabs[self.tab].iter().enumerate() {
-            if panel_only || ((compact || self.repository.is_some()) && i != self.side) {
+        for (i, (tab, side)) in self.columns().into_iter().enumerate() {
+            let pane = &self.tabs[tab][side];
+            let session = self.workspace.session(pane.id).unwrap();
+            let d = session.doc();
+            if panel_only || ((compact || self.repository.is_some()) && i != self.column()) {
                 continue;
             }
             let mut path = bar().text_sm().text_color(rgb(0x547382));
@@ -1362,7 +1361,7 @@ impl Render for Desktop {
             }
             let overlay = self.board.task.and_then(|(doc, task)| {
                 if doc != d.id
-                    || i != self.side
+                    || i != self.column()
                     || self.field.is_some()
                     || self.delegation.is_some()
                     || !pane.map.rows.contains(&task)
@@ -1400,15 +1399,17 @@ impl Render for Desktop {
                 .cursor_pointer()
                 .on_click(cx.listener(move |h, _, w, cx| {
                     if h.field.is_none()
-                        && !h.tabs[h.tab].iter().any(|p| p.marked)
+                        && !h.tabs.iter().flatten().any(|p| p.marked)
                         && h.disk.confirm.is_none()
                     {
-                        h.side = i;
+                        (h.tab, h.side) = (tab, side);
                         h.act(Rename, w, cx);
                     }
                 }))
                 .when_some(
-                    self.field.as_ref().filter(|f| f.title && i == self.side),
+                    self.field
+                        .as_ref()
+                        .filter(|f| f.title && i == self.column()),
                     |s, f| {
                         s.cursor_text()
                             .on_mouse_down_out(cx.listener(|h, _, w, c| {
@@ -1443,7 +1444,7 @@ impl Render for Desktop {
                     },
                 )
                 .when(
-                    i != self.side || !self.field.as_ref().is_some_and(|f| f.title),
+                    i != self.column() || !self.field.as_ref().is_some_and(|f| f.title),
                     |s| s.child(appearance::title().child(d.title.clone())),
                 );
             #[cfg(test)]
@@ -1466,7 +1467,11 @@ impl Render for Desktop {
                                 .child(format!(
                                     "Pane {}{}",
                                     i + 1,
-                                    if i == self.side { " · Editing" } else { "" }
+                                    if i == self.column() {
+                                        " · Editing"
+                                    } else {
+                                        ""
+                                    }
                                 )),
                         )
                     })
@@ -1561,7 +1566,7 @@ impl Desktop {
             } else {
                 width - rail
             };
-            let offset = if paired && self.side == 0 {
+            let offset = if paired && self.column() == 0 {
                 pane + 8.
             } else {
                 0.
@@ -2498,6 +2503,7 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
     use gpui_rich::gpui::view::{BlockBounds, ViewState};
     let view = pane.view.clone();
     let host = pane.host.clone();
+    let pairs = pane.map.anchors.clone();
     let rev = pane.map.revision;
     let folded = state
         .folded
@@ -2511,7 +2517,22 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
             let z = v.query(ViewState).zoom;
             let mask = bounds.intersect(&w.content_mask().bounds);
             let entity = view.entity_id();
+            let hits = pairs.take();
             w.on_mouse_event(move |e: &gpui_kit::MouseDownEvent, phase, w, c| {
+                if phase.capture()
+                    && e.button == gpui_kit::MouseButton::Left
+                    && e.modifiers.shift
+                    && mask.contains(&e.position)
+                    && let Some((_, target)) = hits.iter().find(|(b, _)| b.contains(&e.position))
+                {
+                    let _ = host.update(c, |h, c| {
+                        if h.side_link(entity, rev, *target, w, c) {
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    });
+                    return;
+                }
                 if phase.capture()
                     && e.button == gpui_kit::MouseButton::Right
                     && mask.contains(&e.position)
@@ -2669,4 +2690,14 @@ fn location_row(
                 .child(div().truncate().flex_1().child(path))
                 .child(div().flex_none().child(id.to_string())),
         )
+}
+
+impl Desktop {
+    pub(super) fn nav_docked(&self, window_width: f32) -> bool {
+        self.nav.is_some()
+            && appearance::docked(window_width)
+            && (self.calendar.visible
+                || (!self.paired() && self.repository.is_none())
+                || appearance::fits_pair(window_width - appearance::RAIL))
+    }
 }

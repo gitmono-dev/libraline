@@ -41,6 +41,11 @@ pub struct Menu {
     source: Option<(Id, Range<usize>)>,
 }
 pub struct Return {
+    source_zoom: u64,
+    previous_zoom: u64,
+    previous_pair: Option<[ViewId; 2]>,
+    opened_pair: Option<[ViewId; 2]>,
+    temporary_peer: bool,
     stream: Option<daily::Trail>,
     from: ViewId,
     to: ViewId,
@@ -98,13 +103,11 @@ impl Desktop {
     pub fn refresh_labels(&self) {
         let mut assets = self.assets.borrow_mut();
         assets.labels.clear();
-        let Ok(session) = self.workspace.session(self.active().id) else {
-            return;
-        };
-        let refs = session
-            .doc()
-            .blocks
-            .iter()
+        let peer = self.current_pair().map(|pair| pair[1 - self.column()]);
+        let refs = std::iter::once(self.active().id)
+            .chain(peer)
+            .filter_map(|v| self.workspace.session(v).ok())
+            .flat_map(|s| &s.doc().blocks)
             .flat_map(|b| &b.content.body.0)
             .filter_map(|s| Target::of(s).map(|t| (t, s.label())));
         let mut graph = None;
@@ -292,13 +295,16 @@ impl Desktop {
         }
         Ok(())
     }
-    fn locate(&self, id: ViewId) -> Option<(usize, usize)> {
+    pub(super) fn locate(&self, id: ViewId) -> Option<(usize, usize)> {
         self.tabs
             .iter()
             .enumerate()
             .find_map(|(i, t)| Some((i, t.iter().position(|p| p.id == id)?)))
     }
     pub fn jump(&mut self, t: Target, cx: &mut Context<Self>) -> Result<()> {
+        self.jump_at(t, None, cx)
+    }
+    fn jump_at(&mut self, t: Target, beside: Option<usize>, cx: &mut Context<Self>) -> Result<()> {
         if !Graph::new(self.workspace.documents()).exists(t) {
             return Err(Error::Missing);
         }
@@ -312,7 +318,7 @@ impl Desktop {
                     .is_ok_and(|s| s.doc().id == t.document)
             })
             .ok_or(Error::Missing)?;
-        let side = if self.tab == tab { self.side } else { 0 };
+        let side = beside.unwrap_or(if self.tab == tab { self.side } else { 0 });
         let p = &self.tabs[tab][side];
         let to = p.id;
         let session = self.workspace.session(to)?;
@@ -332,6 +338,11 @@ impl Desktop {
         }
         let revision = d.revision;
         let mut ret = Return {
+            source_zoom: self.active().zoom_epoch,
+            previous_zoom: p.zoom_epoch,
+            previous_pair: self.current_pair(),
+            opened_pair: None,
+            temporary_peer: false,
             stream: None,
             from,
             to,
@@ -352,6 +363,12 @@ impl Desktop {
             block,
             folded,
         )?;
+        let mut pair = [from, to];
+        if self.column() == 1 {
+            pair.swap(0, 1)
+        }
+        self.pair = beside.map(|_| pair);
+        ret.opened_pair = self.pair;
         self.returns.push(ret);
         self.tab = tab;
         self.side = side;
@@ -367,7 +384,9 @@ impl Desktop {
     }
     pub fn return_jump(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let ret = self.returns.last().ok_or(Error::Missing)?;
-        if ret.to != self.active().id {
+        if ret.to != self.active().id
+            && !(ret.opened_pair.is_some() && ret.opened_pair == self.current_pair())
+        {
             return Ok(());
         }
         let origin = self.locate(ret.from).ok_or(Error::Missing)?;
@@ -411,6 +430,7 @@ impl Desktop {
             folded,
         )?;
         self.tabs[i][j].root = root;
+        self.tabs[i][j].zoom_epoch = ret.previous_zoom;
         self.tabs[i][j].saved_y = ret.saved_y;
         self.tabs[i][j].saved_anchor = ret.saved_anchor.clone();
         self.tabs[i][j].restore_y = None;
@@ -423,7 +443,19 @@ impl Desktop {
             p.view.update(cx, |v, cx| projection::scroll_to(v, y, cx));
         }
         (self.tab, self.side) = origin;
-        if let Some(stream) = self.returns.pop().unwrap().stream {
+        let ret = self.returns.pop().unwrap();
+        if ret.temporary_peer && j == 1 && self.tabs[i].len() == 2 {
+            self.workspace
+                .close(ret.to, libraline_core::Close::IfClean)?;
+            self.tabs[i].remove(j);
+        }
+        self.pair = ret
+            .previous_pair
+            .filter(|pair| pair.iter().all(|id| self.locate(*id).is_some()));
+        if ret.previous_pair != self.pair {
+            self.status = "The previous pane is no longer available.".into();
+        }
+        if let Some(stream) = ret.stream {
             self.daily.trail = Some(stream);
             self.back_to_stream(w, cx)?;
         }
@@ -585,12 +617,12 @@ impl Desktop {
             self.tabs.push(vec![pane]);
             (self.tabs.len() - 1, id, rev)
         };
-        let source = (self.tab, self.side);
+        let source = (self.tab, self.side, self.pair.take());
         self.tab = tab;
         self.side = 0;
         self.sync(cx);
         let result = self.save_active(w, cx);
-        (self.tab, self.side) = source;
+        (self.tab, self.side, self.pair) = source;
         result.map_err(|_| Error::Dirty)?;
         let request = *self.disk.pending.get(&id).ok_or(Error::Dirty)?;
         if let Some(m) = self.menu.as_mut() {
@@ -633,5 +665,161 @@ impl Desktop {
             self.status.push_str(" · Daily note reference not inserted");
         }
         cx.notify();
+    }
+}
+
+impl Desktop {
+    pub(super) fn current_pair(&self) -> Option<[ViewId; 2]> {
+        self.pair.filter(|p| {
+            self.daily.current.is_none()
+                && p.contains(&self.active().id)
+                && p.iter().all(|v| self.locate(*v).is_some())
+        })
+    }
+    pub(super) fn paired(&self) -> bool {
+        self.current_pair().is_some() || self.tabs[self.tab].len() == 2
+    }
+    pub(super) fn columns(&self) -> Vec<(usize, usize)> {
+        if let Some(pair) = self.current_pair() {
+            pair.into_iter().filter_map(|id| self.locate(id)).collect()
+        } else {
+            (0..self.tabs[self.tab].len())
+                .map(|side| (self.tab, side))
+                .collect()
+        }
+    }
+    pub(super) fn column(&self) -> usize {
+        self.current_pair()
+            .map_or(self.side, |p| usize::from(p[1] == self.active().id))
+    }
+    pub(super) fn shown(&self, id: ViewId, entity: gpui_kit::EntityId) -> Option<(usize, usize)> {
+        let pos = if let Some(pair) = self.current_pair() {
+            if !pair.contains(&id) {
+                return None;
+            }
+            self.locate(id)?
+        } else {
+            (
+                self.tab,
+                self.tabs[self.tab].iter().position(|p| p.id == id)?,
+            )
+        };
+        (self.tabs[pos.0][pos.1].view.entity_id() == entity).then_some(pos)
+    }
+    pub(super) fn return_from_source(&self) -> bool {
+        self.current_pair().is_some_and(|pair| {
+            self.returns.last().is_some_and(|r| {
+                r.opened_pair == Some(pair)
+                    && r.to != self.active().id
+                    && self.active().zoom_epoch == r.source_zoom
+            })
+        })
+    }
+    pub(super) fn close_pair(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        while self.current_pair().is_some() {
+            let count = self.returns.len();
+            self.return_jump(w, cx)?;
+            if self.returns.len() == count {
+                self.pair = None;
+                return Err(Error::Stale);
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn side_link(
+        &mut self,
+        entity: gpui_kit::EntityId,
+        rev: u64,
+        target: Target,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.field.is_some()
+            || (self.nav.is_some() && !self.nav_docked(w.viewport_size().width.into()))
+            || self.menu.is_some()
+            || self.bullet_menu.is_some()
+            || self.daily.picker.is_some()
+            || self.daily.more.is_some()
+            || self.daily.confirm.is_some()
+            || self.daily.composing
+            || self.daily.retained
+            || self.disk.confirm.is_some()
+            || self.disk.choosing
+            || self.disk.publishing
+            || self.calendar.visible
+            || self.delegation.is_some()
+            || self.repository.is_some()
+            || self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            return false;
+        }
+        let Some(source) = self
+            .tabs
+            .iter()
+            .flatten()
+            .find(|p| p.view.entity_id() == entity && p.map.revision == rev)
+        else {
+            return false;
+        };
+        let Some((tab, side)) = self.locate(source.id) else {
+            return false;
+        };
+        let Ok(session) = self.workspace.session(source.id) else {
+            return false;
+        };
+        let doc = session.doc();
+        if doc.revision != rev || !Graph::new(self.workspace.documents()).exists(target) {
+            return false;
+        }
+        let same = doc.id == target.document;
+        let original = self.daily.current.is_none().then(|| self.active().id);
+        if self.daily.current.is_some() {
+            let Some(day) = daily::parse(&doc.title) else {
+                return false;
+            };
+            let key = self.daily.key(day);
+            if side != 0 || !matches!(self.resolve_day(key),Ok(daily::Page::One(id)) if id==doc.id)
+            {
+                return false;
+            }
+            let flow = std::mem::take(self.daily.flow.get_mut());
+            let result = self.open_day(key, w, cx);
+            *self.daily.flow.get_mut() = flow;
+            if result.is_err() || self.tab != tab || self.side != side {
+                return false;
+            }
+        } else if self.shown(source.id, entity).is_none() {
+            return false;
+        }
+        self.nav = None;
+        (self.tab, self.side) = (tab, side);
+        let new_peer = same && self.tabs[tab].len() == 1;
+        if new_peer {
+            let Ok(peer) = self.pane(target.document, w, cx) else {
+                return false;
+            };
+            self.tabs[tab].push(peer);
+        }
+        if self
+            .jump_at(target, Some(if same { 1 - side } else { 0 }), cx)
+            .is_err()
+        {
+            self.status = "Unable to open the reference.".into();
+            if new_peer {
+                let peer = self.tabs[tab].pop().unwrap();
+                let _ = self
+                    .workspace
+                    .close(peer.id, libraline_core::Close::IfClean);
+            }
+            return false;
+        } else if let Some(ret) = self.returns.last_mut() {
+            ret.temporary_peer = new_peer;
+            if let Some(previous) = original {
+                ret.from = previous;
+            }
+        }
+        self.focus(w, cx);
+        cx.notify();
+        true
     }
 }

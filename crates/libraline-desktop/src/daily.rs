@@ -147,6 +147,9 @@ impl Desktop {
             return Err(Error::Composing);
         }
         let page = self.resolve_day(key)?;
+        // Re-entry abandons preview navigation. Restore the previous views and
+        // release any temporary same-document peer before capturing the stream.
+        self.close_pair(w, cx)?;
         if self.daily.current.is_none() {
             self.full_days(cx);
             self.daily.trail = None;
@@ -177,6 +180,7 @@ impl Desktop {
         self.board.task = None;
         self.board.memory = None;
         self.daily.engaged = false;
+        self.pair = None;
         self.daily.current = Some(key);
         self.daily.flow.get_mut().reset(key);
         Ok(())

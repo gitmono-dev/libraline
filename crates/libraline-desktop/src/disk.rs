@@ -482,6 +482,7 @@ impl Desktop {
         self.side = 0;
         self.clipboard = None;
         self.menu = None;
+        self.pair = None;
         self.returns.clear();
         self.prune = false;
         self.shutdown_connections();

@@ -81,3 +81,12 @@ Choose All Pages in the sidebar or More. Filter by title, summary or ID. Click T
 
 - In an isolated HOME with synthetic graphs and offline locked dependencies, 206 desktop tests passed with one ignored. all_pages_v3_table checks both entries at 680 and 1150 points, placeholder exclusion, saved station and guide IDs, two sources despite a repeated link and a plain mention, empty search, mouse and keyboard navigation, return, cancellation and a changed draft. controls_keyboard checks toolbar and switcher focus. pages_projection_order checks 1,000 distinct synthetic page IDs, both directions for every column, raw A/a/a/岸 order, decomposed accents, stable ties, duplicate links and excluded block references against independent expected sequences.
 - The preceding version reopened closed v3 and v4 copies, matched snapshots and backup digests, and denied delivery. To roll back, revert LL-82 and rebuild. No persistent table or schema change.
+
+## LL-83 · Open a reference beside its source
+
+Shift-click a resolved page or block reference. Use ⌘J to switch sides, ⌘, to go back one step, and ⌘W to leave the preview. At widths below 728 points only the active pane is shown. Returning to Daily Notes restores the stream.
+
+按住 Shift 点击已解析的页或块引用，⌘J 换栏，⌘, 返回一步，⌘W 退出旁览。窄屏只显示当前栏，放宽恢复。日记旁览返回时恢复连续流。
+
+- Isolated HOME, synthetic data, locked offline dependencies. 209 desktop tests passed with one ignored. paired_reference_returns checks Shift-click on native page and block boxes, 727/728/1160 points, A→B→C, return to the original split, wind text, independent edits, immediate switching and closing, then autosave receipts and three complete documents after reopening redb. paired_reference_same_document checks shared edits and undo. paired_reference_daily checks day, stream top, offset, selection and document after return. These are GPUI events.
+- The preceding desktop sources passed the service check on closed v3 and v4 copies with matching snapshots and backup digests and denied delivery. Revert the complete LL-83 change and rebuild to restore single-target navigation. No schema change.

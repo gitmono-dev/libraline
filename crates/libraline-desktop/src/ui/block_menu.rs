@@ -88,7 +88,7 @@ impl Desktop {
                     {
                         return None;
                     }
-                } else if tab != self.tab {
+                } else if self.shown(p.id, entity).is_none() {
                     return None;
                 }
                 return Some((tab, side));
@@ -311,7 +311,7 @@ impl Desktop {
             }
             self.daily.engaged = true;
         }
-        self.side = side;
+        (self.tab, self.side) = (tab, side);
         if self
             .workspace
             .update_view(
