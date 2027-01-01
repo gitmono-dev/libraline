@@ -62,6 +62,8 @@ enum Op {
     Star,
     Tools,
     Pages,
+    PageOrder(gpui_kit::EntityId, ui::pages::Column),
+    PageHit(gpui_kit::EntityId, Id),
     BrowseDay(daily::Key),
     Sidebar,
     Overview,
@@ -750,7 +752,7 @@ impl Desktop {
         self.bullet_menu = None;
         if matches!(op, Op::Pages) {
             self.daily.more = None;
-            self.toggle_nav(w, cx);
+            self.open_pages(w, cx);
             return;
         }
         if matches!(op, Op::Tools)
@@ -898,6 +900,9 @@ impl Desktop {
             }
             if f.palette.is_some() {
                 return self.palette_op(op, w, cx);
+            }
+            if f.search.as_ref().is_some_and(|s| s.pages.is_some()) {
+                return self.pages_op(op, w, cx);
             }
             if let Some(search) = &f.search {
                 if let CreateFound(field, generation) = op {
@@ -1280,7 +1285,7 @@ impl Desktop {
             Commands { typed_slash } => return self.start_commands(typed_slash, w, cx),
             Execute(..) | InsertTrigger(_) | CommandPage(_) => return Err(Error::Stale),
             Search => return self.start_search(w, cx),
-            SearchPage(_) | Found(_) => return Err(Error::Stale),
+            PageOrder(..) | PageHit(..) | SearchPage(_) | Found(_) => return Err(Error::Stale),
             Choose(i) if self.is_day_choice(i) => return self.choose_day_link(w, cx),
             Choose(_) | CopyRef | Backlinks(_) | Follow | Alias | RemoveRef => {
                 return self.links(op, cx);

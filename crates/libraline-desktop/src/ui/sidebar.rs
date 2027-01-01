@@ -360,18 +360,22 @@ impl Desktop {
             .child(row("Today · Tasks", "tasks", Op::Daily, cx))
             .child(row("Graph Overview", "graph", Op::Overview, cx))
             .child(
-                div()
-                    .id("all-pages")
-                    .keyboard("All Pages")
-                    .cursor_pointer()
-                    .h(px(34.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .hover(|s| s.bg(rgb(0x253540)))
-                    .on_click(cx.listener(|h, _, w, c| h.toggle_nav(w, c)))
-                    .child(div().w(px(25.)).child("≡"))
-                    .child("All Pages"),
+                {
+                    let row = div().id("all-pages");
+                    #[cfg(test)]
+                    let row = row.debug_selector(|| "pages-sidebar".into());
+                    row
+                }
+                .keyboard("All Pages")
+                .cursor_pointer()
+                .h(px(34.))
+                .px_3()
+                .flex()
+                .items_center()
+                .hover(|s| s.bg(rgb(0x253540)))
+                .on_click(cx.listener(|h, _, w, c| h.act(Op::Pages, w, c)))
+                .child(div().w(px(25.)).child("≡"))
+                .child("All Pages"),
             )
             .child(div().mx_3().my_2().h(px(1.)).bg(rgb(0x394b59)))
             .child(

@@ -1,5 +1,6 @@
 pub(super) mod block_menu;
 pub(super) mod overview;
+pub(super) mod pages;
 mod settings;
 mod sidebar;
 use super::*;
@@ -709,6 +710,12 @@ impl Render for Desktop {
             && let Some(map) = &f.overview
         {
             return map.render(&f.view, w, cx);
+        }
+        if let Some(f) = &self.field
+            && let Some(s) = &f.search
+            && let Some(table) = &s.pages
+        {
+            return self.pages_screen(f, s, table, w, cx);
         }
         let window_width = f32::from(w.viewport_size().width);
         let dock = self.nav.is_some()

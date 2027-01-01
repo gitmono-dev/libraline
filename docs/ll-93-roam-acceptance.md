@@ -72,3 +72,12 @@ Open Settings with ⇧⌘, and select Hotkeys or press ⌘F inside Settings. Sea
 
 - With an isolated HOME, locked offline dependencies and synthetic graphs, 204 desktop tests passed with one ignored. hotkeys_filter_keeps_graph_name_separate exercises clicks, ⌘F, a Chinese keyword, English action names, Return and Escape at 680 and 1150 points. hotkeys_without_graph, english_settings_ignore_legacy_preference, controls_keyboard_lock and shortcuts_available_without_graph cover startup without a graph, legacy settings, name editing and emergency access. Native tests remain separate.
 - The preceding version reopened the closed v3 and v4 copies, matched the snapshots and backup digests, and denied delivery. The filter is transient. Revert the added section without changing graph settings.
+
+## LL-82 · All Pages
+
+Choose All Pages in the sidebar or More. Filter by title, summary or ID. Click Title, Blocks, Backlinks or Revision to sort. Enter opens the selected page, ⌘, returns, Esc dismisses, and ⇧⌘B still opens the quick switcher. Backlinks counts distinct source blocks linking directly to a page.
+
+从侧栏或更多菜单打开 All Pages。按标题、摘要或 ID 筛选，点击列头切换排序。回车打开，⌘, 返回，Esc 取消。⇧⌘B 保留快速切换。反链数只计算直接链接到页面的不同来源块。
+
+- In an isolated HOME with synthetic graphs and offline locked dependencies, 206 desktop tests passed with one ignored. all_pages_v3_table checks both entries at 680 and 1150 points, placeholder exclusion, saved station and guide IDs, two sources despite a repeated link and a plain mention, empty search, mouse and keyboard navigation, return, cancellation and a changed draft. controls_keyboard checks toolbar and switcher focus. pages_projection_order checks 1,000 distinct synthetic page IDs, both directions for every column, raw A/a/a/岸 order, decomposed accents, stable ties, duplicate links and excluded block references against independent expected sequences.
+- The preceding version reopened closed v3 and v4 copies, matched snapshots and backup digests, and denied delivery. To roll back, revert LL-82 and rebuild. No persistent table or schema change.

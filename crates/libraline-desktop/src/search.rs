@@ -3,6 +3,7 @@ use super::*;
 use libraline_core::graph::{Graph, Hit};
 #[derive(Default)]
 pub struct Search {
+    pub pages: Option<ui::pages::Table>,
     pub query: String,
     pub generation: u64,
     pub hits: Vec<Hit>,
@@ -14,7 +15,8 @@ pub struct Search {
 impl Search {
     pub fn can_create(&self, host: &Desktop) -> bool {
         let title = self.query.trim();
-        !self.composing
+        self.pages.is_none()
+            && !self.composing
             && !title.is_empty()
             && !title.chars().any(char::is_control)
             && host.daily.ordinary(title).is_ok()
@@ -34,7 +36,10 @@ impl Search {
     }
 
     pub fn cycle(&mut self, down: bool) {
-        let n = self.hits.len();
+        let n = self
+            .pages
+            .as_ref()
+            .map_or(self.hits.len(), |t| t.visible.len());
         if n > 0 {
             self.index = (self.index + if down { 1 } else { n - 1 }) % n;
         }

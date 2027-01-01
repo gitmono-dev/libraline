@@ -6971,6 +6971,12 @@ fn controls_keyboard(cx: &mut TestAppContext) {
         assert_eq!(f.control(cx).as_deref(), Some("More actions"));
         f.activate_control(cx, "enter");
         f.keys(cx, "enter");
+        assert!(f.update(cx, |h, w, c| {
+            let field = h.field.as_ref().unwrap();
+            field.search.as_ref().unwrap().pages.is_some()
+                && field.view.read(c).focus_handle(c).is_focused(w)
+        }));
+        f.keys(cx, "escape cmd-shift-b");
         assert!(f.update(cx, |h, w, _| h.nav_focus.is_focused(w)));
         f.keys(cx, "escape f6");
         f.activate_control(cx, "space");
@@ -8608,4 +8614,126 @@ fn bullet_small_window_keyboard_scroll(cx: &mut TestAppContext) {
     );
     f.keys(cx, "enter");
     assert_eq!(f.doc(cx).blocks[0].content.style, libraline_core::Style::H3);
+}
+
+#[gpui::test]
+fn all_pages_v3_table(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    let snapshot = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            h.field
+                .as_ref()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .pages
+                .as_ref()
+                .unwrap()
+                .snapshot()
+        })
+    };
+    f.op(cx, Op::Pages);
+    assert!(snapshot(cx).is_empty());
+    f.keys(cx, "escape");
+    f.title(cx, "潮汐站 71");
+    f.input(cx, &format!("{}风速 3 m/s", " ".repeat(105)));
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let target = f.doc(cx);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "手册");
+    for label in ["a ", " ", "b "] {
+        if label == "b " {
+            f.keys(cx, "enter");
+        }
+        f.input(cx, label);
+        f.input(cx, "[[潮汐");
+        f.choose(cx, Target::page(target.id));
+    }
+    f.keys(cx, "enter");
+    f.input(cx, "另一个提法：潮汐站 71 在北岸");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let guide = f.doc(cx);
+    assert_eq!(guide.blocks.len(), 3);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for width in [1150., 680.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        f.draw(cx);
+        let open = if width > 700. {
+            v.debug_bounds("pages-sidebar").unwrap()
+        } else {
+            let p = v.debug_bounds("More actions").unwrap().center();
+            v.simulate_click(p, Default::default());
+            f.draw(cx);
+            v.debug_bounds("All Pages").unwrap()
+        };
+        v.simulate_click(open.center(), Default::default());
+        f.draw(cx);
+        let data = snapshot(cx);
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].0, guide.id);
+        assert_eq!(
+            data[1],
+            (target.id, "风速 3 m/s".to_owned(), 1, 2, target.revision)
+        );
+        assert_ne!(target.revision, guide.revision);
+        for (header, ascending) in [
+            ("order-Blocks", [target.id, guide.id]),
+            ("order-Backlinks", [guide.id, target.id]),
+            ("order-Title", [guide.id, target.id]),
+            (
+                "order-Revision",
+                if target.revision < guide.revision {
+                    [target.id, guide.id]
+                } else {
+                    [guide.id, target.id]
+                },
+            ),
+        ] {
+            for ids in [ascending, [ascending[1], ascending[0]]] {
+                let p = v.debug_bounds(header).unwrap().center();
+                v.simulate_click(p, Default::default());
+                f.draw(cx);
+                assert_eq!(
+                    snapshot(cx).iter().map(|row| row.0).collect::<Vec<_>>(),
+                    ids,
+                    "{header}"
+                );
+            }
+        }
+        f.input(cx, "not-found");
+        assert!(snapshot(cx).is_empty());
+        f.keys(cx, "enter escape");
+        assert_eq!(f.doc(cx), guide);
+        f.keys(cx, "cmd-shift-b");
+        assert!(f.update(cx, |h, _, _| h.nav.is_some()));
+        f.keys(cx, "escape");
+        f.op(cx, Op::Pages);
+        f.input(cx, "风速");
+        assert_eq!(snapshot(cx).len(), 1);
+        if width > 700. {
+            f.keys(cx, "enter");
+        } else {
+            let p = v.debug_bounds("page-0").unwrap().center();
+            v.simulate_click(p, Default::default());
+            f.draw(cx);
+        }
+        assert_eq!(f.doc(cx), target);
+        f.keys(cx, "cmd-,");
+        assert_eq!(f.doc(cx), guide);
+    }
+    f.keys(cx, "enter");
+    f.input(cx, "unsaved");
+    let changed = f.doc(cx);
+    f.op(cx, Op::Pages);
+    let rows = snapshot(cx);
+    assert_eq!(rows[0].2, 4);
+    assert_eq!(rows[0].4, changed.revision);
+    f.keys(cx, "escape");
+    assert_eq!(f.doc(cx), changed);
 }
