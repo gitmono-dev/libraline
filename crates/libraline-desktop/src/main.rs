@@ -855,7 +855,30 @@ impl Desktop {
             self.mention = None;
             self.references = None;
             self.emergency_stop(op);
-            if ui::focused_control(w, cx).is_some() {
+            let lock = matches!(op, Op::CrossLock);
+            if lock {
+                self.menu = None;
+            }
+            if lock
+                && let Some(field) = self.field.take_if(|f| {
+                    f.search.is_some()
+                        || f.overview.is_some()
+                        || f.palette.is_some()
+                        || f.switcher.is_some()
+                        || f.memory.as_ref().is_some_and(|b| b.action.is_none())
+                })
+            {
+                // Never redirect a pending IME commit from a query to the document.
+                if field
+                    .view
+                    .update(cx, |v, c| v.marked_text_range(w, c))
+                    .is_some()
+                {
+                    w.focus(&self.nav_focus, cx);
+                } else {
+                    self.focus(w, cx);
+                }
+            } else if ui::focused_control(w, cx).is_some() {
                 self.focus(w, cx);
             }
             cx.notify();

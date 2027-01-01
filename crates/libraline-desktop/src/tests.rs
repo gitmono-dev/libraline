@@ -10072,3 +10072,62 @@ fn blank_day_cannot_preview_background_reference(cx: &mut TestAppContext) {
     assert!(f.update(cx, |h, _, _| h.daily.unbound()));
     assert!(!preview(cx));
 }
+
+#[gpui::test]
+fn lock_drops_transient_results_but_keeps_drafts(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.input(cx, "Unsaved project");
+    let draft = f.doc(cx);
+    let hit = f.search(cx, "project")[0];
+    let close = |cx: &mut TestAppContext| {
+        assert!(f.update(cx, |h, _, _| h.field.is_some()));
+        f.op(cx, Op::CrossLock);
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| h.field.is_none()));
+        assert_eq!(f.doc(cx), draft);
+    };
+    close(cx);
+    f.op(cx, Op::Found(hit));
+    assert_eq!(f.doc(cx), draft);
+    for op in [Op::Pages, Op::Overview, Op::Browse, Op::Workspaces] {
+        f.op(cx, op);
+        close(cx);
+    }
+    f.keys(cx, "cmd-/");
+    close(cx);
+    f.keys(cx, "cmd-r");
+    let field = f.update(cx, |h, _, _| h.field.as_ref().unwrap().view.clone());
+    f.input(cx, "New title");
+    f.op(cx, Op::CrossLock);
+    assert!(f.update(cx, |h, _, _| h.field.as_ref().unwrap().view == field));
+    f.keys(cx, "enter");
+    assert_eq!(f.doc(cx).title, "New title");
+}
+
+#[gpui::test]
+fn lock_detaches_marked_query_before_late_commit(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "Unchanged");
+    let body = f.doc(cx);
+    f.search(cx, "");
+    let query = f.update(cx, |h, w, c| {
+        let view = h.field.as_ref().unwrap().view.clone();
+        view.update(c, |v, c| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, c)
+        });
+        view
+    });
+    f.draw(cx);
+    f.op(cx, Op::CrossLock);
+    f.draw(cx);
+    f.update(cx, |h, w, c| {
+        assert!(h.nav_focus.is_focused(w));
+        assert!(h.field.is_none());
+        query.update(c, |v, c| v.replace_text_in_range(None, "你好", w, c));
+    });
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+    assert_eq!(f.doc(cx), body);
+}

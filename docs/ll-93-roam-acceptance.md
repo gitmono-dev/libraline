@@ -382,3 +382,11 @@ Choose Preview reference next to a block link. Close the preview and open an emp
 
 - blank_day_cannot_preview_background_reference 在原实现复现了错误预览。加入来源检查后，普通页仍可预览，空日不打开预览。临时 HOME 桌面测试 230 通过、1 忽略。未改存储，回退 LL-83 修订版读取关闭的 v3 和 v4 副本，快照、备份及终止授权均符合预期。原 B 的实机数据不代表本修订。
 - V4 补证用 bound-reopen.rs 在 A、LL-92 和 LL-83 修订版分别重开同一批 B 关闭副本。v3、v4 各一条历史授权，三次读取的授权、接收方、文档、任务 ID 逐项相同。另核对授权键、工作区世代、所属文档中的任务、终止集合和完整备份。见库外 logs/bound-a2、logs/bound-a92r32、logs/bound-x83b。
+
+## LL-82 · 锁定后清除检索结果
+
+在 Search 或 All Pages 打开时执行紧急锁定。先执行撤权，随后关闭列表。检索正在组字时，点击正文后再继续编辑。标题和正文草稿保留。
+Use emergency lock while Search or All Pages is open. The list closes. If you were composing a query, click the editor to resume. Your title and body drafts remain intact.
+
+- lock_drops_transient_results_but_keeps_drafts 复现原搜索结果残留。修订后同时验证页面表、图谱、普通记忆检索、工作区切换和命令菜单清除。保留正在操作的记忆编辑或确认字段。lock_detaches_marked_query_before_late_commit 模拟旧搜索框的延迟上屏，仍无检索结果，正文未变。正文组字保留的两条既有锁定测试也通过。
+- 隔离桌面 232 通过、1 忽略。回退至 LL-91 修订版复核两版关闭副本的完整快照、备份、历史授权终止状态。没有持久格式变化。以上为自动化回归，实机矩阵仍属于原 B。
