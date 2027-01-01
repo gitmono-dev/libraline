@@ -353,8 +353,24 @@ impl Desktop {
         if self.daily.composing {
             return;
         }
+        if self.focus_writing
+            && !cmd
+            && key == "escape"
+            && !self.calendar.visible
+            && self.field.is_none()
+            && self.menu.is_none()
+            && self.board.memory.is_none()
+            && !self.tabs.iter().flatten().any(|p| p.marked)
+        {
+            if !e.is_held {
+                self.act(Op::FocusWriting, w, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.daily.current.is_some()
             && !cmd
+            && !e.is_held
             && key == "escape"
             && self.field.is_none()
             && self.menu.is_none()
@@ -824,7 +840,32 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .child(self.writing_bar(width, split, cx));
+            .when(!self.focus_writing, |root| {
+                root.child(self.writing_bar(width, split, cx))
+            })
+            .when(self.focus_writing, |root| {
+                let status = self.write_state();
+                root.child(
+                    appearance::header()
+                        .when(
+                            matches!(status, "Save failed · Retry" | "Pending confirmation"),
+                            |line| {
+                                let label = if status == "Save failed · Retry" {
+                                    "Save failed"
+                                } else {
+                                    status
+                                };
+                                let warning =
+                                    div().text_sm().text_color(rgb(0xb64040)).child(label);
+                                #[cfg(test)]
+                                let warning = warning.debug_selector(|| "focus-warning".into());
+                                line.child(warning)
+                            },
+                        )
+                        .child(div().flex_1())
+                        .child(button("Exit focus · Esc", FocusWriting, false, cx)),
+                )
+            });
         root = self.safety_bars(root, cx);
         let failures = self.failed_pages();
         if !failures.is_empty() {
@@ -1507,7 +1548,8 @@ impl Render for Desktop {
                             .children(overlay),
                     )
                     .when(
-                        i == self.column()
+                        !self.focus_writing
+                            && i == self.column()
                             && self.daily.current.is_none()
                             && pane.root.is_none()
                             && self.repository.is_none()

@@ -119,3 +119,12 @@ Use /Insert date to pick a local day, or /Insert today, /Insert yesterday or /In
 
 - Isolated synthetic graphs, locked offline build. 217 desktop tests passed with one ignored. insert_date_relative covered New Year and leap day. insert_date_picker verified cancellation, ordinary same-date title, first blank edit and repeated insertion between A and B using the same native ID. insert_date_cancel_saved_target, daily_links_cancel_inflight and daily_links_save_source_changed verified cancellation during a write (including a missing source day), target retention and moved carets. daily_home_empty_and_navigation verified /daily still opens Daily Notes.
 - Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Revert LL-86 and rebuild to remove the commands. Existing page links remain intact.
+
+## LL-87 · Focus mode
+
+Run Focus mode from ⌘/ or the slash menu. The sidebar and ordinary toolbar disappear. Finish composition and dismiss popovers before pressing Esc to exit. The exit control, save warnings and emergency lock remain available.
+
+使用 ⌘/ 搜索 Focus mode 或专注。先结束组字、关闭浮层，再按 Esc、点击退出提示或重新执行命令。专注期间仍可紧急锁定，写入异常继续显示。
+
+- Isolated synthetic graphs, locked offline build. 220 desktop tests passed, one ignored. focus_writing_daily verified English and Chinese command queries, search before exit, click at 680 pt, expanded and collapsed sidebar preferences, retained failure and the daily caret. focus_writing_scroll checked the same block and less than two points of drift in a 140-row document. focus_writing_lock_and_preedit exercised an active grant, emergency keyboard lock and marked text.
+- Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Restart to clear focus mode. Revert LL-87 and rebuild to remove it.

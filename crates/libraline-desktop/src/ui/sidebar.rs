@@ -116,7 +116,8 @@ fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -
 
 impl Desktop {
     pub(crate) fn sidebar_visible(&self, width: f32) -> bool {
-        self.disk.store.is_some()
+        (!self.focus_writing || self.calendar.visible)
+            && self.disk.store.is_some()
             && !self.prefs.collapsed
             && self.nav.is_none()
             && appearance::docked(width)

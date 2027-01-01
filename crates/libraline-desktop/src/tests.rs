@@ -9378,3 +9378,116 @@ fn insert_date_cancel_saved_target(cx: &mut TestAppContext) {
     f.op(cx, Op::InsertDay(Some(1)));
     assert_eq!(f.doc(cx).blocks[0].content.body.len(), 3);
 }
+
+#[gpui::test]
+fn focus_writing_daily(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(1150.), px(700.)));
+    let day = f.update(cx, |h, _, _| {
+        assert!(h.sidebar_visible(1150.));
+        h.daily.current
+    });
+    f.keys(cx, "cmd-/");
+    f.input(cx, "Focus mode");
+    f.keys(cx, "enter");
+    f.draw(cx);
+    assert!(v.debug_bounds("writing-search").is_none());
+    assert!(f.update(cx, |h, _, _| h.focus_writing && !h.sidebar_visible(1150.)));
+    f.input(cx, "Hello 世界");
+    let before = f.doc(cx);
+    let caret = f.focus_point(cx);
+    f.keys(cx, "cmd-f escape");
+    assert!(f.update(cx, |h, _, _| h.focus_writing && h.field.is_none()));
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, w, c| !h.focus_writing
+        && h.daily.current == day
+        && h.sidebar_visible(1150.)
+        && h.active().view.read(c).focus_handle(c).is_focused(w)));
+    assert_eq!(f.focus_point(cx), caret);
+    f.op(cx, Op::Sidebar);
+    f.keys(cx, "cmd-/");
+    f.input(cx, "专注");
+    f.keys(cx, "enter");
+    cx.simulate_window_resize(f.window, size(px(680.), px(700.)));
+    f.update(cx, |h, _, _| {
+        h.disk.failed.insert(before.id);
+    });
+    f.draw(cx);
+    assert!(v.debug_bounds("focus-warning").is_some());
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.draw(cx);
+    assert!(v.debug_bounds("focus-warning").is_none());
+    assert!(f.update(cx, |h, _, _| h.focus_writing
+        && h.disk.store.as_ref().unwrap().snapshot().unwrap().docs[&before.id]
+            == before));
+    let exit = v.debug_bounds("Exit focus · Esc").unwrap();
+    assert!(exit.right() <= px(680.));
+    v.simulate_click(exit.center(), Default::default());
+    assert!(f.update(cx, |h, _, _| !h.focus_writing
+        && h.prefs.collapsed
+        && !h.disk.failed.contains(&before.id)));
+    assert_eq!(before, f.doc(cx));
+}
+#[gpui::test]
+fn focus_writing_lock_and_preedit(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "合成样本");
+    f.keys(cx, "enter");
+    f.input(cx, "Approve");
+    f.keys(cx, "enter");
+    f.op(cx, Op::FocusWriting);
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.focus_writing));
+    assert!(v.debug_bounds("Lock all collaboration").is_some());
+    f.keys(cx, "ctrl-cmd-l");
+    assert!(f.update(cx, |h, _, _| !h.has_active_excerpts() && h.focus_writing));
+    f.update(cx, |h, w, cx| {
+        h.active().view.update(cx, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "nihao", Some(5..5), w, cx)
+        })
+    });
+    assert!(f.update(cx, |h, _, _| h.active().marked));
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.focus_writing));
+    f.update(cx, |h, w, cx| {
+        h.active()
+            .view
+            .update(cx, |v, cx| v.replace_text_in_range(None, "", w, cx))
+    });
+    f.op(cx, Op::FocusWriting);
+    assert!(f.update(cx, |h, _, _| !h.focus_writing));
+}
+
+#[gpui::test]
+fn focus_writing_scroll(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let text = (0..140)
+        .map(|i| format!("line {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+    f.keys(cx, "cmd-v");
+    let d = f.doc(cx);
+    let caret = Point::new(d.blocks[72].id, 3);
+    f.select(cx, Selection::caret(caret));
+    f.draw(cx);
+    let start = f.update(cx, |h, _, _| h.active().y);
+    assert!(start > 0.);
+    for expected in [true, false] {
+        f.keys(cx, "cmd-/");
+        f.input(cx, "Focus mode");
+        f.keys(cx, "enter");
+        f.draw(cx);
+        assert_eq!(f.update(cx, |h, _, _| h.focus_writing), expected);
+        assert_eq!(f.focus_point(cx), caret);
+        assert_eq!(f.doc(cx), d);
+    }
+    let end = f.update(cx, |h, _, _| h.active().y);
+    assert!((start - end).abs() < 2., "{start} -> {end}");
+}

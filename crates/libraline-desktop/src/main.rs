@@ -67,6 +67,7 @@ enum Op {
     PageHit(gpui_kit::EntityId, Id),
     BrowseDay(daily::Key),
     Sidebar,
+    FocusWriting,
     Overview,
     Graph(ui::overview::Action),
     Evidence(repository::Action),
@@ -214,6 +215,7 @@ struct Desktop {
     mention_offset: usize,
     mention: Option<ui::references::Mention>,
     references: Option<gpui_kit::EntityId>,
+    focus_writing: bool,
     pair: Option<[ViewId; 2]>,
     returns: Vec<links::Return>,
     disk: Disk,
@@ -284,6 +286,7 @@ impl Desktop {
             mention_offset: 0,
             mention: None,
             references: None,
+            focus_writing: false,
             pair: None,
             returns: vec![],
             disk: Disk::default(),
@@ -1034,6 +1037,18 @@ impl Desktop {
             }
             return Ok(());
         }
+        if matches!(op, FocusWriting) {
+            if self.disk.choosing
+                || self.calendar.visible
+                || self.repository.is_some()
+                || self.daily.composing
+                || self.tabs.iter().flatten().any(|p| p.marked)
+            {
+                return Err(Error::Stale);
+            }
+            self.focus_writing = !self.focus_writing;
+            return Ok(());
+        }
         if let InsertDay(offset) = op {
             return self.start_date_link(offset, w, cx);
         }
@@ -1310,9 +1325,9 @@ impl Desktop {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
             | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
-            | Sidebar | Overview | Graph(_) | PickDay | InsertDay(_) | DateMove(..)
-            | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus
-            | Diary | Visit(..) | Resume => {
+            | Sidebar | FocusWriting | Overview | Graph(_) | PickDay | InsertDay(_)
+            | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays
+            | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),
