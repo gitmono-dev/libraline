@@ -524,3 +524,11 @@ Right-click a bullet in yesterday’s note and reduce the window height. The men
 
 - daily_bullet_closes_on_resize 在旧实现复现 1150×760 缩至 1150×300 后仍有菜单。修订后窗口尺寸改变会取消块菜单。日记同时按已绘制编辑器和日记流的裁剪区域检查实际块圆点，打开、重新绘制与选择操作都校验。测试经鼠标打开、键盘移动、缩窗、检查操作项消失与延迟菜单确认，核对两个日期及重开后的完整快照。原 bullet_mounted_day 保留可见历史日的正常操作。
 - 隔离桌面测试 237 通过、1 忽略。用 d4c849de 对上一轮 v3、v4 关闭副本核对原生快照、备份、任务归属及历史授权终止。上文实机读数归属 169898a2。
+
+## LL-78 · 写作反馈与正文位置
+
+复制块引用或保存模板后，成功提示显示在顶栏可用区域，长提示可能截断。打开查找或命令菜单后按 Esc，标题与正文位置保持不变。保存失败等告警仍单独显示。
+After copying a block reference or saving a template, open Find or the command menu and press Escape. The title and text stay in place. Long confirmations may be truncated in the toolbar.
+
+- copied_reference_keeps_editor_in_place 在原实现复现查找打开后正文上移 22.5 px。调整后在 680 和 1150 px 下核对提示出现、打开查找或命令菜单、取消时的标题、块圆点、搜索框位置和文档快照。另查草稿保留告警不进入顶栏成功提示。
+- 根测试 433 通过、7 忽略，桌面测试 238 通过、1 忽略。用上一卡 LL-80 版本重开上轮关闭的 v3、v4 副本并核对快照、备份、任务和授权。上文实机数据仍仅对应原测量包。

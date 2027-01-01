@@ -904,7 +904,7 @@ impl Render for Desktop {
                                 line.child(warning)
                             },
                         )
-                        .child(div().flex_1())
+                        .child(self.notice_space())
                         .child(button("Exit focus · Esc", FocusWriting, false, cx)),
                 )
             });
@@ -923,6 +923,7 @@ impl Render for Desktop {
             );
         }
         if !self.status.is_empty()
+            && !self.toolbar_notice()
             && !self.transient_save_hint()
             && self.status != disk::GRAPH_OPENED
             && self

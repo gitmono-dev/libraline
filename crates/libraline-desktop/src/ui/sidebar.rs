@@ -167,6 +167,33 @@ impl Desktop {
         }
     }
 
+    // Only successful actions may use the flexible header space. Keep
+    // warnings and recovery instructions in their existing dedicated rows.
+    pub(super) fn toolbar_notice(&self) -> bool {
+        self.status.starts_with("Block reference copied ((")
+            || matches!(
+                self.status.as_str(),
+                "Copied"
+                    | "Daily note reference inserted"
+                    | "Memory index rebuilt"
+                    | "Template ready · Choose Insert template in this page"
+            )
+    }
+
+    pub(super) fn notice_space(&self) -> impl IntoElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .text_color(rgb(0x536879))
+            .when(self.toolbar_notice(), |s| {
+                #[cfg(test)]
+                let s = s.debug_selector(|| "toolbar-notice".into());
+                s.child(self.status.clone())
+            })
+    }
+
     pub(super) fn writing_bar(
         &self,
         width: f32,
@@ -222,7 +249,7 @@ impl Desktop {
                 s.child(tool("Back to today", "today", Diary, cx))
             })
             .when(other, |s| s.child(tool("Switch pane", "switch", Other, cx)))
-            .child(div().flex_1().min_w_0())
+            .child(self.notice_space())
             .when(state != "Saved" && (width >= 540. || warning), |s| {
                 let text = div()
                     .min_w_0()

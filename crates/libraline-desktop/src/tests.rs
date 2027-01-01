@@ -10306,3 +10306,50 @@ fn daily_bullet_closes_on_resize(cx: &mut TestAppContext) {
         assert_eq!(saved.docs[&d.id], d);
     }
 }
+
+#[gpui::test]
+fn copied_reference_keeps_editor_in_place(cx: &mut TestAppContext) {
+    for width in [680., 1150.] {
+        let f = Fixture::new(cx);
+        let dir = tempfile::tempdir().unwrap();
+        f.attach(cx, &dir, true);
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        f.title(cx, "Sample");
+        f.input(cx, "source");
+        f.keys(cx, "enter tab");
+        f.input(cx, "first item");
+        f.keys(cx, "up cmd-s");
+        f.settle(cx);
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let doc = f.doc(cx);
+        let title = v.debug_bounds("page-title-0").unwrap().origin;
+        let body = f.bullet_point(cx, 0);
+        let search = v.debug_bounds("writing-search").unwrap();
+        for key in ["cmd-f", "cmd-/"] {
+            for op in [Op::CopyRef, Op::SaveTemplate] {
+                f.op(cx, op);
+                f.draw(cx);
+                assert!(
+                    v.debug_bounds("toolbar-notice")
+                        .is_some_and(|b| b.size.width > px(0.)),
+                    "{}",
+                    f.update(cx, |h, _, _| h.status.clone())
+                );
+                for action in [None, Some(key), Some("escape")] {
+                    if let Some(k) = action {
+                        f.keys(cx, k);
+                    }
+                    assert_eq!(v.debug_bounds("page-title-0").unwrap().origin, title);
+                    assert_eq!(f.bullet_point(cx, 0), body);
+                    assert_eq!(v.debug_bounds("writing-search").unwrap(), search);
+                    assert_eq!(f.doc(cx), doc);
+                }
+            }
+        }
+        f.update(cx, |h, _, _| {
+            h.status = "Draft retained · Retry".into();
+        });
+        f.draw(cx);
+        assert!(v.debug_bounds("toolbar-notice").is_none());
+    }
+}
