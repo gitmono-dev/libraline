@@ -1,6 +1,6 @@
 # LibraLine 桌面原型
 
-使用 GPUI Kit 和 gpui-rich。当前仅用于测试数据，须手动保存。一个工作区对应一个 Roam Graph，一个文档对应一个页面。未打开工作区时，「今天」汇总任务。[写作界面对照和验收范围](../../docs/ll-65-ui-acceptance.md)。
+macOS 默认使用对齐 Roam 的写作界面，由 GPUI Kit 和 gpui-rich 渲染。当前仅用于测试数据，须手动保存。一个工作区对应一个 Roam Graph，一个文档对应一个页面。关闭每日日记后仍使用这套写作布局。未打开工作区时，「今天」汇总任务。[写作界面对照和验收范围](../../docs/ll-65-ui-acceptance.md)。
 
 ## 每日日记（macOS，默认开启）
 
