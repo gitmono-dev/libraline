@@ -50,17 +50,16 @@ impl Desktop {
                     .text_color(blue)
                     .child("SETTINGS"),
             )
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(0x202b33))
-                    .border_l_2()
-                    .border_color(blue)
-                    .child("Preferences"),
-            );
+            .child(section(
+                "Preferences",
+                false,
+                self.shortcut_filter.is_none(),
+                cx,
+            ))
+            .child(section("Hotkeys", true, self.shortcut_filter.is_some(), cx));
         let divider = || div().my_5().h(px(1.)).bg(rgb(0x30404d));
-        let mut content = div()
+        let hot = self.shortcut_filter.is_some();
+        let content = div()
             .id("settings-content")
             .min_h_0()
             .flex_1()
@@ -68,7 +67,7 @@ impl Desktop {
             .px(px(inset))
             .pt_4()
             .pb_3()
-            .when(self.disk.store.is_some(), |panel| {
+            .when(!hot && self.disk.store.is_some(), |panel| {
                 panel
                     .child("Graph name")
                     .child(
@@ -100,23 +99,94 @@ impl Desktop {
                     )
                     .child(divider())
             })
-            .child("Keyboard shortcuts");
-        for (label, key) in [
-            ("Settings", "⇧ ⌘ ,"),
-            ("Commands", "⌘ /"),
-            ("Find a page", "⌘ F"),
-        ] {
-            content = content.child(
-                div()
-                    .mt_2()
+            .when(!hot, |s| {
+                s.child("Keyboard shortcuts").child(
+                    div()
+                        .mt_2()
+                        .text_sm()
+                        .text_color(blue)
+                        .child("Use ⌘F here to search Hotkeys. Tab switches sections."),
+                )
+            });
+        let content = if let Some(filter) = &self.shortcut_filter {
+            let query = filter
+                .read(cx)
+                .document()
+                .blocks()
+                .first()
+                .map(text)
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            let mut found = 0;
+            let mut group = "";
+            let mut rows = div()
+                .id(SharedString::from(format!("hotkeys-{query}")))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll();
+            for &(category, label, binding, alias) in HOTKEYS {
+                if !format!("{category} {label} {binding} {alias}")
+                    .to_lowercase()
+                    .contains(&query)
+                {
+                    continue;
+                }
+                found += 1;
+                if group != category {
+                    group = category;
+                    rows = rows.child(
+                        div()
+                            .mt_3()
+                            .pb_1()
+                            .text_xs()
+                            .text_color(blue)
+                            .child(category),
+                    );
+                }
+                let row = div()
                     .flex()
-                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .py_2()
                     .text_sm()
-                    .text_color(blue)
-                    .child(label)
-                    .child(key),
-            );
-        }
+                    .border_b_1()
+                    .border_color(rgb(0x30404d))
+                    .child(div().flex_1().min_w_0().child(label))
+                    .child(div().flex_none().text_color(rgb(0xb9d9ed)).child(binding));
+                #[cfg(test)]
+                let row = row.debug_selector(move || format!("hotkey-{label}"));
+                rows = rows.child(row);
+            }
+            if found == 0 {
+                rows = rows.child(div().mt_4().text_color(blue).child("No matching shortcuts"));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .flex_1()
+                .px(px(inset))
+                .py_2()
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(34.))
+                        .rounded_md()
+                        .overflow_hidden()
+                        .child(
+                            gpui_kit::base::FocusableExt::focus_ring(
+                                RichEditor::new(filter),
+                                false,
+                            )
+                            .size_full(),
+                        ),
+                )
+                .child(rows)
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
         let panel = div()
             .relative()
             .flex()
@@ -133,7 +203,11 @@ impl Desktop {
                     .justify_between()
                     .pl(px(inset))
                     .pr_2()
-                    .child(if wide { "" } else { "Settings" })
+                    .when(wide, |s| s.child(div().flex_1()))
+                    .when(!wide, |s| {
+                        s.child(section("Preferences", false, !hot, cx))
+                            .child(section("Hotkeys", true, hot, cx))
+                    })
                     .child(
                         div()
                             .id("close-settings")
@@ -147,7 +221,7 @@ impl Desktop {
                     ),
             )
             .child(content)
-            .when(self.disk.store.is_some(), |panel| {
+            .when(!hot && self.disk.store.is_some(), |panel| {
                 panel.child(
                     div()
                         .flex_none()
@@ -186,6 +260,14 @@ impl Desktop {
                 d.track_focus(&self.nav_focus)
             })
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::Indent, w, c| {
+                c.stop_propagation();
+                h.act(Op::ShortcutTab(h.shortcut_filter.is_none()), w, c);
+            }))
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::Outdent, w, c| {
+                c.stop_propagation();
+                h.act(Op::ShortcutTab(h.shortcut_filter.is_none()), w, c);
+            }))
             .when(wide, |s| s.child(rail))
             .child(panel);
         div().size_full().relative().child(body).child(
@@ -201,3 +283,96 @@ impl Desktop {
         )
     }
 }
+
+fn section(
+    label: &'static str,
+    hotkeys: bool,
+    active: bool,
+    cx: &Context<Desktop>,
+) -> impl IntoElement {
+    let row = div().id(label);
+    #[cfg(test)]
+    let row = row.debug_selector(move || label.into());
+    row.flex_none()
+        .text_sm()
+        .px_3()
+        .py_2()
+        .cursor_pointer()
+        .border_l_2()
+        .bg(rgb(if active { 0x202b33 } else { 0x293742 }))
+        .border_color(rgb(if active { 0xa2bccd } else { 0x293742 }))
+        .hover(|s| s.bg(rgb(0x344655)))
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, w, _| w.prevent_default())
+        .on_click(cx.listener(move |h, _, w, c| h.act(Op::ShortcutTab(hotkeys), w, c)))
+        .child(label)
+}
+
+// Aliases are lookup terms only. The desktop always displays English labels.
+const HOTKEYS: &[(&str, &str, &str, &str)] = &[
+    ("In Settings", "Search hotkeys", "⌘F", "快捷键 搜索"),
+    (
+        "In Settings",
+        "Switch settings section",
+        "Tab / ⇧Tab",
+        "切换分区",
+    ),
+    ("In Settings", "Discard changes", "Esc", "取消"),
+    ("Graph preferences", "Apply graph name", "↵", "工作区名称"),
+    (
+        "Navigation",
+        "Find a page or block",
+        "⌘F",
+        "查找 搜索 search",
+    ),
+    (
+        "Navigation",
+        "Create page from search",
+        "⌘↵",
+        "搜索新建 create",
+    ),
+    ("Navigation", "Page list", "⇧⌘B", "所有页面 pages"),
+    ("Navigation", "New page", "⌘N", "新建页面"),
+    ("Navigation", "Rename page", "⌘R", "重命名 标题"),
+    ("Navigation", "Focus block", "⌘.", "聚焦 zoom"),
+    ("Navigation", "Go back", "⌘,", "返回"),
+    ("Navigation", "Open reference", "⌘L", "打开引用"),
+    ("Navigation", "Settings", "⇧⌘,", "设置"),
+    ("Writing", "Commands", "⌘/", "命令"),
+    ("Writing", "Block menu", "⇧F10", "块菜单"),
+    ("Writing", "Toggle task", "⌘↵", "任务 todo"),
+    ("Writing", "Indent", "Tab", "缩进"),
+    ("Writing", "Outdent", "⇧Tab", "减少缩进"),
+    ("Writing", "Fold or unfold", "⌘↑ / ⌘↓", "折叠 展开"),
+    ("Writing", "Move block", "⇧⌘↑ / ⇧⌘↓", "移动"),
+    ("Writing", "Copy subtree", "⇧⌘C", "复制子树"),
+    ("Writing", "Copy block reference", "⇧⌘L", "复制块引用"),
+    ("Writing", "Paste plain text", "⇧⌘V", "粘贴纯文本"),
+    ("Writing", "Soft break", "⇧↵", "换行"),
+    ("Writing", "Undo", "⌘Z", "撤销"),
+    ("Writing", "Redo", "⇧⌘Z", "重做"),
+    ("Formatting", "Bold", "⌘B", "粗体"),
+    ("Formatting", "Italic", "⌘I", "斜体"),
+    ("Formatting", "Add link", "⌘K", "链接"),
+    ("Formatting", "Highlight", "⇧⌘H", "高亮"),
+    ("Formatting", "Strikethrough", "⇧⌘X", "删除线"),
+    ("Formatting", "Inline code", "⌘E", "代码"),
+    ("Formatting", "Code block", "⇧⌘E", "代码块"),
+    ("Formatting", "Clear formatting", "⇧⌘K", "清除格式"),
+    ("Formatting", "Headings 1–3", "⌥⌘1 / ⌥⌘2 / ⌥⌘3", "标题"),
+    ("Formatting", "Body text", "⌥⌘0", "正文"),
+    ("Window", "Split view", "⌘D", "分栏"),
+    ("Window", "Switch pane", "⌘J", "切换栏"),
+    ("Window", "Close pane or quit", "⌘W", "关闭"),
+    ("Window", "Focus toolbar", "F6", "工具栏"),
+    ("Graph", "Retry save", "⌘S", "保存"),
+    ("Graph", "Open graph", "⌘O", "打开工作区"),
+    ("Graph", "Export Markdown", "⇧⌘M", "导出"),
+    ("Graph", "Back up graph", "⇧⌘S", "备份"),
+    ("Graph", "Restore graph", "⇧⌘O", "恢复"),
+    (
+        "Active collaboration",
+        "Emergency lock",
+        "⌃⌘L",
+        "紧急锁 协作",
+    ),
+];

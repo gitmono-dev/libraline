@@ -8529,6 +8529,69 @@ fn bullet_ime_and_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hotkeys_filter_keeps_graph_name_separate(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let before = f.doc(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    for width in [680., 1150.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(760.)));
+        let original = f.update(cx, |h, _, _| h.prefs.name.clone());
+        f.op(cx, Op::Settings);
+        f.input(cx, "Draft name");
+        let tab = v.debug_bounds("Hotkeys").unwrap();
+        v.simulate_click(tab.center(), Default::default());
+        f.draw(cx);
+        f.input(cx, "复制子树");
+        assert!(v.debug_bounds("hotkey-Copy subtree").is_some());
+        assert!(v.debug_bounds("hotkey-Commands").is_none());
+        f.keys(cx, "enter");
+        assert_eq!(f.update(cx, |h, _, _| h.prefs.name.clone()), original);
+        f.keys(cx, "cmd-a");
+        f.input(cx, "Commands");
+        assert!(v.debug_bounds("hotkey-Commands").is_some());
+        for (query, row) in [
+            ("⌘F", "hotkey-Search hotkeys"),
+            ("Tab", "hotkey-Switch settings section"),
+            ("⇧Tab", "hotkey-Switch settings section"),
+            ("⌥⌘2", "hotkey-Headings 1–3"),
+            ("⌥⌘3", "hotkey-Headings 1–3"),
+        ] {
+            f.keys(cx, "cmd-a");
+            f.input(cx, query);
+            assert!(v.debug_bounds(row).is_some());
+        }
+        f.keys(cx, "escape");
+        assert!(f.update(cx, |h, _, _| h.field.is_none() && h.prefs.name == original));
+        f.op(cx, Op::Settings);
+        f.keys(cx, "tab");
+        assert!(v.debug_bounds("hotkey-Commands").is_some());
+        f.keys(cx, "shift-tab");
+        f.input(cx, "Working");
+        f.keys(cx, "cmd-f");
+        f.input(cx, "bold");
+        assert!(v.debug_bounds("hotkey-Bold").is_some());
+        let tab = v.debug_bounds("Preferences").unwrap();
+        v.simulate_click(tab.center(), Default::default());
+        f.draw(cx);
+        f.keys(cx, "enter");
+        assert_eq!(f.update(cx, |h, _, _| h.prefs.name.clone()), "Working");
+        assert_eq!(before, f.doc(cx));
+    }
+}
+
+#[gpui::test]
+fn hotkeys_without_graph(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.op(cx, Op::Settings);
+    f.keys(cx, "cmd-f");
+    f.input(cx, "find");
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(v.debug_bounds("hotkey-Find a page or block").is_some());
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()));
+}
+
+#[gpui::test]
 fn bullet_small_window_keyboard_scroll(cx: &mut TestAppContext) {
     let f = Fixture::new(cx);
     f.input(cx, "line");

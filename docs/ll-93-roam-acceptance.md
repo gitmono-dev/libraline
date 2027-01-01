@@ -63,3 +63,12 @@ Right-click a bullet or press Shift-F10 on the current block. Choose Focus, Coll
 
 - In a temporary HOME with synthetic data and offline locked dependencies, 202 desktop tests passed with one ignored. bullet_hit_and_keyboard checks center and ±5 points on both axes, first-character exclusion, fold/expand, heading and undo. bullet_scrolled_right_and_stale targets a depth-60 row in the scrolled right pane, applies a task, undoes it and deletes the target before another action. bullet_mounted_day activates an older mounted date without changing today. bullet_small_window_keyboard_scroll checks scrolling in a 180-point-high window. bullet_ime_and_copy checks cross-block selection preservation, clipboard metadata, text and the reference ID and preserves composition across right-click. These are GPUI events, not native input measurements.
 - The preceding version reopened closed v3 and v4 copies, matched snapshots and backup digests, and denied delivery. To roll back, revert the entire LL-80 commit including action handling, drawing and all menu types, then rebuild the desktop. No document migration is needed.
+
+## LL-81 · Settings and hotkeys
+
+Open Settings with ⇧⌘, and select Hotkeys or press ⌘F inside Settings. Search by action. Labels and bindings are read-only. Return to Preferences to apply a graph name. Escape discards unconfirmed changes. The English-only brief replaces the language picker and earlier language switching checks.
+
+按 ⇧⌘, 打开设置，点击 Hotkeys 或在设置中按 ⌘F 查找快捷键。输入中文关键词或英文动作名可筛选英文列表。切回 Preferences 确认工作区名称，按 Esc 放弃未确认的修改。
+
+- With an isolated HOME, locked offline dependencies and synthetic graphs, 204 desktop tests passed with one ignored. hotkeys_filter_keeps_graph_name_separate exercises clicks, ⌘F, a Chinese keyword, English action names, Return and Escape at 680 and 1150 points. hotkeys_without_graph, english_settings_ignore_legacy_preference, controls_keyboard_lock and shortcuts_available_without_graph cover startup without a graph, legacy settings, name editing and emergency access. Native tests remain separate.
+- The preceding version reopened the closed v3 and v4 copies, matched the snapshots and backup digests, and denied delivery. The filter is transient. Revert the added section without changing graph settings.

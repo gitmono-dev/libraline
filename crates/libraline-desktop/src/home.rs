@@ -112,6 +112,7 @@ impl Desktop {
         }
     }
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.shortcut_filter = None;
         self.show_field_with_margins(None, None, self.prefs.name.clone(), (6., 3.), cx);
         let f = self.field.as_mut().unwrap();
         f.settings = true;
@@ -130,14 +131,42 @@ impl Desktop {
     }
     pub fn settings(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let f = self.field.as_ref().ok_or(Error::Missing)?;
-        if f.view
+        if self
+            .shortcut_filter
+            .as_ref()
+            .unwrap_or(&f.view)
             .update(cx, |v, c| v.marked_text_range(w, c))
             .is_some()
         {
             return Err(Error::Composing);
         }
         match op {
-            Op::Cancel => self.field = None,
+            Op::ShortcutTab(active) => {
+                if active == self.shortcut_filter.is_some() {
+                    return Ok(());
+                }
+                if active {
+                    // Keep the name editor and its selection alive behind the read-only tab.
+                    let name = self.field.take();
+                    self.show_filter("Find a shortcut", cx);
+                    let filter = self.field.take().unwrap().view;
+                    self.field = name;
+                    self.shortcut_filter = Some(filter.clone());
+                    cx.observe_in(&filter, w, |h, v, _, c| {
+                        if h.shortcut_filter.as_ref() == Some(&v) {
+                            c.notify();
+                        }
+                    })
+                    .detach();
+                } else {
+                    self.shortcut_filter = None;
+                }
+            }
+            Op::Cancel => {
+                self.shortcut_filter = None;
+                self.field = None;
+            }
+            Op::Apply | Op::Enter if self.shortcut_filter.is_some() => {}
             Op::Apply | Op::Enter => {
                 if self.disk.store.is_none() {
                     self.field = None;

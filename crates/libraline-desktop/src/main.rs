@@ -58,6 +58,7 @@ enum Op {
     SelectWorkspace(usize),
     CreateFound(gpui_kit::EntityId, u64),
     Settings,
+    ShortcutTab(bool),
     Star,
     Tools,
     Pages,
@@ -180,6 +181,7 @@ struct Field {
     view: Entity<RichDocumentView>,
 }
 struct Desktop {
+    shortcut_filter: Option<Entity<RichDocumentView>>,
     bullet_menu: Option<ui::block_menu::Menu>,
     bullet_scroll: gpui_kit::ScrollHandle,
     autosave: bool,
@@ -246,6 +248,7 @@ impl Desktop {
         })
         .detach();
         let mut this = Self {
+            shortcut_filter: None,
             bullet_menu: None,
             bullet_scroll: Default::default(),
             recents: Default::default(),
@@ -322,6 +325,12 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.field.as_ref().is_some_and(|f| f.settings)
+            && let Some(filter) = &self.shortcut_filter
+        {
+            w.focus(&filter.read(cx).focus_handle(cx), cx);
+            return;
+        }
         if self.disk.store.is_none() && self.field.as_ref().is_some_and(|f| f.settings) {
             w.focus(&self.nav_focus, cx);
             return;
@@ -1212,9 +1221,10 @@ impl Desktop {
         match op {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
-            | CreateFound(..) | Settings | Star | Tools | Pages | BrowseDay(_) | Sidebar
-            | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..) | SingleDay(..)
-            | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
+            | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
+            | Sidebar | Overview | Graph(_) | PickDay | DateMove(..) | DateGo(..)
+            | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus | Diary
+            | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

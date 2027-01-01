@@ -389,13 +389,22 @@ impl Desktop {
             cx.notify();
         }
         if let Some(f) = &self.field {
-            if f.view
+            let input = if f.settings {
+                self.shortcut_filter.as_ref().unwrap_or(&f.view)
+            } else {
+                &f.view
+            };
+            if input
                 .update(cx, |v, cx| v.marked_text_range(w, cx))
                 .is_some()
             {
                 return;
             }
             match (cmd, key) {
+                (true, "f") if f.settings => self.act(Op::ShortcutTab(true), w, cx),
+                (false, "tab") if f.settings => {
+                    self.act(Op::ShortcutTab(self.shortcut_filter.is_none()), w, cx)
+                }
                 (false, "up" | "down") if f.overview.is_some() => {
                     self.act(Op::Graph(overview::Action::Next(key == "down")), w, cx)
                 }
@@ -465,7 +474,7 @@ impl Desktop {
                 (true, "v") => {
                     if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         // A pasted slash is a query, never a second keystroke.
-                        let view = f.view.clone();
+                        let view = input.clone();
                         if let Some(menu) = self.field.as_mut().and_then(|f| f.palette.as_mut()) {
                             menu.escape_armed = false;
                         }
