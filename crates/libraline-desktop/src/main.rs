@@ -208,8 +208,14 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
         )
     })
 }
+fn daily_enabled(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
+    !args
+        .into_iter()
+        .any(|arg| arg.as_ref() == "--no-daily-notes")
+}
+
 impl Desktop {
-    fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(w: &mut Window, cx: &mut Context<Self>, enable_daily: bool) -> Self {
         cx.on_app_quit(|desktop, _| {
             desktop.shutdown_connections();
             std::future::ready(())
@@ -252,7 +258,7 @@ impl Desktop {
             #[cfg(test)]
             html: None,
         };
-        this.daily.enabled = std::env::args_os().skip(1).any(|a| a == "--daily-notes");
+        this.daily.enabled = enable_daily;
         cx.observe_self(|h, c| h.finish_day_link(c)).detach();
         this.run(Op::New, w, cx).expect("initial document");
         this.sync(cx);
@@ -1523,7 +1529,7 @@ fn main() {
             cx,
             move |w, cx| {
                 cx.new(|cx| {
-                    let desktop = Desktop::new(w, cx);
+                    let desktop = Desktop::new(w, cx, daily_enabled(std::env::args_os().skip(1)));
                     #[cfg(target_os = "macos")]
                     if std::env::args_os().nth(1).as_deref()
                         == Some(std::ffi::OsStr::new("--ll10-measure"))

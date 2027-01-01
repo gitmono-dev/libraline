@@ -7,11 +7,14 @@ struct Fixture {
 }
 impl Fixture {
     fn new(cx: &mut TestAppContext) -> Self {
+        Self::with_daily(cx, false)
+    }
+    fn with_daily(cx: &mut TestAppContext, enabled: bool) -> Self {
         let (window, host) = cx.update(|cx| {
             gpui_kit::init(cx);
             ui::register(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-                cx.new(|cx| Desktop::new(w, cx))
+                cx.new(|cx| Desktop::new(w, cx, enabled))
             })
             .unwrap()
         });
@@ -7121,4 +7124,35 @@ fn daily_draft_keeps_body_style_on_first_input(cx: &mut TestAppContext) {
     f.input(cx, "今日 A 😀");
     assert!(f.update(cx, |h, _, _| h.daily.bound.is_some()));
     assert_eq!(before, f.update(cx, style));
+}
+
+#[gpui::test]
+fn daily_default_and_opt_out(cx: &mut TestAppContext) {
+    for (args, expected) in [
+        (vec![], true),
+        (vec!["--daily-notes"], true),
+        (vec!["--no-daily-notes"], false),
+        (vec!["--daily-notes", "--no-daily-notes"], false),
+        (vec!["--no-daily-notes", "--daily-notes"], false),
+        (vec!["--cross-memory", "--repo-evidence"], true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::with_daily(cx, daily_enabled(args));
+        f.update(cx, |h, w, c| h.start_calendar(w, c));
+        f.attach(cx, &dir, true);
+        f.update(cx, |h, _, _| {
+            assert_eq!(h.daily.current.is_some(), expected);
+            assert_eq!(h.calendar.visible, !expected);
+            assert!(
+                h.disk
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .snapshot()
+                    .unwrap()
+                    .docs
+                    .is_empty()
+            );
+        });
+    }
 }
