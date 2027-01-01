@@ -68,6 +68,33 @@ impl Desktop {
             && !self.tabs.iter().flatten().any(|p| p.marked)
     }
 
+    fn bullet_visible(&self, entity: EntityId, w: &Window) -> bool {
+        if self.daily.current.is_some() || self.active().view.entity_id() == entity {
+            return true;
+        }
+        let width = f32::from(w.viewport_size().width);
+        let rail = if self.sidebar_visible(width) {
+            appearance::RAIL
+        } else {
+            0.
+        };
+        self.repository.is_none()
+            && appearance::fits_pair(width - rail)
+            && self
+                .columns()
+                .iter()
+                .any(|&(tab, side)| self.tabs[tab][side].view.entity_id() == entity)
+    }
+
+    pub(super) fn dismiss_hidden_bullet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .bullet_menu
+            .is_some_and(|m| !self.bullet_visible(m.entity, w))
+        {
+            self.dismiss_bullet(w, cx);
+        }
+    }
+
     fn bullet_target(&self, entity: EntityId, rev: u64, block: Id) -> Option<(usize, usize)> {
         if !self.allow_bullet() {
             return None;
@@ -182,6 +209,9 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.bullet_visible(entity, w) {
+            return false;
+        }
         let Some((t, i)) = self.bullet_target(entity, revision, block) else {
             return false;
         };
@@ -247,7 +277,7 @@ impl Desktop {
             return;
         }
         self.dismiss_bullet(w, cx);
-        if menu.daily != self.daily.current {
+        if menu.daily != self.daily.current || !self.bullet_visible(menu.entity, w) {
             return;
         }
         let Some((tab, side)) = self.bullet_target(menu.entity, menu.revision, menu.block) else {

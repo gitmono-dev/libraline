@@ -398,3 +398,11 @@ Choose Delegate from ⌘/ on a completed task. The app prompts you to select an 
 
 - delegate_completed_task_reports_english 用中文正文复现服务错误原样上屏。修订后已完成任务不会进入预览，保留中文内容及既有的段落转换流程。委派状态不再拼接底层错误链，遇到非 ASCII 诊断改用英文通用提示，可能少显示底层详情。
 - 隔离桌面测试 233 通过，1 忽略。回退至锁定修订版打开两份关闭副本，完整快照、规范化备份、历史授权终止状态一致。实机数据仍按构建分别记录。
+
+## LL-83 · 窄屏下失去目标栏的块菜单
+
+在 728 点的跨页双栏里右击非活动栏的圆点，缩至 727 点。目标栏与菜单应一同消失。交换两边再试。
+Right-click a bullet in the inactive pane. Shrink the editor from 728 to 727 points. The menu closes when its pane disappears. Repeat with the other pane active.
+
+- 扩展 paired_reference_bullet_bounds，先复现菜单残留。修订后双向缩放均关闭菜单，活动页不变，两个文档的存储快照未变。打开、绘制时及鼠标和键盘共用的执行入口均检查可见性。
+- 桌面 233 通过、1 忽略。回退到 6fb21989 打开 v3 和 v4 关闭副本，完整快照、备份和授权终止检查通过。以上为隔离自动化结果，未沿用旧包实机结果。

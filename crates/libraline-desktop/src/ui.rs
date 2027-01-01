@@ -763,6 +763,7 @@ impl Render for Desktop {
             self.board.flush();
         }
         self.prune_repository();
+        self.dismiss_hidden_bullet(w, cx);
         self.sync_title(|title| w.set_window_title(title));
         if let Some(f) = &self.field
             && let Some(map) = &f.overview

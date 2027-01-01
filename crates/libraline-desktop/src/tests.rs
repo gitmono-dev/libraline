@@ -10040,6 +10040,22 @@ fn paired_reference_bullet_bounds(cx: &mut TestAppContext) {
         assert!(f.update(cx, |h, _, _| h.field.is_none()));
         assert_eq!(f.doc(cx).id, target.id);
     }
+    for (hidden, visible) in [(left, &guide), (right, &source)] {
+        f.right_click(cx, hidden);
+        assert!(f.update(cx, |h, _, _| h.bullet_menu.is_some()));
+        f.keys(cx, "down down");
+        cx.simulate_window_resize(f.window, size(px(727.), px(700.)));
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| h.bullet_menu.is_none()));
+        assert_eq!(&f.doc(cx), visible);
+        cx.simulate_window_resize(f.window, size(px(728.), px(700.)));
+        f.draw(cx);
+        f.keys(cx, "cmd-j");
+    }
+    let store = f.update(cx, |h, _, _| h.disk.store.clone().unwrap());
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.docs[&source.id], source);
+    assert_eq!(snapshot.docs[&guide.id], guide);
     f.keys(cx, "cmd-,");
     assert_eq!(f.doc(cx), source);
 }
