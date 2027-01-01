@@ -1,6 +1,16 @@
 //! Compatibility with the former preference file. Never change or remove it.
 use std::path::Path;
 
+// Error details come from the store and the OS. Never run user content through this filter.
+pub(super) fn diagnostic(error: impl std::fmt::Display) -> String {
+    let message = error.to_string();
+    if message.is_ascii() {
+        message
+    } else {
+        "Check the file, permissions and available disk space.".into()
+    }
+}
+
 pub(super) fn legacy_preference(file: &Path) -> anyhow::Result<bool> {
     let metadata = file.symlink_metadata()?;
     if !metadata.is_file() || metadata.len() >= 64 {

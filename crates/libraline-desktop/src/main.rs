@@ -1458,7 +1458,7 @@ impl Desktop {
             Save => {
                 if let Err(e) = self.save_active(w, cx) {
                     let doc = self.workspace.session(self.active().id)?.doc().id;
-                    self.save_hint(doc, format!("Not saved · {e:#}"));
+                    self.save_hint(doc, format!("Not saved · {}", locale::diagnostic(e)));
                 }
             }
             Export | Backup | Restore | Upgrade | UpgradeEvidence => self.exchange(op, w, cx),

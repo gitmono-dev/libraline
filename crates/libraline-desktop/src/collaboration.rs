@@ -347,12 +347,12 @@ impl Desktop {
             Intent::Share(card, target, rev, _) => {
                 match owner.share_at(doc, card, *target, rev.0, value, Some(rev.1)) {
                     Ok(_) => "Summary approved. Select it explicitly in a new delegation.".into(),
-                    Err(e) => format!("Not shared. Please review · {e:#}"),
+                    Err(_) => "Not shared. Please review.".into(),
                 }
             }
             Intent::Review(card, action) => match owner.review(doc, card, body, *action, value) {
                 Ok(_) => "Review recorded. Document unchanged.".into(),
-                Err(e) => format!("Not confirmed. Please review · {e:#}"),
+                Err(_) => "Not confirmed. Please review.".into(),
             },
             Intent::Transition(expected, change) => {
                 match owner.transition(doc, task, *expected, *change, value) {
@@ -363,9 +363,10 @@ impl Desktop {
                         "Task status synced across both panes. Undo history cleared.".into()
                     }
                     Ok(_) => "Task status updated".into(),
-                    Err(e) => format!(
-                        "Resolve pending items, end write delegations and check the latest state · {e:#}"
-                    ),
+                    Err(_) => {
+                        "Resolve pending items, end write delegations and check the latest state."
+                            .into()
+                    }
                 }
             }
         };
@@ -651,7 +652,7 @@ impl Desktop {
                         Ok(_) => format!(
                             "Approved {id} · Select again for delegation or handoff in the target task"
                         ),
-                        Err(e) => format!("Not approved. Check the source and target · {e}"),
+                        Err(_) => "Not approved. Check the source and target.".into(),
                     };
                     return Ok(());
                 }
@@ -674,8 +675,8 @@ impl Desktop {
                         }
                         b.preview = Some(preview);
                     }
-                    Err(e) => {
-                        self.status = format!("Preview unavailable · {e}");
+                    Err(_) => {
+                        self.status = "Preview unavailable. Check the source and target task. Remove links and paths from the summary.".into();
                         return Ok(());
                     }
                 }

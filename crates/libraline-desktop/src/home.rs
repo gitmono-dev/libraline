@@ -107,7 +107,8 @@ impl Desktop {
             });
         if let Err(e) = result {
             self.status = format!(
-                "Could not open the default graph · {e:#} · Use ⌘O to choose another graph"
+                "Could not open the default graph · {} · Use ⌘O to choose another graph",
+                locale::diagnostic(e)
             );
         }
     }
@@ -186,7 +187,8 @@ impl Desktop {
                 let renamed = self.prefs.name != name;
                 if renamed {
                     if let Err(e) = self.prefs.save(&self.disk.path, &name, &self.prefs.stars) {
-                        self.status = format!("{} · {e}", "Could not save graph name");
+                        self.status =
+                            format!("Could not save graph name · {}", locale::diagnostic(e));
                         return Ok(());
                     }
                     self.prefs.name = name;
@@ -207,7 +209,7 @@ impl Desktop {
             stars.push(key)
         }
         if let Err(e) = self.prefs.save(&self.disk.path, &self.prefs.name, &stars) {
-            self.status = format!("Shortcut not saved · {e}");
+            self.status = format!("Shortcut not saved · {}", locale::diagnostic(e));
         } else {
             self.prefs.stars = stars
         }

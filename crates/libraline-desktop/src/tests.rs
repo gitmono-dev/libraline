@@ -10233,3 +10233,30 @@ fn evidence_keeps_search_in_actual_editor(cx: &mut TestAppContext) {
         assert_eq!(f.doc(cx), before);
     }
 }
+
+#[gpui::test]
+fn graph_creation_diagnostic_is_english(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    drop(libraline_service::NoteService::create(dir.path()).unwrap());
+    let f = Fixture::new(cx);
+    f.op(cx, Op::CreateWorkspace);
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().to_owned()]));
+    cx.run_until_parked();
+    let message = f.update(cx, |h, _, _| h.status.clone());
+    assert!(message.contains("Open Graph"), "{message}");
+    assert!(libraline_service::NoteService::open(dir.path()).is_ok());
+}
+
+#[gpui::test]
+fn invalid_excerpt_diagnostic_is_english(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let f = cross_desk(cx, &dir);
+    let doc = f.doc(cx);
+    f.op(cx, Op::Browse);
+    f.keys(cx, "cmd-g down");
+    f.input(cx, "invalid/path");
+    f.keys(cx, "enter");
+    let message = f.update(cx, |h, _, _| h.status.clone());
+    assert!(message.contains("source and target"), "{message}");
+    assert_eq!(f.doc(cx), doc);
+}

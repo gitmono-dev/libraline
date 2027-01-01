@@ -204,8 +204,8 @@ impl Desktop {
             if let Err(e) = self.submit_page(view, true, cx) {
                 self.disk.failed.insert(doc);
                 self.status = format!(
-                    "{} · {e:#}",
-                    "Autosave failed. Draft retained. Retry with ⌘S"
+                    "Autosave failed. Draft retained. Retry with ⌘S · {}",
+                    locale::diagnostic(e)
                 );
             }
             cx.notify();
@@ -423,8 +423,12 @@ impl Desktop {
                             h.attach(path, store, w, cx)
                         }
                     });
-                    if let Err(e) = result {
-                        h.status = format!("Graph operation failed · {e:#}")
+                    if result.is_err() {
+                        h.status = if matches!(action, Intent::Create | Intent::FirstSave) {
+                            "Could not create the graph. Choose a writable empty folder or use Open Graph for an existing graph."
+                        } else {
+                            "Could not open the graph. Check the folder, permissions and database version."
+                        }.into();
                     }
                 }
                 h.sync(cx);
@@ -568,7 +572,7 @@ impl Desktop {
                     h.save_active(w, cx)
                 });
                 if let Err(e) = retry {
-                    h.status = format!("Draft retained · {e:#}");
+                    h.status = format!("Draft retained · {}", locale::diagnostic(e));
                 }
                 cx.notify();
             });
@@ -788,7 +792,10 @@ impl Desktop {
                 "{name} · Write failed. Draft retained. Restore disk space or permissions and retry with ⌘S."
             )
         } else {
-            format!("{name} · Save failed. Draft retained · {e:#}")
+            format!(
+                "{name} · Save failed. Draft retained · {}",
+                locale::diagnostic(e)
+            )
         };
         self.save_hint(doc, message);
     }
@@ -891,7 +898,7 @@ impl Desktop {
                         "Exported the version saved when the operation began · {}",
                         p.display()
                     ),
-                    Err(e) => format!("File operation failed · {e:#}"),
+                    Err(e) => format!("File operation failed · {}", locale::diagnostic(e)),
                 };
                 h.focus(w, cx);
                 cx.notify()
@@ -911,7 +918,7 @@ impl Desktop {
             return;
         };
         if let Err(e) = self.validate_sources(draft.document(), draft.task(), Some(draft.clips())) {
-            self.status = e.to_string();
+            self.status = locale::diagnostic(e);
             return;
         }
         let draft = draft.clone();
@@ -933,7 +940,7 @@ impl Desktop {
                     h.validate_sources(draft.document(),draft.task(),Some(draft.clips()))?;
                     h.disk.store.as_ref().context("Graph closed")?.export_handoff(&draft,&dir).map(Some)
                 })();
-                h.status=match result{Ok(Some(path))=>format!("Exported {} · Copies cannot be recalled",path.display()),Ok(None)=>"Canceled".into(),Err(e)=>format!("Export failed · {e:#}")};
+                h.status=match result{Ok(Some(path))=>format!("Exported {} · Copies cannot be recalled",path.display()),Ok(None)=>"Canceled".into(),Err(e)=>format!("Export failed · {}", locale::diagnostic(e))};
                 cx.notify();
             });
         }).detach();

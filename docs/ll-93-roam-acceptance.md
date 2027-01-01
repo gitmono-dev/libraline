@@ -414,3 +414,11 @@ Save an unfinished task in a v4 graph. Split the view, open Evidence from the ri
 
 - evidence_keeps_search_in_actual_editor 在 728 点复现原查找框覆盖右侧面板。按实际编辑器位置与面板内部边距确定浮层边界，命令菜单定位也使用相同布局。单栏与双栏分别在 728、727、1150、728 点检查查找框、页标题边界及文档未变。
 - 桌面 234 通过、1 忽略。回退到前一张菜单修订版重开 v3、v4 关闭副本，快照、规范化备份和授权终止检查通过。上述结果来自自动化测试。
+
+## EN · 图谱和记忆诊断
+
+用 New Graph 选择含有现有数据库的文件夹，应提示用 Open Graph。跨页摘要包含路径时应显示英文操作建议。正文和用户输入保留原文。
+Choose an existing graph folder in New Graph. The message suggests Open Graph. An invalid summary with a path shows guidance in English. Document text stays unchanged.
+
+- graph_creation_diagnostic_is_english 与 invalid_excerpt_diagnostic_is_english 在修订前分别复现了建库和预览提示中包含中文诊断。普通中文摘要本身可以预览，负例使用 invalid/path。其余文件操作和保存提示保留英文主说明，非 ASCII 系统错误改用简短建议，可能减少诊断细节。
+- 桌面 236 通过、1 忽略。用上一张 Evidence 修订版回退读取两个关闭副本，完整快照、规范化备份和授权终止检查一致。上述为自动化结果。
