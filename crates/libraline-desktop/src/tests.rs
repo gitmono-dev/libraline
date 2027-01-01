@@ -7392,3 +7392,67 @@ fn overview_keyboard_from_daily(cx: &mut TestAppContext) {
     assert_eq!(before, f.doc(cx));
     assert!(f.dirty(cx));
 }
+
+#[gpui::test]
+fn daily_more_overlay_keeps_page_in_place(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let today = f.update(cx, |h, _, _| h.daily.current.unwrap().1);
+    let page: &'static str = format!("daily-{today}").leak();
+    for width in [1150., 740.] {
+        cx.simulate_window_resize(f.window, size(px(width), px(740.)));
+        f.draw(cx);
+        let before = v.debug_bounds(page).unwrap();
+        let more = v.debug_bounds("更多操作").unwrap().center();
+        v.simulate_click(more, Default::default());
+        f.draw(cx);
+        assert_eq!(v.debug_bounds(page).unwrap(), before);
+        assert!(v.debug_bounds("前一天").is_some());
+        assert!(v.debug_bounds("返回编辑器").is_none());
+        assert!(v.debug_bounds("新建工作区").is_none());
+        f.keys(cx, "escape");
+        assert!(f.update(cx, |h, _, _| h.daily.more.is_none() && h.daily.unbound()));
+        v.simulate_click(more, Default::default());
+        f.draw(cx);
+        v.simulate_click(before.center(), Default::default());
+        f.draw(cx);
+        assert!(f.update(cx, |h, _, _| h.daily.more.is_none() && h.pristine()));
+    }
+    f.op(cx, Op::Tools);
+    f.keys(cx, "down enter");
+    assert_eq!(
+        f.update(cx, |h, _, _| h.daily.current.unwrap().1),
+        today.pred_opt().unwrap()
+    );
+    f.input(cx, "保留草稿");
+    let before = f.doc(cx);
+    f.op(cx, Op::Tools);
+    let pin = v.debug_bounds("添加到快捷方式").unwrap();
+    v.simulate_click(pin.center(), Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.daily.more.is_none()
+        && h.prefs.stars.contains(&before.id.to_string())));
+    assert_eq!(before, f.doc(cx));
+    cx.simulate_window_resize(f.window, size(px(1150.), px(740.)));
+    f.draw(cx);
+    let tasks = v.debug_bounds("今天 · 任务").unwrap();
+    assert!(tasks.right() <= px(appearance::RAIL));
+    v.simulate_click(tasks.center(), Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.calendar.visible));
+    assert_eq!(before, f.doc(cx));
+}
+
+#[gpui::test]
+fn daily_more_dismissed_before_exit_confirmation(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "草稿");
+    let before = f.doc(cx);
+    f.op(cx, Op::Tools);
+    assert!(!f.update(cx, |h, w, c| h.request_exit(w, c)));
+    assert!(f.update(cx, |h, _, _| h.daily.more.is_none()
+        && h.disk.confirm == Some(Intent::Quit)));
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, _, _| h.disk.confirm.is_none()));
+    assert_eq!(before, f.doc(cx));
+}

@@ -71,10 +71,10 @@ fn tool(
 }
 
 fn row(label: &'static str, icon: &'static str, op: Op, cx: &Context<Desktop>) -> impl IntoElement {
-    div()
-        .id(label)
-        .keyboard(label)
-        .cursor_pointer()
+    let item = div().id(label).keyboard(label);
+    #[cfg(test)]
+    let item = item.debug_selector(move || label.into());
+    item.cursor_pointer()
         .flex()
         .items_center()
         .px_3()
@@ -148,7 +148,6 @@ impl Desktop {
             .child(tool("新建", "＋", New, cx))
             .child(tool("更多操作", "•••", Tools, cx))
             .child(tool("分栏", "◫", Split, cx))
-            .child(tool("Settings", "⚙︎", Settings, cx))
             .child(tool("命令", "／", Commands { typed_slash: false }, cx))
     }
 
@@ -233,6 +232,7 @@ impl Desktop {
             .when(self.diary_available(), |s| {
                 s.child(row("Daily Notes", "calendar", Op::Diary, cx))
             })
+            .child(row("今天 · 任务", "tasks", Op::Daily, cx))
             .child(row("Graph Overview", "graph", Op::Overview, cx))
             .child(
                 div()
@@ -278,15 +278,11 @@ impl Desktop {
             .child(list)
             .child(
                 div()
-                    .id("settings-footer")
-                    .keyboard("Settings")
-                    .cursor_pointer()
                     .px_3()
                     .py_3()
                     .text_color(rgb(0xe6eef3))
                     .text_lg()
-                    .on_click(cx.listener(|h, _, w, c| h.act(Op::Settings, w, c)))
-                    .child("⚙︎   LibraLine"),
+                    .child("LibraLine"),
             );
         div()
             .size_full()
@@ -325,6 +321,10 @@ fn symbol(icon: &'static str, color: u32) -> impl IntoElement {
                         path.line_to(at(x, 8.));
                         path.line_to(at(x + 4., 12.));
                     }
+                }
+                "tasks" => {
+                    line(1., 8., 5., 12.);
+                    line(5., 12., 15., 2.);
                 }
                 "calendar" => {
                     for y in [3., 7., 11., 15.] {
@@ -513,18 +513,128 @@ impl Desktop {
             .child(workspace_action("Open Graph…", Op::OpenWorkspace, cx))
             .child(workspace_action("New Graph…", Op::CreateWorkspace, cx))
             .child(workspace_action("⚙︎  Graphs and Settings", Op::Settings, cx));
-        div()
-            .size_full()
-            .relative()
-            .child(body)
-            .child(div().absolute().inset_0().occlude().on_mouse_down(
-                gpui_kit::MouseButton::Left,
-                cx.listener(|h, _, w, c| {
-                    w.prevent_default();
-                    c.stop_propagation();
-                    h.act(Op::Cancel, w, c)
-                }),
+        overlay(body, popup, Op::Cancel, cx)
+    }
+}
+
+fn overlay(
+    body: gpui_kit::Div,
+    popup: gpui_kit::Div,
+    dismiss: Op,
+    cx: &Context<Desktop>,
+) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .relative()
+        .child(body)
+        .child(div().absolute().inset_0().occlude().on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cx.listener(move |h, _, w, c| {
+                w.prevent_default();
+                c.stop_propagation();
+                h.act(dismiss, w, c)
+            }),
+        ))
+        .child(popup)
+}
+
+impl Desktop {
+    fn day_actions(&self) -> Vec<(&'static str, Op)> {
+        let Some(key) = self.daily.current else {
+            return vec![];
+        };
+        let mut items = vec![("跳转日期", Op::PickDay)];
+        if let Some(day) = key.1.pred_opt() {
+            items.push(("前一天", Op::BrowseDay(self.daily.key(day))));
+        }
+        if let Some(day) = key.1.succ_opt() {
+            items.push(("后一天", Op::BrowseDay(self.daily.key(day))));
+        }
+        if let Some(id) = self.daily.bound {
+            items.push(("打开原件", Op::Original(key, id)));
+            let pinned = self.prefs.stars.contains(&id.to_string());
+            items.push((
+                if pinned {
+                    "从快捷方式移除"
+                } else {
+                    "添加到快捷方式"
+                },
+                Op::Star,
+            ));
+        }
+        items
+    }
+
+    pub(super) fn more_key(
+        &mut self,
+        key: &str,
+        shift: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.day_actions();
+        let Some(index) = self.daily.more else { return };
+        let n = items.len();
+        match key {
+            "enter" | "space" => {
+                if let Some(&(_, op)) = items.get(index) {
+                    self.act(op, w, cx)
+                }
+            }
+            "escape" => self.act(Op::Tools, w, cx),
+            "down" | "tab" | "up" if n > 0 => {
+                let back = key == "up" || (key == "tab" && shift);
+                self.daily.more = Some((index + if back { n - 1 } else { 1 }) % n);
+                cx.notify();
+            }
+            _ => (),
+        }
+    }
+
+    pub(super) fn more_popup(
+        &self,
+        body: gpui_kit::Div,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        let Some(index) = self.daily.more else {
+            return body;
+        };
+        let mut popup = div()
+            .absolute()
+            .top(px(appearance::TOP - 4.))
+            .right(px(
+                (f32::from(w.viewport_size().width) - 200.).clamp(4., 68.)
             ))
-            .child(popup)
+            .w(px(192.))
+            .p_1()
+            .rounded_md()
+            .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(0xe1e8ed))
+            .shadow_lg()
+            .occlude()
+            .track_focus(&self.nav_focus)
+            .capture_key_down(cx.listener(Self::key));
+        for (i, (label, op)) in self.day_actions().into_iter().enumerate() {
+            let item = div().id(label);
+            #[cfg(test)]
+            let item = item.debug_selector(move || label.into());
+            popup = popup.child(
+                item.flex()
+                    .items_center()
+                    .h(px(32.))
+                    .px_3()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(rgb(0x384f60))
+                    .when(i == index, |s| s.bg(rgb(0xf0f5f8)))
+                    .hover(|s| s.bg(rgb(0xe0ecf4)))
+                    .on_click(cx.listener(move |h, _, w, c| h.act(op, w, c)))
+                    .child(label),
+            );
+        }
+        overlay(body, popup, Op::Tools, cx)
     }
 }

@@ -14,7 +14,6 @@ pub(super) struct Preferences {
     pub name: String,
     pub stars: Vec<String>,
     pub collapsed: bool,
-    pub tools: bool,
 }
 
 fn valid(name: &str) -> bool {

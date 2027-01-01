@@ -58,6 +58,7 @@ enum Op {
     Settings,
     Star,
     Tools,
+    BrowseDay(daily::Key),
     Sidebar,
     Overview,
     Graph(ui::overview::Action),
@@ -312,6 +313,10 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.more.is_some() {
+            w.focus(&self.nav_focus, cx);
+            return;
+        }
         if self.daily.confirm.is_some() {
             w.focus(&self.calendar.focus, cx);
             return;
@@ -705,7 +710,20 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
-        if matches!(op, Op::Workspaces | Op::Overview) && self.disk.confirm.is_some() {
+        if matches!(op, Op::Tools)
+            && (self.field.is_some()
+                || self.menu.is_some()
+                || self.daily.confirm.is_some()
+                || self.daily.current.is_none())
+        {
+            return;
+        }
+        if !matches!(op, Op::Tools) {
+            self.daily.more = None;
+        }
+        if matches!(op, Op::Workspaces | Op::Overview | Op::Tools | Op::Daily)
+            && self.disk.confirm.is_some()
+        {
             return;
         }
         if self.nav.take().is_some() {
@@ -996,12 +1014,18 @@ impl Desktop {
                     }
                     self.toggle_star(self.workspace.session(self.active().id)?.doc().id);
                 }
-                Tools => self.prefs.tools = !self.prefs.tools,
+                Tools => self.daily.more = self.daily.more.is_none().then_some(0),
                 Sidebar => self.prefs.collapsed = !self.prefs.collapsed,
                 Overview => self.show_graph(w, cx),
                 _ => unreachable!(),
             }
             return Ok(());
+        }
+        if let BrowseDay(key) = op {
+            if self.daily.current.is_none() {
+                return Err(Error::Stale);
+            }
+            return self.open_day(key, w, cx);
         }
         if matches!(op, Diary) {
             return self.open_diary(w, cx);
@@ -1078,6 +1102,7 @@ impl Desktop {
         }
         if self.calendar.visible {
             match op {
+                Daily => return self.today(),
                 Resume => {
                     self.calendar.visible = false;
                     return Ok(());
@@ -1158,9 +1183,9 @@ impl Desktop {
         match op {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_) | CreateFound
-            | Settings | Star | Tools | Sidebar | Overview | Graph(_) | PickDay | DateMove(..)
-            | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays | JumpFocus
-            | Diary | Visit(..) | Resume => {
+            | Settings | Star | Tools | BrowseDay(_) | Sidebar | Overview | Graph(_) | PickDay
+            | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays
+            | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

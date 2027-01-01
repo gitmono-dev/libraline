@@ -216,6 +216,14 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        if self.daily.more.is_some() {
+            if !cmd {
+                self.more_key(key, shift, w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            self.act(Op::Tools, w, cx);
+        }
         if key == "escape"
             && self.repository.is_some()
             && self.nav.is_none()
@@ -669,7 +677,12 @@ impl Render for Desktop {
                 0.
             };
         if self.calendar.visible {
-            return self.shell(self.daily_view(width, cx), dock, w, cx);
+            return self.shell(
+                self.daily_view(width, self.sidebar_visible(window_width), cx),
+                dock,
+                w,
+                cx,
+            );
         }
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
@@ -696,20 +709,6 @@ impl Render for Desktop {
             .child(self.nav_button(cx))
             .when(self.diary_available(), |s| {
                 s.child(button("日历", PickDay, self.daily.picker.is_some(), cx))
-            })
-            .when(self.daily.current.is_some(), |s| {
-                s.when(
-                    self.daily
-                        .current
-                        .is_some_and(|k| k.1 != self.calendar.today),
-                    |s| s.child(button("回到今天", Diary, true, cx)),
-                )
-                .child(button("今天 · 任务", Daily, false, cx))
-                .when(self.daily.bound.is_some(), |s| {
-                    s.child(button("打开原件", Show(self.tab), false, cx))
-                })
-                .child(button("返回编辑器", Resume, false, cx))
-                .child(button("打开工作区", OpenWorkspace, false, cx))
             })
             .when(split && !self.daily.unbound(), |s| {
                 s.child(button(
@@ -762,7 +761,7 @@ impl Render for Desktop {
             self.disk.store.is_some() && !self.sidebar_visible(window_width),
             |s| {
                 s.child(button("Graph Overview", Overview, false, cx))
-                    .child(button("Settings", Settings, false, cx))
+                    .child(button("工作区", Workspaces, false, cx))
                     .when(
                         self.prefs.collapsed && appearance::docked(window_width),
                         |s| s.child(button("展开侧栏", Sidebar, false, cx)),
@@ -824,21 +823,6 @@ impl Render for Desktop {
             .when(self.daily.current.is_none(), |s| s.child(top))
             .when(self.daily.current.is_some(), |s| {
                 s.child(self.diary_bar(window_width, cx))
-            })
-            .when(self.daily.current.is_some() && self.prefs.tools, |s| {
-                s.child(
-                    bar()
-                        .id("more")
-                        .overflow_x_scroll()
-                        .child(button("今天 · 任务", Daily, false, cx))
-                        .child(button("返回编辑器", Resume, false, cx))
-                        .when(self.daily.bound.is_some(), |s| {
-                            s.child(button("打开原件", Show(self.tab), false, cx))
-                        })
-                        .child(button("打开工作区", OpenWorkspace, false, cx))
-                        .child(button("新建工作区", CreateWorkspace, false, cx))
-                        .child(button("Settings", Settings, false, cx)),
-                )
             });
         root = self.safety_bars(root, cx);
         if let Some(preview) = self
@@ -2245,6 +2229,7 @@ impl Desktop {
         });
         let Some(cursor) = self.nav else {
             let body = self.sidebar(body, w, cx);
+            let body = self.more_popup(body, w, cx);
             return self.workspace_popup(body, w, cx);
         };
         let mut list = div()

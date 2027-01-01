@@ -6,6 +6,7 @@ use chrono::{Datelike, NaiveDate};
 pub struct Daily {
     pub enabled: bool,
     pub picker: Option<Key>,
+    pub more: Option<usize>,
     pub confirm: Option<(Key, bool)>,
     pub(super) trail: Option<Trail>,
     pub flow: RefCell<daily_stream::Flow>,
@@ -342,6 +343,7 @@ impl Desktop {
 }
 impl Daily {
     pub fn leave(&mut self) {
+        self.more = None;
         self.picker = None;
         self.confirm = None;
         self.form = None;

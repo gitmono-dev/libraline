@@ -1,6 +1,7 @@
 //! A local civil day over the open drafts. Never a second copy of the tasks.
 use super::*;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Utc};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     FocusHandle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb,
 };
@@ -84,6 +85,7 @@ impl Desktop {
             && self.board.memory.is_none()
             && self.repository.is_none()
             && self.delegation.is_none()
+            && self.daily.more.is_none()
             && self.daily.blank.is_some()
             && !self.daily.engaged
             && !self.daily.composing
@@ -269,7 +271,7 @@ impl Desktop {
         }
         groups
     }
-    pub fn daily_view(&self, width: f32, cx: &Context<Self>) -> gpui_kit::Div {
+    pub fn daily_view(&self, width: f32, rail: bool, cx: &Context<Self>) -> gpui_kit::Div {
         use Op::*;
         let day = self.calendar.today;
         let weekday = ["一", "二", "三", "四", "五", "六", "日"]
@@ -292,8 +294,13 @@ impl Desktop {
                         self.diary_available()
                             .then(|| button("每日日记", Diary, false, cx)),
                     )
-                    .child(button("打开工作区", OpenWorkspace, true, cx))
-                    .child(button("新建工作区", CreateWorkspace, false, cx))
+                    .when(self.disk.store.is_none(), |s| {
+                        s.child(button("打开工作区", OpenWorkspace, true, cx))
+                            .child(button("新建工作区", CreateWorkspace, false, cx))
+                    })
+                    .when(self.disk.store.is_some() && !rail, |s| {
+                        s.child(button("工作区", Workspaces, false, cx))
+                    })
                     .child(button("新建文档", New, false, cx))
                     .child(button("回到编辑器 Esc", Resume, false, cx)),
             );

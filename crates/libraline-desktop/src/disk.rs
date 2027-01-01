@@ -63,7 +63,10 @@ impl Desktop {
     }
     // Searching graphs and viewing an unchanged name have no edits to protect.
     // A pending rename or IME composition must still be resolved explicitly.
-    fn dismiss_graphs_for_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss_transient_ui_for_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.daily.more.take().is_some() {
+            self.focus(w, cx);
+        }
         let Some(f) = &self.field else { return };
         if f.switcher.is_none() && f.overview.is_none() && !f.settings {
             return;
@@ -84,7 +87,7 @@ impl Desktop {
         self.focus(w, cx);
     }
     pub fn request_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.dismiss_graphs_for_exit(w, cx);
+        self.dismiss_transient_ui_for_exit(w, cx);
         if !self.blocked() && (self.dirty_tab().is_none() || self.pristine()) {
             self.shutdown_connections();
             return true;
@@ -101,7 +104,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if action == Intent::Quit {
-            self.dismiss_graphs_for_exit(w, cx);
+            self.dismiss_transient_ui_for_exit(w, cx);
         }
         if self.blocked() {
             self.status = if self.field.as_ref().is_some_and(|f| f.settings) {
