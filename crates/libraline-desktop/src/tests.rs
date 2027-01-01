@@ -8997,6 +8997,7 @@ fn paired_reference_daily(cx: &mut TestAppContext) {
     f.op(cx, Op::SingleDay(old.0.unwrap(), Some(before.id)));
     assert!(f.update(cx, |h, _, _| h.current_pair().is_none()
         && h.daily.current.is_none()));
+
     f.keys(cx, "cmd-s");
     f.settle(cx);
     f.keys(cx, "enter");
@@ -9175,4 +9176,112 @@ fn linked_sources_single_day_self(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), before);
     f.op(cx, Op::Diary);
     assert!(v.debug_bounds("toggle-links").is_none());
+}
+#[gpui::test]
+fn mention_one_at_a_time(cx: &mut TestAppContext) {
+    use libraline_core::{Span, graph::Target};
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "潮汐站 71");
+    f.input(cx, "风速 3 m/s");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let d = f.doc(cx);
+    let t = Target::page(d.id);
+    f.keys(cx, "cmd-n");
+    f.title(cx, "手册");
+    for line in ["a ", "b "] {
+        f.input(cx, line);
+        f.input(cx, "[[潮汐");
+        f.choose(cx, t);
+        f.keys(cx, "enter");
+    }
+    f.keys(cx, "tab");
+    f.input(cx, "另一个提法：潮汐站 71 在北岸");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let src = f.doc(cx);
+    let row = src.blocks[2].id;
+    assert_eq!(src.blocks[2].depth, 1);
+    f.update(cx, |h, w, c| {
+        h.jump(t, c).unwrap();
+        h.focus(w, c);
+    });
+    f.draw(cx);
+    let click = |cx: &mut TestAppContext, name: &'static str| {
+        let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+        let p = v.debug_bounds(name).unwrap().center();
+        v.simulate_click(p, Default::default());
+        f.draw(cx);
+    };
+    click(cx, "toggle-links");
+    let counts = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            (
+                h.incoming(t)
+                    .into_iter()
+                    .map(|(_, hit)| hit.target.block.unwrap())
+                    .collect::<Vec<_>>(),
+                h.mentions(d.id).len(),
+            )
+        })
+    };
+    let before = (vec![src.blocks[0].id, src.blocks[1].id], 1);
+    assert_eq!(counts(cx), before);
+    f.update(cx, |h, _, _| h.mention_offset = 50);
+    assert_eq!(counts(cx), before);
+    f.update(cx, |h, _, _| h.mention_offset = 0);
+    let choose = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, _| {
+            let m = h.mentions(d.id).remove(0).0;
+            h.mention = Some(m.clone());
+            m
+        })
+    };
+    let m = choose(cx);
+    f.update(cx, |h, _, c| {
+        h.disk.failed.insert(src.id);
+        assert!(h.apply_mention(&m, c).is_err());
+        h.disk.failed.remove(&src.id);
+        h.mention = None;
+    });
+    f.draw(cx);
+    assert_eq!(counts(cx), before);
+    click(cx, "mention-0");
+    assert_eq!(counts(cx), before);
+    click(cx, "mention-0");
+    let changed = f.doc(cx);
+    assert_eq!(changed.id, src.id);
+    assert_eq!(
+        changed.blocks[2].content.body.0,
+        [
+            Span::Text("另一个提法：".into(), Default::default()),
+            t.span(String::new()),
+            Span::Text(" 在北岸".into(), Default::default())
+        ]
+    );
+    assert_eq!(
+        counts(cx),
+        (vec![src.blocks[0].id, src.blocks[1].id, row], 0)
+    );
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, src.blocks);
+    assert_eq!(counts(cx), before);
+    f.keys(cx, "cmd-,");
+    let pending = choose(cx);
+    f.update(cx, |h, _, c| assert!(h.apply_mention(&pending, c).is_err()));
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.autosave_wait(cx);
+    let stale = choose(cx);
+    f.title(cx, "New Station");
+    f.update(cx, |h, _, c| assert!(h.apply_mention(&stale, c).is_err()));
+    f.title(cx, "潮汐站 71");
+    f.autosave_wait(cx);
+    let retry = choose(cx);
+    f.update(cx, |h, _, c| h.apply_mention(&retry, c).unwrap());
+    f.autosave_wait(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let db = libraline_service::NoteService::open(dir.path()).unwrap();
+    assert_eq!(db.snapshot().unwrap().docs[&src.id].blocks, changed.blocks);
 }

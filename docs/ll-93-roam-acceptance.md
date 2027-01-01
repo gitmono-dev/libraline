@@ -99,3 +99,14 @@ Expand Linked References below the active page or single day, then click a sourc
 
 - In a temporary HOME with synthetic data and offline locked dependencies, 211 desktop tests passed with one ignored. linked_sources_single_day_self covers a repeated self-link and the boundary between one day and the continuous feed. linked_sources_v3 checks two exact source IDs in document order, a repeated page reference, parent path, plain mention exclusion, separate block backlink, click and return, dynamic title with preserved alias and unchanged source, stale results after rename and block deletion and after undo, and collapse.
 - The preceding version reopened closed v3 and v4 snapshots, verified backup digests and denied delivery. Revert LL-84 and rebuild to remove the transient drawer. No stored index or schema change.
+
+## LL-85 · Link one unlinked mention
+
+Expand Linked References. Review the source, block, grapheme range and target ID under Unlinked References. Click Link, then Confirm link to change only that occurrence. The editor opens its source for inspection. Undo with ⌘Z and return with ⌘,. Wait for autosave before retrying.
+
+展开 Linked References，在 Unlinked References 里核对来源、块、字素范围和目标 ID。先选 Link，再点 Confirm link，只转换这一处。打开来源后可用 ⌘Z 撤销，⌘, 返回。待自动保存回执后再试。
+
+- In an isolated HOME on synthetic graphs with locked offline dependencies, 214 desktop tests passed with one ignored. mention_one_at_a_time verifies the V3 A/B/C source IDs, a nested plain mention, failed and dirty save guards, two explicit clicks, native link and surrounding text, exact undo, stale rename, retry and redb reopen. mention_url_boundaries covers scheme-relative paths, data URIs, adjacent punctuation and 10,000 matches. mention_ranges_and_exclusions checks two occurrences, combining characters, split and styled runs, code, URL, formula, image and native link exclusions.
+- The preceding version reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Roll back the interface by reverting LL-85 and rebuilding. Existing links use the ordinary page reference format.
+
+Address boundaries for plain prose are heuristic. Marked links are always excluded. Unmarked addresses recognize scheme://, //, www., common scheme prefixes and ASCII mailboxes with dotted domains. An ideographic full stop separates prose after an unwrapped bare address when no further path, query, fragment or escape follows. Query strings and fragments keep punctuation up to whitespace, markup or a closing wrapper. Put spaces around ambiguous addresses or use an explicit link to identify its exact extent. Each preview page shows up to 50 matches.
