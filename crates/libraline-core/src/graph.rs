@@ -292,3 +292,148 @@ fn search_rich_text_and_unicode() {
     }
     assert_eq!(graph.search("searCH")[0].target, Target::page(id));
 }
+
+impl Graph<'_> {
+    /// Resolved page links only. Plain tags and block references aren't page edges.
+    pub fn page_links<'a>(&'a self, body: &'a Body) -> impl Iterator<Item = Id> + 'a {
+        body.0
+            .iter()
+            .filter_map(Target::of)
+            .filter(|t| t.block.is_none() && self.exists(*t))
+            .map(|t| t.document)
+    }
+    /// Run a predicate on each row's path. Counts preserve links shared
+    /// with an ancestor when leaving a subtree.
+    pub fn match_paths(
+        &self,
+        id: Id,
+        mut predicate: impl FnMut(&BTreeMap<Id, usize>) -> bool,
+    ) -> Vec<usize> {
+        let Some(d) = self.docs.get(&id) else {
+            return vec![];
+        };
+        let mut counts = BTreeMap::new();
+        let mut path: Vec<&Body> = vec![];
+        let mut rows = vec![];
+        for (i, b) in d.blocks.iter().enumerate() {
+            while path.len() > b.depth {
+                for link in self.page_links(path.pop().unwrap()) {
+                    let count = counts.get_mut(&link).unwrap();
+                    *count -= 1;
+                    if *count == 0 {
+                        counts.remove(&link);
+                    }
+                }
+            }
+            path.push(&b.content.body);
+            for link in self.page_links(&b.content.body) {
+                *counts.entry(link).or_insert(0) += 1;
+            }
+            if predicate(&counts) {
+                rows.push(i);
+            }
+        }
+        rows
+    }
+    /// Matched rows are true, ancestors shown solely as context are false.
+    pub fn filter_paths(
+        &self,
+        id: Id,
+        include: &BTreeSet<Id>,
+        exclude: &BTreeSet<Id>,
+    ) -> Option<BTreeMap<usize, bool>> {
+        let d = self.docs.get(&id)?;
+        if include
+            .iter()
+            .chain(exclude)
+            .any(|p| !self.docs.contains_key(p))
+        {
+            return None;
+        }
+        let mut hits = self
+            .match_paths(id, |links| {
+                include.iter().all(|k| links.contains_key(k))
+                    && !exclude.iter().any(|k| links.contains_key(k))
+            })
+            .into_iter()
+            .peekable();
+        let mut path = vec![];
+        let mut result = BTreeMap::new();
+        for (i, b) in d.blocks.iter().enumerate() {
+            path.truncate(b.depth);
+            if hits.next_if_eq(&i).is_some() {
+                for ancestor in path.iter().rev() {
+                    if result.contains_key(ancestor) {
+                        break;
+                    }
+                    result.insert(*ancestor, false);
+                }
+                result.insert(i, true);
+            }
+            path.push(i);
+        }
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+fn path_sample() -> Vec<Document> {
+    let id = |i| Id::encode([i; 12]);
+    let mut pages = (1..=4)
+        .map(|i| Document {
+            id: id(i),
+            revision: 1,
+            title: format!("Page {i}"),
+            blocks: vec![],
+        })
+        .collect::<Vec<_>>();
+    for (i, (depth, links)) in [
+        (0, vec![1, 2]),
+        (0, vec![1]),
+        (1, vec![2]),
+        (0, vec![3]),
+        (0, vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut body = Body::from("#P");
+        body.0.extend(
+            links
+                .into_iter()
+                .map(|n| Target::page(id(n)).span(String::new())),
+        );
+        pages[3].blocks.push(std::sync::Arc::new(crate::Block {
+            id: id(5 + i as u8),
+            depth,
+            content: crate::Content {
+                body,
+                ..Default::default()
+            },
+        }));
+    }
+    pages
+}
+#[test]
+fn filter_paths_v3() {
+    let docs = path_sample();
+    let g = Graph::new(docs.iter());
+    let [p, q, r, d] = std::array::from_fn(|i| docs[i].id);
+    let filter = |a: &[Id], b: &[Id]| {
+        g.filter_paths(
+            d,
+            &a.iter().copied().collect(),
+            &b.iter().copied().collect(),
+        )
+        .map(|rows| rows.into_iter().collect::<Vec<_>>())
+    };
+    assert_eq!(
+        filter(&[p, q], &[]).unwrap(),
+        [(0, true), (1, false), (2, true)]
+    );
+    assert_eq!(filter(&[], &[p]).unwrap(), [(3, true), (4, true)]);
+    assert!(filter(&[p, r], &[]).unwrap().is_empty());
+    assert!(filter(&[p], &[p]).unwrap().is_empty());
+    assert_eq!(filter(&[], &[]).unwrap().len(), 5);
+    assert_eq!(filter(&[Id::encode([99; 12])], &[]), None);
+}

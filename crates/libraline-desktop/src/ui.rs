@@ -1,4 +1,5 @@
 pub(super) mod block_menu;
+pub(super) mod filters;
 pub(super) mod overview;
 pub(super) mod pages;
 pub(super) mod references;
@@ -212,6 +213,24 @@ impl Desktop {
             && self.has_active_excerpts()
         {
             self.act(Op::CrossLock, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.page_filter.is_some() {
+            if key == "escape" && !cmd {
+                self.toggle_filter(w, cx);
+            } else if cmd && key == "q" {
+                self.toggle_filter(w, cx);
+                self.intent(Intent::Quit, false, w, cx);
+            } else if matches!(key, "tab" | "f6") {
+                if shift {
+                    w.focus_prev(cx)
+                } else {
+                    w.focus_next(cx)
+                }
+            } else if matches!(key, "enter" | "space") && focused_control(w, cx).is_some() {
+                return;
+            }
             cx.stop_propagation();
             return;
         }
@@ -2421,6 +2440,16 @@ impl Desktop {
                     )),
             )
         });
+        if let Some(filter) = &self.page_filter {
+            return self.filter_panel(
+                div()
+                    .size_full()
+                    .relative()
+                    .capture_key_down(cx.listener(Self::key)),
+                filter,
+                cx,
+            );
+        }
         let body = self.bullet_popup(body, w, cx);
         let Some(cursor) = self.nav else {
             let body = self.sidebar(body, w, cx);

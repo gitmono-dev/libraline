@@ -9491,3 +9491,100 @@ fn focus_writing_scroll(cx: &mut TestAppContext) {
     let end = f.update(cx, |h, _, _| h.active().y);
     assert!((start - end).abs() < 2., "{start} -> {end}");
 }
+
+fn link_sample(cx: &mut TestAppContext) -> (Fixture, tempfile::TempDir, [Id; 3]) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    let ids = ["Station", "Shore", "Equipment"].map(|name| {
+        f.title(cx, name);
+        f.input(cx, "notes");
+        f.keys(cx, "cmd-s");
+        f.settle(cx);
+        let id = f.doc(cx).id;
+        f.keys(cx, "cmd-n");
+        id
+    });
+    f.title(cx, "Manual");
+    for (i, refs) in [vec![0, 1], vec![0], vec![1], vec![2], vec![]]
+        .into_iter()
+        .enumerate()
+    {
+        if i > 0 {
+            f.keys(cx, "enter");
+        }
+        if i == 2 {
+            f.keys(cx, "tab");
+        }
+        if i == 3 {
+            f.keys(cx, "shift-tab");
+        }
+        f.input(cx, &format!("row {i} #Station "));
+        for k in refs {
+            f.input(cx, "[[");
+            f.choose(cx, Target::page(ids[k]));
+            f.input(cx, " ");
+        }
+    }
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    (f, dir, ids)
+}
+
+#[gpui::test]
+fn filter_page_click_v3(cx: &mut TestAppContext) {
+    let (f, _dir, [p, q, r]) = link_sample(cx);
+    let before = f.doc(cx);
+    let state = |h: &mut Desktop, _: &mut Window, _: &mut Context<Desktop>| {
+        let s = h.workspace.session(h.active().id).unwrap();
+        (
+            s.view(h.active().id).unwrap().clone(),
+            s.history(),
+            s.saved_revision(),
+        )
+    };
+    let start = f.update(cx, state);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    cx.simulate_window_resize(f.window, size(px(439.), px(700.)));
+    f.draw(cx);
+    let point = v.debug_bounds("Filter page").unwrap().center();
+    v.simulate_click(point, Default::default());
+    let choose = |v: &mut gpui::VisualTestContext, id, shift| {
+        let p = v
+            .debug_bounds(format!("filter-{id}").leak())
+            .unwrap()
+            .center();
+        v.simulate_click(
+            p,
+            gpui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
+    };
+    let rows = |v: &mut gpui::VisualTestContext, hit| {
+        (0..5)
+            .filter(|i| {
+                v.debug_bounds(format!("filtered-{i}-{hit}").leak())
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&mut v, true), [0, 1, 2, 3, 4]);
+    choose(&mut v, p, false);
+    choose(&mut v, q, false);
+    assert_eq!(rows(&mut v, true), [0, 2]);
+    assert_eq!(rows(&mut v, false), [1]);
+    choose(&mut v, q, false);
+    choose(&mut v, r, false);
+    assert!(rows(&mut v, true).is_empty());
+    choose(&mut v, r, false);
+    choose(&mut v, p, true);
+    assert_eq!(rows(&mut v, true), [3, 4]);
+    f.keys(cx, "escape");
+    assert!(f.update(cx, |h, w, c| h.page_filter.is_none()
+        && h.active().view.read(c).focus_handle(c).is_focused(w)));
+    assert_eq!(f.doc(cx), before);
+    assert_eq!(f.update(cx, state), start);
+}

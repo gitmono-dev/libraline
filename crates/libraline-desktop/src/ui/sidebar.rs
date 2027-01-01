@@ -184,9 +184,10 @@ impl Desktop {
             .current
             .is_some_and(|k| k.1 != self.calendar.today);
         let other = split && self.repository.is_none();
+        let filter = self.can_filter_page();
         let layout = Toolbar::new(
             width,
-            usize::from(expand) + usize::from(today) + usize::from(other),
+            usize::from(filter) + usize::from(expand) + usize::from(today) + usize::from(other),
         );
         let find = div().id("find-note").keyboard("Find a page or block");
         #[cfg(test)]
@@ -232,6 +233,9 @@ impl Desktop {
                 #[cfg(test)]
                 let text = text.debug_selector(|| "write-label".into());
                 s.child(text)
+            })
+            .when(filter, |s| {
+                s.child(tool("Filter page", "funnel", FilterPage, cx))
             })
             .child(dot)
             .child(
@@ -432,6 +436,19 @@ fn symbol(icon: &'static str, color: u32) -> impl IntoElement {
                 path.line_to(at(u, v));
             };
             match icon {
+                "funnel" => {
+                    path.move_to(at(1., 2.));
+                    for (x, y) in [
+                        (15., 2.),
+                        (9.5, 8.),
+                        (9.5, 13.),
+                        (6.5, 14.),
+                        (6.5, 8.),
+                        (1., 2.),
+                    ] {
+                        path.line_to(at(x, y));
+                    }
+                }
                 "chevron" => {
                     path.move_to(at(4., 6.));
                     path.line_to(at(8., 10.));

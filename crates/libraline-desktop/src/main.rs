@@ -67,6 +67,7 @@ enum Op {
     PageHit(gpui_kit::EntityId, Id),
     BrowseDay(daily::Key),
     Sidebar,
+    FilterPage,
     FocusWriting,
     Overview,
     Graph(ui::overview::Action),
@@ -215,6 +216,7 @@ struct Desktop {
     mention_offset: usize,
     mention: Option<ui::references::Mention>,
     references: Option<gpui_kit::EntityId>,
+    page_filter: Option<ui::filters::Filter>,
     focus_writing: bool,
     pair: Option<[ViewId; 2]>,
     returns: Vec<links::Return>,
@@ -286,6 +288,7 @@ impl Desktop {
             mention_offset: 0,
             mention: None,
             references: None,
+            page_filter: None,
             focus_writing: false,
             pair: None,
             returns: vec![],
@@ -341,6 +344,10 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page_filter.is_some() {
+            w.focus(&self.nav_focus, cx);
+            return;
+        }
         if self.field.as_ref().is_some_and(|f| f.settings)
             && let Some(filter) = &self.shortcut_filter
         {
@@ -797,6 +804,11 @@ impl Desktop {
         cx.notify()
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(op, Op::FilterPage) {
+            self.toggle_filter(w, cx);
+            return;
+        }
+        self.page_filter = None;
         self.bullet_menu = None;
         if matches!(op, Op::Pages) {
             self.daily.more = None;
@@ -1325,9 +1337,9 @@ impl Desktop {
             Daily => return self.today(),
             Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
             | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
-            | Sidebar | FocusWriting | Overview | Graph(_) | PickDay | InsertDay(_)
-            | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_) | Original(..) | RetryDays
-            | JumpFocus | Diary | Visit(..) | Resume => {
+            | Sidebar | FilterPage | FocusWriting | Overview | Graph(_) | PickDay
+            | InsertDay(_) | DateMove(..) | DateGo(..) | SingleDay(..) | MakeDay(_)
+            | Original(..) | RetryDays | JumpFocus | Diary | Visit(..) | Resume => {
                 return Err(Error::Stale);
             }
             Schedule => return self.start_date(d.id, at, cx),

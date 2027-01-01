@@ -128,3 +128,12 @@ Run Focus mode from ⌘/ or the slash menu. The sidebar and ordinary toolbar dis
 
 - Isolated synthetic graphs, locked offline build. 220 desktop tests passed, one ignored. focus_writing_daily verified English and Chinese command queries, search before exit, click at 680 pt, expanded and collapsed sidebar preferences, retained failure and the daily caret. focus_writing_scroll checked the same block and less than two points of drift in a 140-row document. focus_writing_lock_and_preedit exercised an active grant, emergency keyboard lock and marked text.
 - Previous build reopened closed v3/v4 snapshots, matched backup digests and denied delivery. Restart to clear focus mode. Revert LL-87 and rebuild to remove it.
+
+## LL-88 · Page filters
+
+Click the funnel on a page or an individual daily note. Click a linked page to include it or Shift-click to exclude its branch. Context rows show the ancestors of a match. Clear & close or Esc returns to the original selection.
+
+普通页或单日日记点漏斗，单击包含、Shift 单击排除整个分支。Context 仅显示命中行的祖先。点击清空并关闭或按 Esc 返回原光标。
+
+- Locked, offline synthetic V3 fixture. 44 core tests passed. filter_paths_v3 checked the five-row answer, zero results, unresolved targets and exclusion priority. 221 desktop tests passed with one ignored. filter_page_click_v3 used real GPUI click dispatch on the funnel and the resolved IDs, matched rows a,c with b as context, then none, then d,e. Document, selection, fold state, history and saved revision were unchanged after closing.
+- The preceding build reopened the closed v3/v4 snapshots, matched backup digests and denied delivery. No stored filter state. Revert LL-88 and rebuild to remove the view.
