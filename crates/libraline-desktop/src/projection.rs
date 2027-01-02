@@ -152,19 +152,25 @@ impl Projection {
                 style.space_before_pt = Some(10.);
                 style.space_after_pt = Some(6.)
             }
+            // The synthetic row keeps the empty document focusable. It is
+            // not a persisted bullet and should not look like one.
             doc.push_block(BlockNode::new(
                 local,
-                BlockKind::list_item(
-                    ListId(1),
-                    list,
-                    depth.min(255) as u8,
-                    checked,
-                    inline(
-                        self.family.unwrap_or("PingFang SC"),
-                        content,
-                        &mut self.assets.borrow_mut(),
-                    ),
-                ),
+                if *id == d.id {
+                    BlockKind::paragraph(InlineContent::empty())
+                } else {
+                    BlockKind::list_item(
+                        ListId(1),
+                        list,
+                        depth.min(255) as u8,
+                        checked,
+                        inline(
+                            self.family.unwrap_or("PingFang SC"),
+                            content,
+                            &mut self.assets.borrow_mut(),
+                        ),
+                    )
+                },
                 style,
             ));
         }

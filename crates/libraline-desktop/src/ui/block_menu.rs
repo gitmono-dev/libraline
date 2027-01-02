@@ -26,11 +26,12 @@ pub(crate) struct Menu {
     index: usize,
     children: bool,
     folded: bool,
+    removable: bool,
 }
 
 impl Menu {
-    fn rows(self) -> [(&'static str, Option<Op>); 7] {
-        [
+    fn rows(self) -> Vec<(&'static str, Option<Op>)> {
+        let mut rows = vec![
             ("Focus", Some(Op::Zoom)),
             (
                 if !self.children {
@@ -47,7 +48,11 @@ impl Menu {
             ("Heading 1", Some(Op::Style(Format::H1))),
             ("Heading 2", Some(Op::Style(Format::H2))),
             ("Heading 3", Some(Op::Style(Format::H3))),
-        ]
+        ];
+        if self.removable {
+            rows.push(("Delete empty block", Some(Op::Delete)));
+        }
+        rows
     }
 }
 
@@ -257,6 +262,7 @@ impl Desktop {
             index: 0,
             children,
             folded,
+            removable: empty_leaf(s.doc(), block).unwrap_or(false),
         });
         w.focus(&self.nav_focus, cx);
         cx.notify();
@@ -435,7 +441,8 @@ impl Desktop {
             0.
         };
         let width = (col - 8.).clamp(1., 224.);
-        let height = (f32::from(viewport.height) - 8.).clamp(1., 234.);
+        let height =
+            (f32::from(viewport.height) - 8.).clamp(1., 10. + 32. * menu.rows().len() as f32);
         let x = (f32::from(menu.position.x) - rail + 8.).clamp(left, left + (col - width).max(0.));
         let y = (f32::from(menu.position.y) - 8.)
             .clamp(0., (f32::from(viewport.height) - height).max(0.));

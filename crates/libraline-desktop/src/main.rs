@@ -161,7 +161,7 @@ enum Op {
     Decision,
     Enter,
     Break,
-    Merge,
+    Erase { forward: bool },
     Delete,
     Copy,
     CopyTree,
@@ -176,6 +176,8 @@ enum Op {
     ImageAlt,
 }
 struct Field {
+    anchor: Option<Bounds<gpui_kit::Pixels>>,
+    window: std::cell::Cell<Option<gpui_kit::Size<gpui_kit::Pixels>>>,
     overview: Option<ui::overview::Map>,
     switcher: Option<home::Switcher>,
     title: bool,
@@ -190,6 +192,11 @@ struct Field {
     source: Option<Id>,
     revision: u64,
     view: Entity<RichDocumentView>,
+}
+impl Field {
+    fn inline_prompt(&self) -> bool {
+        self.source.is_some() || self.detail.is_some() || self.date.is_some()
+    }
 }
 struct Desktop {
     shortcut_filter: Option<Entity<RichDocumentView>>,
@@ -244,6 +251,148 @@ struct Desktop {
     #[cfg(test)]
     html: Option<String>,
 }
+fn empty_leaf(d: &libraline_core::Document, id: Id) -> Result<bool> {
+    let c = &d.block(id)?.content;
+    Ok(c.body.is_empty()
+        && matches!(c.kind, Kind::Paragraph | Kind::Task { .. })
+        && d.subtree(id)?.len() == 1)
+}
+
+// Native text editing handles individual characters. Structural erasure must
+// go through the workspace so both panes, history and persistence agree.
+fn erase_blocks(
+    d: &libraline_core::Document,
+    selection: Selection,
+    forward: bool,
+    visible: &[Id],
+) -> Result<Vec<Edit>> {
+    let (a, b) = ordered(d, selection)?;
+    let first = d.index(a.block)?;
+    let last = d.index(b.block)?;
+    let left = &d.blocks[first];
+    let mut edits = vec![];
+    if first != last {
+        // The caller verified that the entire selected interval is visible.
+        // Remove whole trees only. A partially selected boundary keeps its
+        // identity, especially when it owns unselected descendants.
+        let right = &d.blocks[last];
+        let keep_left = a.gap != 0;
+        // An end at gap zero excludes even an empty task. Its marker is
+        // metadata and the text range does not include it.
+        let has_children = d.subtree(b.block)?.len() > 1;
+        let keep_right = b.gap == 0 || b.gap < right.content.body.len() || has_children;
+        let start = first + usize::from(keep_left);
+        let end = last + usize::from(!keep_right);
+        // Split the range into complete sibling forests. When the selection
+        // ends inside a tree, keep its ancestors for the surviving children.
+        let mut i = start;
+        while i < end {
+            let row = &d.blocks[i];
+            let mut stop = i + 1;
+            while stop < end && d.blocks[stop].depth > row.depth {
+                stop += 1;
+            }
+            if d.blocks
+                .get(stop)
+                .is_some_and(|next| next.depth > row.depth)
+            {
+                if !row.content.body.is_empty() {
+                    edits.push(Edit::Replace(
+                        row.id,
+                        0..row.content.body.len(),
+                        Body::default(),
+                    ));
+                }
+                if matches!(row.content.kind, Kind::Task { .. }) {
+                    edits.push(Edit::SetKind(row.id, Kind::Paragraph));
+                }
+                i += 1;
+                continue;
+            }
+            while stop < end && d.blocks[stop].depth == row.depth {
+                let mut next = stop + 1;
+                while next < end && d.blocks[next].depth > row.depth {
+                    next += 1;
+                }
+                if d.blocks.get(next).is_some_and(|b| b.depth > row.depth) {
+                    break;
+                }
+                stop = next;
+            }
+            edits.push(Edit::DeleteForest(row.id, d.blocks[stop - 1].id));
+            i = stop;
+        }
+        if keep_left && a.gap < left.content.body.len() {
+            edits.push(Edit::Replace(
+                a.block,
+                a.gap..left.content.body.len(),
+                Body::default(),
+            ));
+        }
+        if keep_right && b.gap > 0 {
+            edits.push(Edit::Replace(b.block, 0..b.gap, Body::default()));
+        }
+        if keep_left
+            && keep_right
+            && !has_children
+            && d.parent(a.block)? == d.parent(b.block)?
+            && left.content.kind == Kind::Paragraph
+            && right.content.kind == Kind::Paragraph
+            && left.content.style == right.content.style
+        {
+            edits.push(Edit::Merge(b.block));
+        }
+        return Ok(edits);
+    }
+    if a != b || a.gap != if forward { left.content.body.len() } else { 0 } {
+        return Err(Error::Stale);
+    }
+    if empty_leaf(d, a.block)? {
+        return Ok(vec![Edit::Delete(a.block)]);
+    }
+    if !forward && matches!(left.content.kind, Kind::Task { .. }) {
+        return Ok(vec![Edit::SetKind(a.block, Kind::Paragraph)]);
+    }
+    let i = visible
+        .iter()
+        .position(|id| *id == a.block)
+        .ok_or(Error::Stale)?;
+    let neighbor = if forward {
+        visible.get(i + 1)
+    } else {
+        i.checked_sub(1).and_then(|i| visible.get(i))
+    };
+    let Some(&other) = neighbor else {
+        return Ok(edits);
+    };
+    let next = d.block(other)?;
+    if next.depth != left.depth || d.parent(a.block)? != d.parent(other)? {
+        return Ok(edits);
+    }
+    // A join keeps the left block ID, including when its text is empty.
+    if first.abs_diff(d.index(other)?) == 1
+        && left.content.kind == Kind::Paragraph
+        && next.content.kind == Kind::Paragraph
+        && left.content.style == next.content.style
+    {
+        let right = if forward { other } else { a.block };
+        // Backspace on an expanded parent deliberately joins its line to
+        // the previous sibling, keeping all visible children under the join.
+        // Never pull in a folded subtree or another parent's children on Delete.
+        let tree = d.subtree(right)?;
+        let expanded = !forward
+            && visible.get(i..i + tree.len()).is_some_and(|rows| {
+                rows.iter()
+                    .copied()
+                    .eq(d.blocks[tree.clone()].iter().map(|r| r.id))
+            });
+        if tree.len() == 1 || expanded {
+            edits.push(Edit::Merge(right));
+        }
+    }
+    Ok(edits)
+}
+
 fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> {
     cx.new(|cx| {
         RichDocumentView::new_with_config(
@@ -1378,7 +1527,9 @@ impl Desktop {
         }
         // Text selections span visible rows only. Hidden descendants are
         // included solely by an explicit whole-subtree copy.
-        if s.anchor.block != s.focus.block && matches!(op, Copy | Paste | Plain | Style(_)) {
+        if s.anchor.block != s.focus.block
+            && matches!(op, Copy | Paste | Plain | Style(_) | Erase { .. })
+        {
             let (a, b) = ordered(d, s)?;
             let range = d.index(a.block)?..=d.index(b.block)?;
             let start = p
@@ -1400,7 +1551,7 @@ impl Desktop {
             }
         }
         // Do not operate on invisible siblings or reparent outside the focused subtree.
-        if p.root == Some(at) && matches!(op, Merge | Indent | Outdent | Up | Down) {
+        if p.root == Some(at) && matches!(op, Indent | Outdent | Up | Down) {
             return Err(Error::Structure);
         }
         if matches!(op, Outdent) && p.root.is_some() && d.parent(at)? == p.root {
@@ -1813,7 +1964,11 @@ impl Desktop {
                     ops.push(Edit::Split(a))
                 }
             }
-            Merge => ops.push(Edit::Merge(at)),
+            Erase { forward } => {
+                if !d.blocks.is_empty() {
+                    ops = erase_blocks(d, s, forward, &p.map.rows)?;
+                }
+            }
             Delete => ops.push(Edit::Delete(at)),
             Up | Down => ops.push(move_by(d, at, matches!(op, Down))?),
             Indent => ops.push(Edit::Indent(at)),

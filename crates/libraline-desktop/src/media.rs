@@ -208,6 +208,14 @@ impl Desktop {
             v.dispatch_command(RichCommand::SetSelection(Some(Box::new(sel))), cx);
         });
         self.field = Some(Field {
+            anchor: self
+                .daily
+                .blank
+                .as_ref()
+                .unwrap_or(&self.active().view)
+                .read(cx)
+                .query(gpui_rich::gpui::view::CaretBounds),
+            window: Default::default(),
             title,
             overview: None,
             switcher: None,

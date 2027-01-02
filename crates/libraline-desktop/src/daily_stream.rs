@@ -615,16 +615,6 @@ impl Desktop {
                 }
             }
             stack = stack.child(heading).child(body);
-            if row.day == rows.last().unwrap().day {
-                stack = stack.child(
-                    div()
-                        .absolute()
-                        .top(px(y + row.extent() - TAIL))
-                        .left(px(inset))
-                        .text_sm()
-                        .child("Start of history"),
-                );
-            }
         }
         let weak = cx.weak_entity();
         if let Some((i, doc, offset)) = top_pane {

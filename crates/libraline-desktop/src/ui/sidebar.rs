@@ -79,7 +79,7 @@ impl Toolbar {
     }
 }
 
-fn tool(
+pub(super) fn tool(
     label: &'static str,
     glyph: &'static str,
     op: Op,
@@ -168,22 +168,32 @@ impl Desktop {
         }
     }
 
-    // Title validation must not move the pointer target during blur. Persistent
-    // save failures and access warnings retain their dedicated rows.
-    pub(super) fn toolbar_notice(&self) -> bool {
-        (self.field.as_ref().is_some_and(|f| f.title)
-            && !self.status.is_empty()
+    // Keep routine feedback out of the writing surface. Failed operations
+    // and validation errors share the existing header without shifting text.
+    fn toolbar_notice(&self) -> bool {
+        !self.status.is_empty()
             && !self.transient_save_hint()
-            && self.status != disk::GRAPH_OPENED)
-            || self.status.starts_with("Block reference copied ((")
-            || matches!(
+            && self.status != disk::GRAPH_OPENED
+            && !self.status.starts_with("Block reference copied ((")
+            && !matches!(
                 self.status.as_str(),
                 "Copied"
                     | "Daily note reference inserted"
                     | calendar::TASK_DATE_UPDATED
                     | "Memory index rebuilt"
                     | "Template ready · Choose Insert template in this page"
+                    | "Back in the editor. Confirmation canceled."
+                    | "Recorded. Original text unchanged."
+                    | "Source located · ⌘, to return to your selection"
             )
+            && self.field.as_ref().is_none_or(|f| {
+                f.title
+                    || f.inline_prompt()
+                    || self.daily.form.is_some()
+                    || self.daily.picker.is_some()
+                    || f.palette.is_some()
+                    || f.search.as_ref().is_some_and(|s| s.pages.is_none())
+            })
     }
 
     pub(super) fn notice_space(&self) -> impl IntoElement {
@@ -220,10 +230,15 @@ impl Desktop {
             .current
             .is_some_and(|k| k.1 != self.calendar.today);
         let other = split && self.repository.is_none();
+        let resume = self.daily.current.is_some() && self.daily.flow.borrow().hidden;
         let filter = self.can_filter_page();
         let layout = Toolbar::new(
             width,
-            usize::from(filter) + usize::from(expand) + usize::from(today) + usize::from(other),
+            usize::from(filter)
+                + usize::from(expand)
+                + usize::from(today)
+                + usize::from(other)
+                + usize::from(resume),
         );
         let find = div().id("find-note").keyboard("Find a page or block");
         #[cfg(test)]
@@ -258,8 +273,11 @@ impl Desktop {
                 s.child(tool("Back to today", "today", Diary, cx))
             })
             .when(other, |s| s.child(tool("Switch pane", "switch", Other, cx)))
+            .when(resume, |s| {
+                s.child(tool("Return to cursor", "switch", JumpFocus, cx))
+            })
             .child(self.notice_space())
-            .when(state != "Saved" && (width >= 540. || warning), |s| {
+            .when(warning, |s| {
                 let text = div()
                     .min_w_0()
                     .truncate()
@@ -273,7 +291,7 @@ impl Desktop {
             .when(filter, |s| {
                 s.child(tool("Filter page", "funnel", FilterPage, cx))
             })
-            .child(dot)
+            .when(warning, |s| s.child(dot))
             .child(
                 find.flex_none()
                     .w(px(layout.search))

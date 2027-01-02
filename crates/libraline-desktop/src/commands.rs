@@ -11,8 +11,6 @@ struct TemplateChoice {
 #[derive(Default)]
 pub(super) struct Palette {
     owner: Option<(ViewId, Option<Selection>)>,
-    anchor: Option<Bounds<gpui_kit::Pixels>>,
-    window: std::cell::Cell<Option<gpui_kit::Size<gpui_kit::Pixels>>>,
     pub scroll: gpui_kit::ScrollHandle,
     pub last: std::cell::Cell<Option<usize>>,
     pub evidence: bool,
@@ -284,13 +282,6 @@ impl Desktop {
         }
         let p = self.active();
         let owner = Some((p.id, self.workspace.session(p.id)?.view(p.id)?.selection));
-        let anchor = self
-            .daily
-            .blank
-            .as_ref()
-            .unwrap_or(&p.view)
-            .read(cx)
-            .query(gpui_rich::gpui::view::CaretBounds);
         self.show_filter("", cx);
         let split_available = self.daily.current.is_none() && self.paired();
         let f = self.field.as_mut().unwrap();
@@ -298,7 +289,6 @@ impl Desktop {
             diary: self.daily.enabled && self.disk.store.is_some(),
             split_available,
             owner,
-            anchor,
             evidence: self.repo_evidence,
             writing: typed_slash,
             escape_armed: typed_slash,
@@ -424,10 +414,9 @@ pub(super) struct Placement {
     pub input_width: f32,
 }
 
-impl Palette {
+impl Desktop {
     pub fn placement(
         &self,
-        host: &Desktop,
         w: &mut Window,
         cx: &Context<Desktop>,
         n: usize,
@@ -435,8 +424,10 @@ impl Palette {
     ) -> Placement {
         use gpui_rich::gpui::view::{CaretBounds, ViewportBounds};
         let size = w.viewport_size();
-        let first = self.window.replace(Some(size));
-        if first != Some(size) {
+        let host = self;
+        let field = self.field.as_ref();
+        let first = field.and_then(|f| f.window.replace(Some(size)));
+        if field.is_some() && first != Some(size) {
             cx.on_next_frame(w, |_, _, cx| cx.notify());
         }
         let v = host
@@ -493,8 +484,8 @@ impl Palette {
         };
         let caret = v
             .query(CaretBounds)
-            .or(self
-                .anchor
+            .or(field
+                .and_then(|f| f.anchor)
                 .filter(|_| first.is_none() || first == Some(size)))
             .filter(|c| port.is_some_and(|p| p.contains(&c.center())));
         let line = caret
@@ -528,12 +519,11 @@ impl Palette {
         } else {
             (finish + 4., below.min(want))
         };
-        let input_width = (if self.composing {
-            width
-        } else {
-            32. + self.query.chars().count() as f32 * 16.
-        })
-        .min(width);
+        let input_width = field
+            .and_then(|f| f.palette.as_ref())
+            .filter(|menu| !menu.composing)
+            .map_or(width, |menu| 32. + menu.query.chars().count() as f32 * 16.)
+            .min(width);
         Placement {
             left: (x + 4.).clamp(left, (right - width).max(left)),
             top: y,

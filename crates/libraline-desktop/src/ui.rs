@@ -168,7 +168,7 @@ impl Desktop {
             && self
                 .field
                 .as_ref()
-                .is_none_or(|f| f.search.is_some() || f.palette.is_some())
+                .is_none_or(|f| f.search.is_some() || f.palette.is_some() || f.inline_prompt())
     }
 
     fn cycle_menu(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -664,16 +664,30 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        self.erase_boundary(false, w, cx);
+    }
+    fn erase_boundary(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.daily.unbound() || self.field.is_some() || self.active().marked {
             return;
         }
         let p = self.active();
-        if let Some(s) = p.map.selection(p.view.read(cx))
-            && s.anchor == s.focus
-            && s.focus.gap == 0
-        {
-            cx.stop_propagation();
-            self.act(Op::Merge, w, cx)
+        if !p.view.read(cx).focus_handle(cx).is_focused(w) {
+            return;
+        }
+        if let Some(s) = p.map.selection(p.view.read(cx)) {
+            let at_boundary = if forward {
+                self.workspace
+                    .session(p.id)
+                    .ok()
+                    .and_then(|sesh| sesh.doc().block(s.focus.block).ok())
+                    .is_some_and(|b| s.focus.gap == b.content.body.len())
+            } else {
+                s.focus.gap == 0
+            };
+            if s.anchor.block != s.focus.block || (s.anchor == s.focus && at_boundary) {
+                cx.stop_propagation();
+                self.act(Op::Erase { forward }, w, cx);
+            }
         }
     }
 }
@@ -755,23 +769,10 @@ impl Desktop {
         let title = if self.calendar.visible {
             "Today — LibraLine".to_owned()
         } else if let Some(key) = self.daily.current {
-            let composing = self.daily.composing || self.active().marked;
-            format!(
-                "{} · {} — LibraLine{}",
-                "Daily Notes",
-                key.1,
-                if composing { " · IME" } else { "" }
-            )
+            format!("Daily Notes · {} — LibraLine", key.1)
         } else {
-            let pane = self.active();
-            let doc = self.workspace.session(pane.id).unwrap().doc();
-            format!(
-                "{} — LibraLine · r{} · Pane {}{}",
-                doc.title,
-                doc.revision,
-                self.column() + 1,
-                if pane.marked { " · IME" } else { "" }
-            )
+            let doc = self.workspace.session(self.active().id).unwrap().doc();
+            format!("{} — LibraLine", doc.title)
         };
         if self.last_title != title {
             publish(&title);
@@ -818,12 +819,14 @@ impl Render for Desktop {
                 cx,
             );
         }
+        // Compute caret visibility before either toolbar reads it so the
+        // return action is correct even on the last frame of a scroll.
+        let stream = self.daily.current.map(|key| self.stream(key, width, w, cx));
         let p = self.active();
         let session = self.workspace.session(p.id).unwrap();
         let d = session.doc();
         let state = session.view(p.id).unwrap();
         let current = state.selection.and_then(|s| d.block(s.focus.block).ok());
-        let kind = current.map(|b| &b.content.kind);
         let split = self.daily.current.is_none() && self.paired();
         let compact = !appearance::fits_pair(width);
         let panel_only = compact && self.repository.is_some() && self.field.is_none() && !p.marked;
@@ -891,6 +894,19 @@ impl Render for Desktop {
             }))
             .capture_action(cx.listener(Self::backspace))
             .capture_action(
+                cx.listener(|h, _: &gpui_rich::gpui::view::BackspaceWord, w, c| {
+                    h.erase_boundary(false, w, c)
+                }),
+            )
+            .capture_action(
+                cx.listener(|h, _: &gpui_rich::gpui::view::DeleteWord, w, c| {
+                    h.erase_boundary(true, w, c)
+                }),
+            )
+            .capture_action(cx.listener(|h, _: &gpui_rich::gpui::view::Delete, w, c| {
+                h.erase_boundary(true, w, c)
+            }))
+            .capture_action(
                 cx.listener(|this, _: &gpui_rich::gpui::view::Indent, w, cx| {
                     cx.stop_propagation();
                     if this.field.as_ref().is_some_and(|f| f.memory.is_some()) {
@@ -931,6 +947,10 @@ impl Render for Desktop {
                             },
                         )
                         .child(self.notice_space())
+                        .when(
+                            self.daily.current.is_some() && self.daily.flow.borrow().hidden,
+                            |s| s.child(button("Return to cursor", JumpFocus, false, cx)),
+                        )
                         .child(button("Exit focus · Esc", FocusWriting, false, cx)),
                 )
             });
@@ -946,24 +966,6 @@ impl Render for Desktop {
                     .max_h(px(88.))
                     .overflow_y_scroll()
                     .children(failures.into_iter().map(|warning| div().child(warning))),
-            );
-        }
-        if !self.status.is_empty()
-            && !self.toolbar_notice()
-            && !self.transient_save_hint()
-            && self.status != disk::GRAPH_OPENED
-            && self.field.as_ref().is_none_or(|f| {
-                f.title
-                    || f.palette.is_some()
-                    || f.search.as_ref().is_some_and(|s| s.pages.is_none())
-            })
-        {
-            root = root.child(
-                div()
-                    .px_3()
-                    .text_sm()
-                    .text_color(rgb(0x536879))
-                    .child(self.status.clone()),
             );
         }
         if let Some(preview) = self
@@ -984,7 +986,10 @@ impl Render for Desktop {
             );
         }
         if let Some(f) = self.field.as_ref().filter(|f| {
-            !f.title
+            !f.inline_prompt()
+                && self.daily.picker.is_none()
+                && self.daily.form.is_none()
+                && !f.title
                 && !f.settings
                 && f.search.is_none()
                 && f.palette.is_none()
@@ -995,29 +1000,10 @@ impl Render for Desktop {
                     .child(
                         (if let Some(browser) = &f.memory {
                             browser.label()
-                        } else if self.daily.picker.is_some() {
-                            if self.daily.insertion.is_some() {
-                                "Insert date · YYYY-MM-DD"
-                            } else {
-                                "Go to date · YYYY-MM-DD"
-                            }
-                        } else if f.date.is_some() {
-                            "Date YYYY-MM-DD · Clear to unschedule"
                         } else if let Some(r) = &f.review {
                             r.label()
-                        } else if let Some(form) = self.daily.form {
-                            match form {
-                                Source => "Category | Label | Location",
-                                Formula => "LaTeX source",
-                                Image => "Image description",
-                                _ => "Label | https://…",
-                            }
-                        } else if let Some(detail) = &f.detail {
-                            detail.label()
                         } else if f.excerpt.is_some() {
                             "Source lines · First-last · Enter to preview, then confirm to save"
-                        } else if f.source.is_some() {
-                            "Type | Label | Locator"
                         } else {
                             "Page title"
                         })
@@ -1031,98 +1017,10 @@ impl Render for Desktop {
                     .child(button("Confirm ↵", Apply, true, cx))
                     .child(button("Cancel", Cancel, false, cx)),
             );
-        } else {
-            if let Some(m) = &self.menu {
-                let mut list = div()
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(0xf0f6fa))
-                    .px_3()
-                    .text_sm()
-                    .child(format!(
-                        "{} · {} {}",
-                        m.heading,
-                        m.len(),
-                        "results   ↑↓ Select   ↵ Confirm   Esc Cancel"
-                    ));
-                for (i, (_, label, allowed)) in m
-                    .items
-                    .iter()
-                    .enumerate()
-                    .skip(m.index.saturating_sub(2))
-                    .take(4)
-                {
-                    list = list.child(location_row(
-                        i,
-                        label,
-                        &label.preview,
-                        *allowed,
-                        Choose(i),
-                        i == m.index,
-                        cx,
-                    ));
-                }
-                if let Some(label) = m.day_label() {
-                    list = list.child(button(
-                        label,
-                        Choose(m.items.len()),
-                        m.index == m.items.len(),
-                        cx,
-                    ));
-                }
-                root = root.child(list);
-            }
-
-            if !self.daily.unbound()
-                && let Some(Kind::Source {
-                    category,
-                    label,
-                    locator,
-                }) = kind
-            {
-                root = root.child(
-                    bar()
-                        .text_sm()
-                        .text_color(rgb(0x20618b))
-                        .child(format!("{category}  /  {label}    {locator}")),
-                );
-            }
         }
-        if let Some(key) = self.daily.picker {
-            root = root.child(self.month_grid(key, cx));
-        }
-        if let Some((key, split)) = self.daily.confirm {
-            root = root.child(
-                bar()
-                    .id("make-day")
-                    .overflow_x_scroll()
-                    .child(format!("{} · {}", key.1, "No page yet"))
-                    .child(button(
-                        if split {
-                            "Create draft and split"
-                        } else {
-                            "Create daily draft"
-                        },
-                        MakeDay(key),
-                        true,
-                        cx,
-                    ))
-                    .child(button("Cancel Esc", Cancel, false, cx)),
-            );
-        }
-        if let Some(key) = self.daily.current {
-            let stream = self.stream(key, width, w, cx);
-            let hidden = self.daily.flow.borrow().hidden;
+        if let Some(stream) = stream {
             if self.daily.flow.borrow().failed {
                 root = root.child(bar().child(button("Load failed · Retry", RetryDays, true, cx)));
-            }
-            if hidden {
-                root = root.child(bar().child(button(
-                    format!("Return to {}", key.1),
-                    JumpFocus,
-                    true,
-                    cx,
-                )));
             }
             root = root.child(stream);
             return self.shell(self.with_commands(root, false, w, cx), dock, w, cx);
@@ -1158,7 +1056,10 @@ impl Render for Desktop {
             root = root.child(browser.panel(self.experimental, cx));
         }
         if self.field.as_ref().is_some_and(|f| {
-            !f.title
+            !f.inline_prompt()
+                && self.daily.picker.is_none()
+                && self.daily.form.is_none()
+                && !f.title
                 && !f.settings
                 && f.palette.is_none()
                 && f.search.is_none()
@@ -1574,24 +1475,6 @@ impl Render for Desktop {
                     .min_w_0()
                     .h_full()
                     .when(single, |s| s.max_w(px(appearance::WIDTH)).mx_auto())
-                    .when(split, |s| {
-                        s.child(
-                            div()
-                                .px(px(inset))
-                                .mt_1()
-                                .text_xs()
-                                .text_color(rgb(0x42596b))
-                                .child(format!(
-                                    "Pane {}{}",
-                                    i + 1,
-                                    if i == self.column() {
-                                        " · Editing"
-                                    } else {
-                                        ""
-                                    }
-                                )),
-                        )
-                    })
                     .when(
                         split && !compact && i == 1 && self.repository.is_none(),
                         |s| s.border_l_1().border_color(rgb(0xdce3e8)),
@@ -1692,6 +1575,191 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> gpui_kit::Div {
         use Op::*;
+        if self.field.is_none()
+            && let Some(m) = &self.menu
+        {
+            let pos = self.placement(w, cx, 9, paired);
+            let panel = div().id("reference-menu");
+            #[cfg(test)]
+            let panel = panel.debug_selector(|| "reference-menu".into());
+            let mut list = panel
+                .absolute()
+                .left(px(pos.left))
+                .top(px(pos.top))
+                .w(px(pos.width))
+                .max_h(px(pos.height))
+                .occlude()
+                .overflow_y_scroll()
+                .bg(rgb(0xffffff))
+                .shadow_lg()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(0xd5dce2))
+                .p_1()
+                .text_sm()
+                .child(m.heading);
+            for (i, (_, label, allowed)) in m
+                .items
+                .iter()
+                .enumerate()
+                .skip(m.index.saturating_sub(2))
+                .take(4)
+            {
+                list = list.child(location_row(
+                    i,
+                    label,
+                    &label.preview,
+                    *allowed,
+                    Choose(i),
+                    i == m.index,
+                    cx,
+                ));
+            }
+            if let Some(label) = m.day_label() {
+                list = list.child(button(
+                    label,
+                    Choose(m.items.len()),
+                    m.index == m.items.len(),
+                    cx,
+                ));
+            }
+
+            return root.child(list);
+        }
+        let dismiss = || {
+            div().absolute().inset_0().occlude().on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|h, _, w, c| {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    h.act(Cancel, w, c);
+                }),
+            )
+        };
+        if let Some((key, split)) = self.daily.confirm {
+            return root.child(dismiss()).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        bar()
+                            .id("make-day")
+                            .max_w_full()
+                            .occlude()
+                            .bg(rgb(0xffffff))
+                            .rounded_md()
+                            .shadow_lg()
+                            .overflow_x_scroll()
+                            .child(format!("{} · {}", key.1, "No page yet"))
+                            .child(button(
+                                if split {
+                                    "Create draft and split"
+                                } else {
+                                    "Create daily draft"
+                                },
+                                MakeDay(key),
+                                true,
+                                cx,
+                            ))
+                            .child(button("Cancel Esc", Cancel, false, cx)),
+                    ),
+            );
+        }
+        let input = |f: &Field| {
+            div()
+                .flex()
+                .items_center()
+                .min_h_0()
+                .w_full()
+                .pr_1()
+                .child(
+                    gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(&f.view), false)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full(),
+                )
+                .child(sidebar::tool("Apply", "tasks", Apply, cx))
+        };
+        if let Some(key) = self.daily.picker
+            && let Some(f) = &self.field
+        {
+            let panel = div().id("date-picker");
+            #[cfg(test)]
+            let panel = panel.debug_selector(|| "date-picker".into());
+            let picker = panel
+                .w_full()
+                .max_w(px(520.))
+                .max_h_full()
+                .occlude()
+                .overflow_y_scroll()
+                .bg(rgb(0xffffff))
+                .shadow_lg()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(0xd5dce2))
+                .p_2()
+                .child(input(f).h(px(42.)))
+                .child(self.month_grid(key, cx));
+            return root.child(dismiss()).child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picker),
+            );
+        }
+        if let Some(f) = self
+            .field
+            .as_ref()
+            .filter(|f| f.inline_prompt() || self.daily.form.is_some())
+        {
+            let label = if let Some(detail) = &f.detail {
+                detail.label()
+            } else if f.date.is_some() {
+                "Date · YYYY-MM-DD · Clear to unschedule"
+            } else {
+                match self.daily.form {
+                    Some(Formula) => "LaTeX source",
+                    Some(Image) => "Image description",
+                    Some(Link) => "Label | https://…",
+                    _ => "Source · Category | Label | Location",
+                }
+            };
+            let pos = self.placement(w, cx, 2, paired);
+            let panel = div().id("inline-prompt");
+            #[cfg(test)]
+            let panel = panel.debug_selector(|| "inline-prompt".into());
+            let prompt = panel
+                .absolute()
+                .left(px(pos.left))
+                .top(px(pos.top))
+                .w(px(pos.width))
+                .h(px(pos.height))
+                .flex()
+                .flex_col()
+                .occlude()
+                .bg(rgb(0xffffff))
+                .border_1()
+                .border_color(rgb(0xd5dce2))
+                .shadow_lg()
+                .rounded_md()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px_2()
+                        .pt_1()
+                        .text_xs()
+                        .text_color(rgb(0x536879))
+                        .child(label),
+                )
+                .child(input(f).flex_1());
+            return root.child(dismiss()).child(prompt);
+        }
         if let Some(field) = self.field.as_ref()
             && let Some(search) = &field.search
         {
@@ -1861,7 +1929,7 @@ impl Desktop {
         {
             let entries = commands.entries();
             let n = entries.len();
-            let pos = commands.placement(self, w, cx, n, paired);
+            let pos = self.placement(w, cx, n, paired);
             if commands.last.replace(Some(commands.index)) != Some(commands.index) {
                 commands.scroll.scroll_to_item(commands.index);
             }

@@ -3126,7 +3126,7 @@ fn disk_reconnect_after_full_disk(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), expected);
     f.input(cx, "再编辑");
     let mut vt = gpui::VisualTestContext::from_window(f.window, cx);
-    assert!(vt.debug_bounds("Unsaved").is_some());
+    assert!(vt.debug_bounds("Unsaved").is_none());
     assert!(vt.debug_bounds("Save failed · Retry").is_none());
     f.keys(cx, "cmd-z");
     f.update(cx, |h, _, _| drop(h.disk.store.take()));
@@ -5516,7 +5516,7 @@ fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(cx);
     f.update(cx, |h, w, c| {
-        assert!(h.last_title.ends_with(" · Pane 1"));
+        assert!(h.last_title.ends_with(" — LibraLine"));
         h.daily.enabled = true;
         h.start_calendar(w, c);
         h.sync_title(|title| assert_eq!(title, "Today — LibraLine"));
@@ -5531,8 +5531,8 @@ fn daily_title_only_publishes_changes(cx: &mut TestAppContext) {
             h.sync_title(|_| panic!("unchanged title"));
         }
         h.daily.composing = true;
-        h.sync_title(|title| assert_eq!(title, format!("{daily} · IME")));
-        assert!(h.last_title.ends_with(" · IME"));
+        h.sync_title(|_| panic!("composition should not update the window title"));
+        assert_eq!(h.last_title, daily);
         h.daily.composing = false;
         h.sync_title(|title| assert_eq!(title, daily));
         assert_eq!(h.last_title, daily);
@@ -6167,6 +6167,7 @@ fn daily_stream_click_scroll_and_save(cx: &mut TestAppContext) {
     f.draw(cx);
     assert!(f.update(cx, |h, w, _| h.daily.flow.borrow().hidden
         && h.calendar.focus.is_focused(w)));
+    assert!(v.debug_bounds("Return to cursor").is_some());
     f.keys(cx, "a cmd-v cmd-z cmd-s");
     f.settle(cx);
     assert_eq!(f.doc(cx), saved);
@@ -6174,7 +6175,10 @@ fn daily_stream_click_scroll_and_save(cx: &mut TestAppContext) {
     f.update(cx, |h, _, _| {
         assert!(h.workspace.documents().any(|d| *d == before))
     });
-    f.op(cx, Op::JumpFocus);
+    let resume = v.debug_bounds("Return to cursor").unwrap().center();
+    v.simulate_click(resume, Default::default());
+    f.draw(cx);
+    assert!(v.debug_bounds("Return to cursor").is_none());
     assert!(!f.update(cx, |h, _, _| h.daily.flow.borrow().hidden));
     f.keys(cx, "cmd-z");
     assert!(f.state(cx).1[0].starts_with("block0"));
@@ -8081,11 +8085,11 @@ fn write_status_tracks_closed_pane_and_duplicate_receipts(cx: &mut TestAppContex
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
     cx.simulate_window_resize(f.window, size(px(1150.), px(710.)));
     f.draw(cx);
-    assert!(v.debug_bounds("write-label").is_some());
+    assert!(v.debug_bounds("write-label").is_none());
     cx.simulate_window_resize(f.window, size(px(512.), px(710.)));
     f.draw(cx);
     assert!(v.debug_bounds("write-label").is_none());
-    assert!(v.debug_bounds("Unsaved").is_some());
+    assert!(v.debug_bounds("Unsaved").is_none());
     cx.simulate_window_resize(f.window, size(px(1150.), px(710.)));
     f.draw(cx);
     let original = f.doc(cx);
@@ -10330,8 +10334,7 @@ fn copied_reference_keeps_editor_in_place(cx: &mut TestAppContext) {
                 f.op(cx, op);
                 f.draw(cx);
                 assert!(
-                    v.debug_bounds("toolbar-notice")
-                        .is_some_and(|b| b.size.width > px(0.)),
+                    v.debug_bounds("toolbar-notice").is_none(),
                     "{}",
                     f.update(cx, |h, _, _| h.status.clone())
                 );
@@ -10350,7 +10353,7 @@ fn copied_reference_keeps_editor_in_place(cx: &mut TestAppContext) {
             h.status = "Draft retained · Retry".into();
         });
         f.draw(cx);
-        assert!(v.debug_bounds("toolbar-notice").is_none());
+        assert!(v.debug_bounds("toolbar-notice").is_some());
     }
 }
 
@@ -10468,10 +10471,7 @@ fn schedule_keeps_editor_in_place(cx: &mut TestAppContext) {
                 f.update(cx, |h, _, _| h.status.clone()),
                 "Task date updated"
             );
-            assert!(
-                v.debug_bounds("toolbar-notice")
-                    .is_some_and(|b| b.size.width > px(0.))
-            );
+            assert!(v.debug_bounds("toolbar-notice").is_none());
             for action in [None, Some(key), Some("escape")] {
                 if let Some(k) = action {
                     f.keys(cx, k);
@@ -10928,4 +10928,294 @@ fn title_error_then_find_keeps_body_in_place(cx: &mut TestAppContext) {
     assert_eq!(body, f.bullet_point(cx, 0));
     f.keys(cx, "escape");
     assert_eq!(body, f.bullet_point(cx, 0));
+}
+
+#[gpui::test]
+fn quiet_delete_history_task_and_empty_sibling(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    let today = f.update(cx, |h, _, _| h.daily.current.unwrap().1);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.input(cx, "today");
+    f.autosave_wait(cx);
+    let untouched = f.doc(cx);
+    let yesterday = today - chrono::Duration::days(1);
+    f.daily_open(cx, yesterday);
+    f.input(cx, "a");
+    f.keys(cx, "backspace cmd-enter enter");
+    let task = f.doc(cx);
+    assert_eq!(task.blocks.len(), 2);
+    assert!(matches!(task.blocks[0].content.kind, Kind::Task { .. }));
+    f.autosave_wait(cx);
+    f.daily_open(cx, today);
+    for _ in 0..3 {
+        f.draw(cx);
+    }
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let row = v.debug_bounds(format!("daily-{yesterday}").leak()).unwrap();
+    v.simulate_click(
+        row.origin + gpui::point(px(42.), px(36.)),
+        Default::default(),
+    );
+    f.draw(cx);
+    assert_eq!(f.doc(cx).id, task.id);
+    f.keys(cx, "backspace");
+    assert_eq!(f.doc(cx).blocks.len(), 1);
+    assert_eq!(f.doc(cx).blocks[0].id, task.blocks[0].id);
+    f.keys(cx, "backspace");
+    assert!(f.doc(cx).blocks.is_empty());
+    f.keys(cx, "cmd-z cmd-z");
+    assert_eq!(f.doc(cx).blocks, task.blocks);
+    f.keys(cx, "cmd-shift-z cmd-shift-z");
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    assert!(f.doc(cx).blocks.is_empty());
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let saved = libraline_service::NoteService::open(dir.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert!(saved.docs[&task.id].blocks.is_empty());
+    assert_eq!(saved.docs[&untouched.id], untouched);
+}
+
+#[gpui::test]
+fn quiet_delete_task_prefix_and_forward(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "one");
+    f.keys(cx, "cmd-enter home backspace");
+    assert_eq!(f.doc(cx).blocks[0].content.kind, Kind::Paragraph);
+    assert_eq!(f.state(cx).1, ["one"]);
+    f.keys(cx, "end enter");
+    f.input(cx, "two");
+    f.keys(cx, "up end delete");
+    assert_eq!(f.state(cx).1, ["onetwo"]);
+    f.keys(cx, "cmd-z cmd-a backspace");
+    assert!(f.doc(cx).blocks.is_empty());
+}
+
+#[gpui::test]
+fn quiet_forms_keep_daily_content_in_place(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.input(cx, "note");
+    f.draw(cx);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let before = v.debug_bounds("daily-stream").unwrap();
+    for (op, selector) in [
+        (Op::Source, "inline-prompt"),
+        (Op::Formula, "inline-prompt"),
+        (Op::PickDay, "date-picker"),
+    ] {
+        f.op(cx, op);
+        f.draw(cx);
+        assert_eq!(v.debug_bounds("daily-stream").unwrap(), before);
+        assert!(v.debug_bounds(selector).unwrap().size.height > px(35.));
+        if matches!(op, Op::PickDay) {
+            let month = f.update(cx, |h, _, _| h.daily.picker.unwrap());
+            let next = v.debug_bounds("Next month").unwrap().center();
+            v.simulate_click(next, Default::default());
+            f.draw(cx);
+            assert_ne!(month, f.update(cx, |h, _, _| h.daily.picker.unwrap()));
+        }
+        f.keys(cx, "escape");
+        assert_eq!(f.state(cx).1, ["note"]);
+    }
+    f.op(cx, Op::Source);
+    f.input(cx, "Web | Example | https://example.org");
+    let apply = v.debug_bounds("Apply").unwrap().center();
+    assert!(v.debug_bounds("inline-prompt").unwrap().contains(&apply));
+    v.simulate_click(apply, Default::default());
+    f.draw(cx);
+    assert!(matches!(
+        f.doc(cx).blocks[0].content.kind,
+        Kind::Source { .. }
+    ));
+}
+
+#[gpui::test]
+fn quiet_reverse_selection_and_task_children(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "first");
+    f.keys(cx, "enter");
+    f.input(cx, "second");
+    f.keys(cx, "enter");
+    f.input(cx, "third");
+    let original = f.doc(cx);
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(original.blocks[2].id, 2),
+            focus: Point::new(original.blocks[0].id, 3),
+        },
+    );
+    f.keys(cx, "delete");
+    assert_eq!(f.state(cx).1, ["firird"]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, original.blocks);
+    f.select(cx, Selection::caret(Point::new(original.blocks[1].id, 0)));
+    f.keys(cx, "tab up home cmd-enter");
+    let task = f.doc(cx);
+    assert_eq!(task.blocks[1].depth, 1);
+    assert!(matches!(task.blocks[0].content.kind, Kind::Task { .. }));
+    f.keys(cx, "shift-end backspace backspace");
+    assert_eq!(f.state(cx).1, ["", "second", "third"]);
+    assert_eq!(f.doc(cx).blocks[0].content.kind, Kind::Paragraph);
+    assert_eq!(f.doc(cx).blocks[1], task.blocks[1]);
+}
+
+#[gpui::test]
+fn quiet_empty_block_menu_and_split(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "text");
+    f.keys(cx, "enter cmd-enter cmd-d");
+    let bullet = f.bullet_point(cx, 1);
+    f.right_click(cx, bullet);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let row = v.debug_bounds("bullet-action-7").unwrap();
+    v.simulate_click(row.center(), Default::default());
+    f.draw(cx);
+    assert_eq!(f.state(cx).1, ["text"]);
+    f.keys(cx, "cmd-j cmd-z");
+    assert_eq!(f.state(cx).1, ["text", ""]);
+    f.keys(cx, "cmd-alt-down alt-backspace");
+    assert_eq!(f.state(cx).1, ["text"]);
+}
+
+#[gpui::test]
+fn quiet_preserve_hidden_and_partial_trees(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "A");
+    f.keys(cx, "enter tab");
+    f.input(cx, "B");
+    f.keys(cx, "enter shift-tab");
+    f.input(cx, "C");
+    let original = f.doc(cx);
+    f.keys(cx, "cmd-alt-up cmd-up");
+    assert!(!f.update(cx, |h, _, _| {
+        h.active().map.rows.contains(&original.blocks[1].id)
+    }));
+    f.keys(cx, "cmd-a backspace");
+    assert_eq!(f.doc(cx).blocks, original.blocks);
+    f.keys(cx, "cmd-alt-up cmd-down");
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(original.blocks[1].id, 0),
+            focus: Point::new(original.blocks[2].id, 1),
+        },
+    );
+    f.keys(cx, "delete");
+    assert_eq!(f.state(cx).1, ["A"]);
+    f.keys(cx, "cmd-z");
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(original.blocks[0].id, 0),
+            focus: Point::new(original.blocks[1].id, 0),
+        },
+    );
+    f.keys(cx, "backspace");
+    assert_eq!(f.state(cx).1, ["", "B", "C"]);
+    assert_eq!(f.doc(cx).blocks[1], original.blocks[1]);
+}
+
+#[gpui::test]
+fn quiet_reference_popup_stays_over_page(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    let dir = tempfile::tempdir().unwrap();
+    f.attach(cx, &dir, true);
+    f.title(cx, "Example");
+    f.input(cx, "word");
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let before = v.debug_bounds("page-title-0").unwrap();
+    f.input(cx, " [[Exam");
+    assert_eq!(before, v.debug_bounds("page-title-0").unwrap());
+    let menu = v.debug_bounds("reference-menu").unwrap();
+    let hit = v.debug_bounds("reference-hit-1").unwrap().center();
+    assert!(menu.contains(&hit));
+    v.simulate_click(hit, Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.menu.is_none()));
+    assert_eq!(f.chip(cx), "Example");
+}
+
+#[gpui::test]
+fn quiet_excluded_empty_task_and_folded_parent(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "first");
+    f.keys(cx, "enter tab cmd-enter");
+    let original = f.doc(cx);
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(original.blocks[0].id, 0),
+            focus: Point::new(original.blocks[1].id, 0),
+        },
+    );
+    f.keys(cx, "delete");
+    assert_eq!(f.state(cx).1, ["", ""]);
+    assert_eq!(f.doc(cx).blocks[1], original.blocks[1]);
+    f.keys(cx, "cmd-z");
+    f.select(cx, Selection::caret(Point::new(original.blocks[1].id, 0)));
+    f.keys(cx, "shift-tab cmd-enter cmd-enter");
+    f.input(cx, "second");
+    f.keys(cx, "enter tab");
+    f.input(cx, "child");
+    f.keys(cx, "up cmd-up");
+    let tree = f.doc(cx);
+    assert!(!f.update(cx, |h, _, _| {
+        h.active().map.rows.contains(&tree.blocks[2].id)
+    }));
+    f.select(cx, Selection::caret(Point::new(tree.blocks[0].id, 5)));
+    f.keys(cx, "delete alt-delete");
+    assert_eq!(f.doc(cx).blocks, tree.blocks);
+    f.select(cx, Selection::caret(Point::new(tree.blocks[1].id, 0)));
+    f.keys(cx, "backspace alt-backspace");
+    assert_eq!(f.doc(cx).blocks, tree.blocks);
+    f.select(
+        cx,
+        Selection {
+            anchor: Point::new(tree.blocks[0].id, 1),
+            focus: Point::new(tree.blocks[1].id, 1),
+        },
+    );
+    f.keys(cx, "backspace");
+    let edited = f.doc(cx);
+    assert_eq!(edited.blocks[0].content.body.plain(), "f");
+    assert_eq!(edited.blocks[1].content.body.plain(), "econd");
+    assert_eq!(edited.blocks[1].id, tree.blocks[1].id);
+    assert_eq!(edited.blocks[2], tree.blocks[2]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, tree.blocks);
+}
+
+#[gpui::test]
+fn quiet_join_keeps_left_identity_and_neighbor_tasks(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "body");
+    f.keys(cx, "home enter down end enter tab");
+    f.input(cx, "child");
+    let tree = f.doc(cx);
+    assert_eq!(f.state(cx).1, ["", "body", "child"]);
+    f.select(cx, Selection::caret(Point::new(tree.blocks[1].id, 0)));
+    f.keys(cx, "backspace");
+    assert_eq!(f.state(cx).1, ["body", "child"]);
+    let joined = f.doc(cx);
+    assert_eq!(joined.blocks[0].id, tree.blocks[0].id);
+    assert_eq!(joined.blocks[1], tree.blocks[2]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, tree.blocks);
+    f.select(cx, Selection::caret(Point::new(tree.blocks[1].id, 0)));
+    f.keys(cx, "cmd-alt-1 home");
+    let heading = f.doc(cx);
+    assert_eq!(heading.blocks[1].content.style, libraline_core::Style::H1);
+    f.keys(cx, "backspace");
+    assert_eq!(f.doc(cx).blocks, heading.blocks);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, tree.blocks);
+    f.select(cx, Selection::caret(Point::new(tree.blocks[0].id, 0)));
+    f.keys(cx, "cmd-enter");
+    let tasks = f.doc(cx);
+    f.select(cx, Selection::caret(Point::new(tree.blocks[1].id, 0)));
+    f.keys(cx, "backspace");
+    assert_eq!(f.doc(cx).blocks, tasks.blocks);
 }

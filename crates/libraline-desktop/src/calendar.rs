@@ -492,12 +492,7 @@ impl Desktop {
                 ));
             }
         }
-        let mut month = div()
-            .w_full()
-            .max_w(px(480.))
-            .mx_auto()
-            .child(head)
-            .child("↑ ↓ Change day · Enter to go · Esc to cancel");
+        let mut month = div().w_full().max_w(px(480.)).mx_auto().child(head);
         let lead = start.weekday().num_days_from_monday() as i64;
         for week in 0..6 {
             let mut line = div().flex().w_full().items_center();
