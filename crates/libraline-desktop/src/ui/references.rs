@@ -1,11 +1,13 @@
 //! A collapsed section never scans the graph or changes the editor selection.
 use super::*;
+use crate::inline_link::Excerpt;
 use gpui_kit::EntityId;
 use libraline_core::graph::{Graph, Hit, Target};
 use std::{collections::BTreeMap, rc::Rc};
 
 #[derive(Clone)]
 pub(crate) struct Source {
+    excerpt: Excerpt,
     owner: EntityId,
     target: Target,
     revision: u64,
@@ -75,6 +77,7 @@ impl Desktop {
                     };
                     rows.push((
                         Source {
+                            excerpt: Excerpt::new(&b.content.body, |t, a| graph.label(t, a)),
                             owner,
                             target,
                             revision,
@@ -207,7 +210,7 @@ impl Desktop {
                     .child(
                         div()
                             .text_color(rgb(0x202b33))
-                            .child(format!("•  {}", hit.preview)),
+                            .child(source.excerpt.styled("•  ")),
                     )
                     .on_click(cx.listener(move |h, _, w, c| {
                         if !h.reference_ready(owner) {
@@ -874,7 +877,10 @@ fn mention_ranges_and_exclusions() {
         ..Default::default()
     };
     assert_eq!(matches_in(&content, "海岸"), [0..2, 2..4]);
-    assert_eq!(matches_in(&content, "a\u{301}"), [5..6]);
+    assert_eq!(
+        matches_in(&content, "a\u{301}"),
+        std::slice::from_ref(&(5..6))
+    );
     for s in ["a", "\u{301}", "BB", "岸海岸x", "  ", ""] {
         assert!(matches_in(&content, s).is_empty())
     }
@@ -899,7 +905,10 @@ fn mention_url_boundaries() {
         find("海岸，详情见https://example.org/海岸。海岸", "海岸").len(),
         2
     );
-    assert_eq!(find("海岸https://example.org/海岸", "海岸"), [0..2]);
+    assert_eq!(
+        find("海岸https://example.org/海岸", "海岸"),
+        std::slice::from_ref(&(0..2))
+    );
     assert!(
         find(
             "data:text/plain,Alpha tel:Alpha mailto:Alpha www.Alpha.org",
@@ -908,11 +917,14 @@ fn mention_url_boundaries() {
         .is_empty()
     );
     assert!(find("see https://example.org", "see https").is_empty());
-    assert_eq!(find("@海岸", "海岸"), [1..3]);
+    assert_eq!(find("@海岸", "海岸"), std::slice::from_ref(&(1..3)));
     assert!(find("//example.org/Alpha", "Alpha").is_empty());
-    assert_eq!(find("Alpha:　说明", "Alpha"), [0..5]);
-    assert_eq!(find("Station(https://example.org)", "Station"), [0..7]);
-    assert_eq!(find("@home", "@home"), [0..5]);
+    assert_eq!(find("Alpha:　说明", "Alpha"), std::slice::from_ref(&(0..5)));
+    assert_eq!(
+        find("Station(https://example.org)", "Station"),
+        std::slice::from_ref(&(0..7))
+    );
+    assert_eq!(find("@home", "@home"), std::slice::from_ref(&(0..5)));
     use libraline_core::{Body, Span};
     let split = Content {
         body: Body(vec![
@@ -990,7 +1002,10 @@ fn mention_url_boundaries() {
         .len(),
         2
     );
-    assert_eq!(find("Alpha=www.example.org/@user.", "Alpha"), [0..5]);
+    assert_eq!(
+        find("Alpha=www.example.org/@user.", "Alpha"),
+        std::slice::from_ref(&(0..5))
+    );
     assert!(find("//user@example.org/Alpha", "Alpha").is_empty());
     let explicit = Content {
         body: Body(vec![
@@ -1015,7 +1030,7 @@ fn mention_url_boundaries() {
     );
     assert_eq!(
         find("Alpha=www.example.org/?to=a@b.com&next=Alpha", "Alpha"),
-        [0..5]
+        std::slice::from_ref(&(0..5))
     );
     assert_eq!(find("(Alpha//ops@example.org)Beta", "Beta").len(), 1);
     assert!(
@@ -1099,7 +1114,7 @@ fn block_components<'a>(
         let mut ancestors = Vec::new();
         for row in &d.blocks {
             let src = Target::row(d.id, row.id);
-            ancestors.truncate(row.depth as usize);
+            ancestors.truncate(row.depth);
             if let Some(&parent) = ancestors.last() {
                 forward.entry(parent).or_default().push(src);
                 reverse.entry(src).or_default().push(parent);
@@ -1168,7 +1183,7 @@ struct PreviewCache {
 }
 pub(crate) struct Snapshot {
     pub(crate) title: String,
-    pub(crate) rows: Vec<(usize, String)>,
+    pub(crate) rows: Vec<(usize, Excerpt)>,
     pub(crate) truncated: bool,
 }
 impl Desktop {
@@ -1257,23 +1272,18 @@ impl Desktop {
         for i in positions.into_iter().take(200) {
             let b = &d.blocks[i];
             let row = Target::row(d.id, b.id);
-            let mut text = String::new();
-            for span in &b.content.body.0 {
-                match Target::of(span) {
-                    Some(t)
-                        if t.block.is_some()
-                            && group.get(&row).is_some_and(|id| Some(id) == group.get(&t)) =>
-                    {
-                        text.push_str("[Circular reference]")
-                    }
-                    Some(t) => text.push_str(&graph.label(t, span.label())),
-                    None => text.push_str(span.label()),
+            let mut excerpt = Excerpt::new(&b.content.body, |t, alias| {
+                if t.block.is_some() && group.get(&row).is_some_and(|id| Some(id) == group.get(&t))
+                {
+                    "[Circular reference]".into()
+                } else {
+                    graph.label(t, alias)
                 }
+            });
+            if excerpt.text.is_empty() {
+                excerpt.text.push_str("Empty block");
             }
-            if text.is_empty() {
-                text.push_str("Empty block");
-            }
-            rows.push((b.depth as usize, text));
+            rows.push((b.depth, excerpt));
         }
         let data = Rc::new(Snapshot {
             title: d.title.clone(),
@@ -1391,7 +1401,7 @@ impl Desktop {
                 div()
                     .pl(px((depth - base).min(12) as f32 * 12.))
                     .py_1()
-                    .child(format!("•  {text}")),
+                    .child(text.styled("•  ")),
             );
         }
         root.child(list)

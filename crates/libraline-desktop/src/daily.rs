@@ -203,8 +203,12 @@ impl Desktop {
     fn init_blank(&mut self, key: Key, w: &mut Window, cx: &mut Context<Self>) {
         let mut doc = Document::new();
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
+        // Center a 15px insertion caret on the 21px hint line without
+        // changing the hit area or drawing over the native IME.
         doc.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
-        let block = doc.add_paragraph(InlineContent::empty(), Default::default());
+        let mut style = BlockStyle::named(HINT_STYLE);
+        style.line_height = Some(gpui_rich::model::style::LineHeight::ExactPt(15.75));
+        let block = doc.add_paragraph(InlineContent::empty(), style);
         let view = self.writing_editor(doc, cx);
         view.update(cx, |v, c| {
             v.dispatch_command(
@@ -287,6 +291,15 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.first_transaction(Edit::Insert(Slot::default(), content), action, w, cx)
+    }
+    pub(super) fn first_transaction(
+        &mut self,
+        edit: Edit,
+        action: Option<Op>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         let previous = (self.tab, self.side);
         let blank = self.daily.blank.clone();
         let key = self.daily.current.ok_or(Error::Stale)?;
@@ -303,17 +316,13 @@ impl Desktop {
         let doc = self.workspace.create(title(key.1))?;
         let pane = self.pane(doc, w, cx)?;
         let id = pane.id;
-        let revision =
-            match self
-                .workspace
-                .edit(id, 0, vec![Edit::Insert(Slot::default(), content)])
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    self.workspace.close(id, libraline_core::Close::Discard)?;
-                    return Err(e);
-                }
-            };
+        let revision = match self.workspace.edit(id, 0, vec![edit]) {
+            Ok(r) => r,
+            Err(e) => {
+                self.workspace.close(id, libraline_core::Close::Discard)?;
+                return Err(e);
+            }
+        };
         self.tab = self.tabs.len();
         self.side = 0;
         self.tabs.push(vec![pane]);
@@ -701,3 +710,6 @@ impl Desktop {
         self.single_day(key, self.daily.bound, split, w, cx)
     }
 }
+
+pub(super) const HINT_STYLE: gpui_rich::model::style::StyleId =
+    gpui_rich::model::style::StyleId(1001);

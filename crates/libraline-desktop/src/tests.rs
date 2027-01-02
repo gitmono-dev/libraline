@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{AnyWindowHandle, TestAppContext};
+use gpui_rich::gpui::theme::ScrollbarVisibility;
 
 struct Fixture {
     window: AnyWindowHandle,
@@ -1766,6 +1767,9 @@ impl Fixture {
         self.keys(cx, "enter");
     }
     fn choose(&self, cx: &mut TestAppContext, target: libraline_core::graph::Target) {
+        if self.update(cx, |h, _, _| h.menu.as_ref().unwrap().prompting()) {
+            self.keys(cx, "down");
+        }
         let index = self.update(cx, |h, _, _| {
             h.menu
                 .as_ref()
@@ -1795,12 +1799,12 @@ impl Fixture {
     fn chip(&self, cx: &mut TestAppContext) -> String {
         self.update(cx, |h, _, cx| {
             let row = &h.active().view.read(cx).document().blocks()[0];
-            let InlineObject::SmartChip { label, .. } =
-                &row.kind().inline_content().unwrap().objects[0].object
-            else {
-                panic!()
-            };
-            label.to_string()
+            row.kind().inline_content().unwrap().objects[0]
+                .object
+                .read_data::<inline_link::Reference>()
+                .unwrap()
+                .0
+                .clone()
         })
     }
 }
@@ -6696,7 +6700,7 @@ fn daily_links_cancel_inflight(cx: &mut TestAppContext) {
     assert_eq!(src, f.doc(cx));
     f.update(cx, |h, _, _| h.complete().unwrap());
     f.keys(cx, "enter");
-    assert_eq!(f.chip(cx), d.title);
+    assert_eq!(f.chip(cx), daily::parse(&d.title).unwrap().to_string());
     f.keys(cx, "end");
     f.input(cx, "((关联草稿");
     f.choose(cx, libraline_core::graph::Target::row(d.id, d.blocks[0].id));
@@ -7464,10 +7468,11 @@ fn daily_more_overlay_keeps_page_in_place(cx: &mut TestAppContext) {
     assert_eq!(before, f.doc(cx));
     cx.simulate_window_resize(f.window, size(px(1150.), px(740.)));
     f.draw(cx);
-    let tasks = v.debug_bounds("Today · Tasks").unwrap();
-    assert!(tasks.right() <= px(appearance::RAIL));
-    v.simulate_click(tasks.center(), Default::default());
-    f.draw(cx);
+    assert!(v.debug_bounds("Today · Tasks").is_none());
+    let notes = v.debug_bounds("Daily Notes").unwrap();
+    let graph = v.debug_bounds("Graph Overview").unwrap();
+    assert_eq!(notes.bottom(), graph.top());
+    f.op(cx, Op::Daily);
     assert!(f.update(cx, |h, _, _| h.calendar.visible));
     assert_eq!(before, f.doc(cx));
 }
@@ -8416,7 +8421,7 @@ fn bullet_hit_and_keyboard(cx: &mut TestAppContext) {
     }));
     f.right_click(cx, pos);
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
-    let click = v.debug_bounds("bullet-action-5").unwrap().center();
+    let click = v.debug_bounds("bullet-action-6").unwrap().center();
     v.simulate_click(click, Default::default());
     f.draw(cx);
     assert_eq!(f.doc(cx).blocks[1].content.style, libraline_core::Style::H2);
@@ -8611,7 +8616,7 @@ fn bullet_small_window_keyboard_scroll(cx: &mut TestAppContext) {
     f.draw(cx);
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
     let menu = v.debug_bounds("bullet-popup").unwrap();
-    let row = v.debug_bounds("bullet-action-6").unwrap();
+    let row = v.debug_bounds("bullet-action-7").unwrap();
     assert!(
         row.top() >= menu.top() && row.bottom() <= menu.bottom(),
         "{menu:?} {row:?}"
@@ -8814,11 +8819,23 @@ fn paired_reference_returns(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx).id, station.id);
     assert_eq!(f.focus_point(cx).block, station.blocks[0].id);
     f.input(cx, "北岸 ");
-    f.update(cx,|h,_,c|{
-        let (t,i)=h.columns()[1];
-        let view=h.tabs[t][i].view.read(c);
-        let object=&view.document().blocks()[0].kind().inline_content().unwrap().objects[0].object;
-        assert!(matches!(object,gpui_rich::model::inline::InlineObject::SmartChip{label,..} if label.contains("北岸 wind 3 m/s")),"{object:?}");
+    f.update(cx, |h, _, c| {
+        let (t, i) = h.columns()[1];
+        let view = h.tabs[t][i].view.read(c);
+        let object = &view.document().blocks()[0]
+            .kind()
+            .inline_content()
+            .unwrap()
+            .objects[0]
+            .object;
+        assert!(
+            object
+                .read_data::<inline_link::Reference>()
+                .unwrap()
+                .0
+                .contains("北岸 wind 3 m/s"),
+            "{object:?}"
+        );
     });
     let edited = f.doc(cx);
     assert_eq!(edited.blocks[0].content.body.plain(), "北岸 wind 3 m/s");
@@ -8862,10 +8879,11 @@ fn paired_reference_returns(cx: &mut TestAppContext) {
     assert_eq!(f.doc(cx), guide);
     f.update(cx, |h, w, c| {
         let p = h.active();
-        assert!(h.side_link(
+        assert!(h.click_link(
             p.view.entity_id(),
             p.map.revision,
-            Target::row(source.id, source.blocks[0].id),
+            inline_link::Destination::Reference(Target::row(source.id, source.blocks[0].id)),
+            true,
             w,
             c
         ));
@@ -8949,10 +8967,14 @@ fn paired_reference_same_document(cx: &mut TestAppContext) {
     let missing = f.doc(cx);
     let consumed = f.update(cx, |h, w, c| {
         let p = h.active();
-        h.side_link(
+        h.click_link(
             p.view.entity_id(),
             p.map.revision,
-            libraline_core::graph::Target::row(d.id, d.blocks[0].id),
+            inline_link::Destination::Reference(libraline_core::graph::Target::row(
+                d.id,
+                d.blocks[0].id,
+            )),
+            true,
             w,
             c,
         )
@@ -8986,6 +9008,18 @@ fn paired_reference_daily(cx: &mut TestAppContext) {
     let old = state(cx);
     let caret = f.focus_point(cx);
     assert!(old.0.is_some());
+    let pos = f.bullet_point(cx, 0) + gpui::point(px(24.), px(0.));
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    v.simulate_mouse_move(pos, None, Default::default());
+    f.draw(cx);
+    v.simulate_click(pos, Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).id, d.id);
+    assert!(f.update(cx, |h, _, _| h.current_pair().is_none()));
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx), before);
+    assert_eq!(state(cx), old);
+    f.keys(cx, "end");
     f.shift_link(cx, 0);
     assert_eq!(f.doc(cx).id, d.id);
     assert!(state(cx).0.is_none());
@@ -9726,7 +9760,7 @@ fn preview_block_v3(cx: &mut TestAppContext) {
                 .unwrap()
                 .rows
                 .iter()
-                .map(|(_, text)| text.clone())
+                .map(|(_, text)| text.text.clone())
                 .collect::<Vec<_>>()
         })
     };
@@ -9846,14 +9880,16 @@ fn preview_block_limit(cx: &mut TestAppContext) {
         assert!(
             rows[..2]
                 .iter()
-                .all(|(_, s)| s == "[Circular reference]child")
+                .all(|(_, s)| s.text == "[Circular reference]child")
         );
         // A grandchild can close a cycle through a parent which has
         // no outgoing reference of its own.
         let doc = h.workspace.session(owner).unwrap().doc();
         let parent = doc.blocks[3].id;
-        let mut leaf = Content::default();
-        leaf.body = Body(vec![Target::row(doc.id, parent).span("Back".into())]);
+        let leaf = Content {
+            body: Body(vec![Target::row(doc.id, parent).span("Back".into())]),
+            ..Default::default()
+        };
         h.workspace
             .edit(
                 owner,
@@ -9869,7 +9905,7 @@ fn preview_block_limit(cx: &mut TestAppContext) {
             )
             .unwrap();
         let rows = &h.preview_snapshot(&current).unwrap().rows;
-        assert_eq!(rows[3].1, "[Circular reference]");
+        assert_eq!(rows[3].1.text, "[Circular reference]");
         let rev = h.workspace.session(owner).unwrap().doc().revision;
         h.workspace
             .edit(owner, rev, vec![Edit::Delete(root)])
@@ -11070,7 +11106,7 @@ fn quiet_empty_block_menu_and_split(cx: &mut TestAppContext) {
     let bullet = f.bullet_point(cx, 1);
     f.right_click(cx, bullet);
     let mut v = gpui::VisualTestContext::from_window(f.window, cx);
-    let row = v.debug_bounds("bullet-action-7").unwrap();
+    let row = v.debug_bounds("bullet-action-8").unwrap();
     v.simulate_click(row.center(), Default::default());
     f.draw(cx);
     assert_eq!(f.state(cx).1, ["text"]);
@@ -11218,4 +11254,514 @@ fn quiet_join_keeps_left_identity_and_neighbor_tasks(cx: &mut TestAppContext) {
     f.select(cx, Selection::caret(Point::new(tree.blocks[1].id, 0)));
     f.keys(cx, "backspace");
     assert_eq!(f.doc(cx).blocks, tasks.blocks);
+}
+
+#[gpui::test]
+fn daily_blank_caret_matches_hint(cx: &mut TestAppContext) {
+    let (f, _dir) = Fixture::diary(cx);
+    f.draw(cx);
+    let before = f.update(cx, |h, _, c| {
+        h.daily
+            .blank
+            .as_ref()
+            .unwrap()
+            .read(c)
+            .query(NativeCaret)
+            .unwrap()
+    });
+    assert!(
+        (14.0..=17.0).contains(&f32::from(before.size.height)),
+        "{before:?}"
+    );
+}
+
+impl Fixture {
+    fn chat_settle(&self, cx: &mut TestAppContext) {
+        let start = std::time::Instant::now();
+        while self.update(cx, |h, _, _| h.chat.running()) {
+            assert!(start.elapsed().as_secs() < 4);
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(60));
+            self.draw(cx);
+            std::thread::yield_now();
+        }
+        self.draw(cx);
+    }
+}
+
+#[gpui::test]
+fn chatgpt_stream_in_first_child_and_undo(cx: &mut TestAppContext) {
+    use chatgpt::TestEvent as Event;
+    let f = Fixture::new(cx);
+    f.input(cx, "Original");
+    f.keys(cx, "cmd-enter enter tab");
+    f.input(cx, "Existing child");
+    let original = f.doc(cx);
+    f.keys(cx, "up home /");
+    f.input(cx, "chatgpt");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.field.is_none()
+        && h.chat.armed()
+        && !h.chat.showing()
+        && !h.has_active_excerpts()));
+    assert_eq!(f.state(cx).1, ["#chatgpt Original", "Existing child"]);
+    f.input(cx, " question");
+    let question = f.doc(cx);
+    assert_eq!(
+        question.blocks[0].content.body.plain(),
+        "#chatgpt Original question"
+    );
+    assert_eq!(
+        question.blocks[0].content.kind,
+        original.blocks[0].content.kind
+    );
+    f.keys(cx, "enter");
+    let tx = f.update(cx, |h, _, _| h.chat.test_stream());
+    let preview = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, c| {
+            let rows = h.active().view.read(c).document().blocks();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[1].kind().list_item_data().unwrap().indent_level, 1);
+            text(&rows[1]).to_owned()
+        })
+    };
+    assert_eq!(preview(cx), "Thinking…");
+    for (delta, expected) in [("Hello", "Hello"), (" world", "Hello world")] {
+        tx.send(Event::Delta(delta.into())).unwrap();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(60));
+        f.draw(cx);
+        assert_eq!(preview(cx), expected);
+        assert_eq!(f.doc(cx), question);
+    }
+    tx.send(Event::Done(Ok("Hello world".into()))).unwrap();
+    f.chat_settle(cx);
+    let d = f.doc(cx);
+    assert_eq!(
+        f.state(cx).1,
+        [
+            "#chatgpt Original question",
+            "Hello world",
+            "Existing child"
+        ]
+    );
+    assert_eq!(d.blocks[1].depth, 1);
+    assert_eq!(d.blocks[2], original.blocks[1]);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, question.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, d.blocks);
+}
+
+#[gpui::test]
+fn chatgpt_blank_day_cancel_failure_and_autosave(cx: &mut TestAppContext) {
+    let (f, dir) = Fixture::diary(cx);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.keys(cx, "/");
+    f.input(cx, "chatgpt");
+    f.keys(cx, "enter enter");
+    assert_eq!(f.state(cx).1, ["#chatgpt "]);
+    assert!(f.update(cx, |h, _, _| !h.chat.showing()));
+    f.input(cx, "Cancel");
+    f.keys(cx, "enter escape");
+    f.chat_settle(cx);
+    assert_eq!(f.state(cx).1, ["#chatgpt Cancel"]);
+    f.op(cx, Op::ChatGPT);
+    f.input(cx, " test-fail");
+    f.keys(cx, "enter");
+    f.chat_settle(cx);
+    assert!(f.update(cx, |h, _, _| h.chat.showing() && !h.chat.running()));
+    assert_eq!(f.doc(cx).blocks.len(), 1);
+    f.keys(cx, "escape cmd-a");
+    f.input(cx, "Write a story");
+    f.op(cx, Op::ChatGPT);
+    f.keys(cx, "enter");
+    f.chat_settle(cx);
+    let saved = f.doc(cx);
+    assert_eq!(saved.blocks.len(), 2);
+    assert_eq!(
+        saved.blocks[0].content.body.plain(),
+        "#chatgpt Write a story"
+    );
+    assert_eq!(saved.blocks[1].depth, 1);
+    f.autosave_wait(cx);
+    assert!(!f.dirty(cx));
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let disk = libraline_service::NoteService::open(dir.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(disk.docs[&saved.id], saved);
+}
+
+#[gpui::test]
+fn chatgpt_context_menu_and_stale_revision(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "one");
+    f.keys(cx, "enter");
+    f.input(cx, "two");
+    f.keys(cx, "cmd-d");
+    let bullet = f.bullet_point(cx, 0);
+    f.right_click(cx, bullet);
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    let ask = v.debug_bounds("bullet-action-4").unwrap().center();
+    v.simulate_click(ask, Default::default());
+    f.draw(cx);
+    assert!(f.update(cx, |h, _, _| h.chat.armed() && h.field.is_none()));
+    f.input(cx, "help");
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.chat.running()));
+    f.update(cx, |h, _, c| {
+        let view = h.active().id;
+        let d = h.workspace.session(view).unwrap().doc();
+        h.workspace
+            .edit(
+                view,
+                d.revision,
+                vec![Edit::Replace(d.blocks[0].id, 0..0, Body::from("New "))],
+            )
+            .unwrap();
+        h.sync(c);
+    });
+    f.chat_settle(cx);
+    assert_eq!(f.state(cx).1, ["New #chatgpt onehelp", "two"]);
+    f.keys(cx, "escape");
+    f.op(cx, Op::ChatGPT);
+    f.input(cx, "help");
+    f.keys(cx, "enter");
+    let question = f.doc(cx);
+    f.op(cx, Op::CrossLock);
+    f.chat_settle(cx);
+    assert_eq!(f.doc(cx), question);
+}
+
+#[gpui::test]
+fn compact_page_search_preview_and_count(cx: &mut TestAppContext) {
+    let (f, _dir, [id, ..]) = link_sample(cx);
+    f.keys(cx, "enter");
+    f.input(cx, "[[");
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    assert!(v.debug_bounds("reference-empty").is_some());
+    assert!(v.debug_bounds("reference-hit-1").is_none());
+    f.keys(cx, "enter");
+    assert!(f.update(cx, |h, _, _| h.menu.as_ref().unwrap().prompting()));
+    f.input(cx, "Sta");
+    assert!(v.debug_bounds("reference-empty").is_none());
+    assert_eq!(
+        v.debug_bounds("reference-hit-1").unwrap().size.height,
+        px(33.)
+    );
+    f.update(cx, |h, _, _| {
+        let menu = h.menu.as_ref().unwrap();
+        assert_eq!(menu.items[0].0.document, id);
+        assert_eq!(menu.page.as_ref().unwrap().counts[&id], 2);
+    });
+    f.keys(cx, "ctrl-o");
+    assert!(v.debug_bounds("reference-preview").is_some());
+    f.keys(cx, "escape");
+    assert!(v.debug_bounds("reference-preview").is_none());
+    f.keys(cx, "enter");
+    assert_eq!(f.chip(cx), "Station");
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.state(cx).1.last().unwrap(), "[[Sta");
+}
+
+#[gpui::test]
+fn reference_presentation_roundtrip(cx: &mut TestAppContext) {
+    use libraline_core::graph::Target;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(cx);
+    f.attach(cx, &dir, true);
+    f.title(cx, "Mega2");
+    f.input(cx, "A synthetic page for link layout");
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    let target = Target::page(f.doc(cx).id);
+    f.keys(cx, "cmd-n");
+    f.title(cx, &daily::title(chrono::Local::now().date_naive()));
+    f.input(cx, "[[Me");
+    f.keys(cx, "enter");
+    f.input(cx, " | Collaboration and tools");
+    f.keys(cx, "enter tab cmd-k");
+    f.input(cx, "Project documentation | https://example.invalid/");
+    f.keys(cx, "enter");
+    f.keys(cx, "enter");
+    f.input(cx, "See ");
+    f.input(cx, "[[Me");
+    f.keys(cx, "enter");
+    let doc = f.doc(cx);
+    assert_eq!(doc.blocks.len(), 3);
+    assert_eq!(doc.blocks[0].content.body.0[0], target.span(String::new()));
+    f.update(cx, |h, _, c| {
+        let rows = h.active().view.read(c).document().blocks();
+        let page = &rows[0].kind().inline_content().unwrap().objects[0].object;
+        assert_eq!(
+            *page.read_data::<inline_link::Reference>().unwrap(),
+            ("Mega2".to_owned(), true)
+        );
+        let link = rows[1].kind().inline_content().unwrap();
+        let style = link.style_at(0);
+        assert_eq!(
+            style.color,
+            Some(gpui_rich::model::style::RgbaColor::rgb(51, 122, 183))
+        );
+        assert!(matches!(style.underline,Some(gpui_rich::model::style::UnderlineKind::Wavy(color)) if color.a==0));
+        assert_eq!(style.link.unwrap().href,"https://example.invalid/");
+        assert_eq!(link.text.as_str(), "Project documentation");
+    });
+    f.keys(cx, "backspace");
+    assert_eq!(f.doc(cx).blocks[2].content.body.plain(), "See ");
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, doc.blocks);
+    f.keys(cx, "cmd-s");
+    f.settle(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    f.attach(cx, &dir, false);
+    f.update(cx, |h, _, c| h.jump(Target::page(doc.id), c).unwrap());
+    assert_eq!(f.chip(cx), "Mega2");
+    f.draw(cx);
+    let page = f.bullet_point(cx, 0) + gpui::point(px(26.), px(0.));
+    let web = f.bullet_point(cx, 1) + gpui::point(px(26.), px(0.));
+    let mut v = gpui::VisualTestContext::from_window(f.window, cx);
+    v.simulate_click(web + gpui::point(px(230.), px(0.)), Default::default());
+    v.simulate_mouse_move(web, None, Default::default());
+    v.simulate_mouse_down(web, gpui::MouseButton::Left, Default::default());
+    v.simulate_mouse_move(
+        web + gpui::point(px(28.), px(0.)),
+        Some(gpui::MouseButton::Left),
+        Default::default(),
+    );
+    v.simulate_mouse_up(web, gpui::MouseButton::Left, Default::default());
+    f.draw(cx);
+    assert!(cx.opened_url().is_none());
+    v.simulate_click(web, Default::default());
+    f.draw(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.invalid/"));
+    v.simulate_click(page, Default::default());
+    f.draw(cx);
+    assert_eq!(f.doc(cx).id, target.document);
+    f.keys(cx, "cmd-,");
+    assert_eq!(f.doc(cx).blocks, doc.blocks);
+}
+
+#[test]
+fn daily_page_labels_preserve_aliases_and_block_text() {
+    use libraline_core::{Body, Id, graph::Target};
+    let id = Id::encode([1; 12]);
+    let page = Target::page(id);
+    let block = Target::row(id, Id::encode([2; 12]));
+    let canonical = daily::title(target_date());
+    let excerpt = |target: Target, alias: &str| {
+        inline_link::Excerpt::new(&Body(vec![target.span(alias.into())]), |_, _| {
+            canonical.clone()
+        })
+        .text
+    };
+    assert_eq!(excerpt(page, ""), "[[2028-02-29]]");
+    assert_eq!(excerpt(page, &canonical), "[[Daily · 2028-02-29]]");
+    assert_eq!(excerpt(block, ""), canonical);
+    for title in ["Daily · Notes", "Daily · 2027-02-29", "2028-02-29"] {
+        assert_eq!(inline_link::page_label(title), title);
+    }
+}
+
+#[gpui::test]
+fn chatgpt_command_required_and_tag_removal_cancels(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.input(cx, "#chatgpt ordinary note");
+    f.keys(cx, "enter");
+    assert_eq!(f.state(cx).1, ["#chatgpt ordinary note", ""]);
+    f.op(cx, Op::ChatGPT);
+    f.keys(cx, "cmd-shift-left");
+    f.input(cx, "ordinary note");
+    f.keys(cx, "enter");
+    assert!(!f.update(cx, |h, _, _| h.chat.showing() || h.chat.armed()));
+    assert_eq!(
+        f.state(cx).1,
+        ["#chatgpt ordinary note", "ordinary note", ""]
+    );
+}
+
+#[gpui::test]
+fn chatgpt_empty_document_split_and_stream_cancel(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx);
+    f.keys(cx, "cmd-d cmd-shift-backspace");
+    assert!(f.doc(cx).blocks.is_empty());
+    f.keys(cx, "/");
+    f.input(cx, "chatgpt");
+    f.keys(cx, "enter");
+    assert_eq!(f.state(cx).1, ["#chatgpt "]);
+    assert!(f.update(cx, |h, _, _| h.chat.armed()));
+    f.input(cx, "请说明");
+    f.keys(cx, "shift-enter");
+    f.input(cx, "第二段");
+    let d = f.doc(cx);
+    assert_eq!(d.blocks[0].content.body.plain(), "#chatgpt 请说明\n第二段");
+    f.keys(cx, "enter");
+    let tx = f.update(cx, |h, _, _| h.chat.test_stream());
+    let answer = vec!["Line of text"; 70].join("\n");
+    tx.send(chatgpt::TestEvent::Delta(answer.clone())).unwrap();
+    cx.background_executor
+        .advance_clock(std::time::Duration::from_millis(60));
+    f.draw(cx);
+    f.update(cx, |h, _, c| {
+        for pane in &h.tabs[h.tab] {
+            let view = pane.view.read(c);
+            assert_eq!(
+                view.active_theme(c).scrollbar.visibility,
+                ScrollbarVisibility::Hidden
+            );
+            assert_eq!(text(&view.document().blocks()[1]), answer);
+        }
+        let p = h.active();
+        assert!(p.map.reply_caret.is_some());
+        assert_eq!(
+            p.view
+                .read(c)
+                .query(gpui_rich::model::query::SelectionState)
+                .selection,
+            p.map.reply_caret
+        );
+    });
+    assert_eq!(f.doc(cx), d);
+    f.keys(cx, "escape");
+    assert!(
+        tx.send(chatgpt::TestEvent::Done(Ok("Late".into())))
+            .is_err()
+    );
+    assert_eq!(f.state(cx).1, ["#chatgpt 请说明\n第二段"]);
+    f.input(cx, "!");
+    assert_eq!(f.state(cx).1, ["#chatgpt 请说明\n第二段!"]);
+}
+
+#[gpui::test]
+#[ignore = "requires explicit approval for a single synthetic ChatGPT request"]
+fn chatgpt_live_one_block(cx: &mut TestAppContext) {
+    const QUESTION: &str = "Write exactly eight short lines about the imaginary island of Juniper-17. Start the first line with Juniper-17.";
+    let f = Fixture::new(cx);
+    f.keys(cx, "/");
+    f.input(cx, "chatgpt");
+    f.keys(cx, "enter");
+    f.input(cx, QUESTION);
+    f.update(cx, |h, _, _| h.chat.live_sample = Some(QUESTION));
+    f.keys(cx, "enter");
+    let question = f.doc(cx);
+    assert_eq!(question.blocks.len(), 1);
+    let mut frames = 0;
+    let mut previous = String::new();
+    let start = std::time::Instant::now();
+    while f.update(cx, |h, _, _| h.chat.running()) {
+        assert!(start.elapsed().as_secs() < 350);
+        assert_eq!(f.doc(cx), question);
+        let (s, status) = f.update(cx, |h, _, c| {
+            let rows = h.active().view.read(c).document().blocks();
+            assert_eq!(rows[1].kind().list_item_data().unwrap().indent_level, 1);
+            (
+                rows[1..].iter().map(text).collect::<String>(),
+                h.chat.preview(&question).unwrap().status,
+            )
+        });
+        if !status && s != previous {
+            assert!(!s.starts_with("Thinking…"));
+            previous = s;
+            frames += 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(42));
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(45));
+        f.draw(cx);
+    }
+    let d = f.doc(cx);
+    assert!(d.blocks.len() >= 2);
+    assert_eq!(d.blocks[1].depth, 1);
+    let answer = d.blocks[1..]
+        .iter()
+        .map(|b| b.content.body.plain())
+        .collect::<String>();
+    assert!(answer.contains("Juniper-17") && !answer.starts_with("Thinking…"));
+    eprintln!("Completed one question. Observed {frames} distinct partial frames.");
+    assert!(frames > 0);
+}
+
+#[gpui::test]
+fn chatgpt_markdown_stream_persists_as_editable_tree(cx: &mut TestAppContext) {
+    use chatgpt::TestEvent as Event;
+    let (f, dir) = Fixture::diary(cx);
+    f.update(cx, |h, w, c| h.start_autosave(w, c));
+    f.keys(cx, "/");
+    f.input(cx, "chatgpt");
+    f.keys(cx, "enter");
+    f.input(cx, "Draft a plan");
+    let before = f.doc(cx);
+    f.keys(cx, "enter");
+    let tx = f.update(cx, |h, _, _| h.chat.test_stream());
+    let parts = [
+        "## Plan\n\n- **Start",
+        " here**\n  - [ ] Check `data`\n- [Read](https://example.org)\n\n```txt\na\nb\n```",
+    ];
+    for delta in parts {
+        tx.send(Event::Delta(delta.into())).unwrap();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(60));
+        f.draw(cx);
+        assert_eq!(f.doc(cx), before);
+    }
+    let view = |cx: &mut TestAppContext| {
+        f.update(cx, |h, _, c| {
+            h.active().view.read(c).document().blocks()[1..]
+                .iter()
+                .map(|b| {
+                    (
+                        b.kind().list_item_data().unwrap().indent_level,
+                        text(b).to_owned(),
+                        b.style().clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let preview = view(cx);
+    assert_eq!(
+        preview
+            .iter()
+            .map(|(d, s, _)| (*d, s.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (1, "Plan"),
+            (2, "Start here"),
+            (3, "Check data"),
+            (2, "Read"),
+            (2, "a\nb")
+        ]
+    );
+    tx.send(Event::Done(Ok(parts.concat()))).unwrap();
+    f.chat_settle(cx);
+    assert_eq!(view(cx), preview);
+    let saved = f.doc(cx);
+    assert_eq!(saved.blocks.len(), 6);
+    assert!(
+        matches!(&saved.blocks[2].content.body.0[0],libraline_core::Span::Text(s,m) if m.bold && s=="Start here")
+    );
+    assert_eq!(saved.blocks[3].content.kind, Kind::Task { done: false });
+    assert_eq!(
+        saved.blocks[5].content.style,
+        libraline_core::Style::Code {
+            language: "txt".into()
+        }
+    );
+    assert_eq!(f.focus_point(cx).block, saved.blocks[5].id);
+    f.keys(cx, "cmd-z");
+    assert_eq!(f.doc(cx).blocks, before.blocks);
+    f.keys(cx, "cmd-shift-z");
+    assert_eq!(f.doc(cx).blocks, saved.blocks);
+    f.input(cx, "!");
+    assert_eq!(f.doc(cx).blocks[5].content.body.plain(), "a\nb!");
+    f.autosave_wait(cx);
+    let edited = f.doc(cx);
+    f.update(cx, |h, _, _| drop(h.disk.store.take()));
+    let disk = libraline_service::NoteService::open(dir.path())
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert_eq!(disk.docs[&edited.id], edited);
 }

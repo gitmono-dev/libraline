@@ -6,6 +6,7 @@ mod daily;
 mod daily_stream;
 mod delegation;
 mod disk;
+mod inline_link;
 mod links;
 #[cfg(target_os = "macos")]
 mod measure;
@@ -53,6 +54,7 @@ struct Pane {
 }
 #[derive(Clone, Copy)]
 enum Op {
+    ChatGPT,
     Workspaces,
     ClearWorkspace,
     CycleWorkspace(bool),
@@ -199,6 +201,7 @@ impl Field {
     }
 }
 struct Desktop {
+    chat: chatgpt::State,
     shortcut_filter: Option<Entity<RichDocumentView>>,
     bullet_menu: Option<ui::block_menu::Menu>,
     bullet_scroll: gpui_kit::ScrollHandle,
@@ -402,6 +405,9 @@ fn editor(doc: Document, cx: &mut Context<Desktop>) -> Entity<RichDocumentView> 
                 .with_open_external_links(false),
             cx,
         )
+        .with_theme_customizer(|theme, _| {
+            theme.scrollbar.visibility = gpui_rich::gpui::theme::ScrollbarVisibility::Hidden
+        })
     })
 }
 fn daily_enabled(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
@@ -418,6 +424,7 @@ impl Desktop {
         })
         .detach();
         let mut this = Self {
+            chat: Default::default(),
             shortcut_filter: None,
             bullet_menu: None,
             bullet_scroll: Default::default(),
@@ -506,7 +513,11 @@ impl Desktop {
         &self.tabs[self.tab][self.side]
     }
     fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.is_some() || self.page_filter.is_some() || self.query.is_some() {
+        if self.chat.showing()
+            || self.preview.is_some()
+            || self.page_filter.is_some()
+            || self.query.is_some()
+        {
             w.focus(&self.nav_focus, cx);
             return;
         }
@@ -557,7 +568,7 @@ impl Desktop {
         let view = self.field.as_ref().map_or(&self.active().view, |f| &f.view);
         w.focus(&view.read(cx).focus_handle(cx), cx)
     }
-    // Virtual days and bound documents must shape their first line identically.
+
     fn writing_editor(
         &self,
         initial: Document,
@@ -586,22 +597,35 @@ impl Desktop {
                 normal.line_height = gpui_rich::model::style::LineHeight::ExactPt(33.75);
                 normal.space_after_pt = 0.;
                 normal.space_before_pt = 0.;
+            } else {
+                // Only the transient empty-day paragraph uses compact caret metrics.
+                let mut hint = normal.clone();
+                hint.id = daily::HINT_STYLE;
+                hint.name = "Empty day".into();
+                hint.text.font_size_pt = Some(9.);
+                sheet.styles.insert(hint.id, hint);
             }
             let config = ViewConfig::default()
                 .with_policy(InteractionPolicy::editable())
                 .with_open_external_links(false)
                 .with_style_override(Some(sheet));
-            RichDocumentView::new_with_config(initial, config, cx)
+            let mut view = RichDocumentView::new_with_config(initial, config, cx)
                 .with_font_resolver(move |run, _| {
                     font.resolve(&run.font_family, run.weight.0, run.italic)
                 })
                 .with_theme_customizer(|theme, _| {
                     *theme = RichTheme::light();
+                    theme.scrollbar.visibility =
+                        gpui_rich::gpui::theme::ScrollbarVisibility::Hidden;
                     theme.canvas.muted_text = gpui_kit::transparent_black();
                     theme.canvas.surface_background = gpui_kit::rgb(0xffffff).into();
                     theme.canvas.text = gpui_kit::rgb(appearance::INK).into();
+                    theme.canvas.caret_width = 1.5;
                     theme.canvas.caret_color = gpui_kit::rgb(appearance::INK).into();
-                })
+                });
+            view.register_inline_renderer(inline_link::Renderer(font), cx)
+                .expect("unique reference renderer");
+            view
         })
     }
     fn pane(&mut self, doc: Id, w: &mut Window, cx: &mut Context<Self>) -> Result<Pane> {
@@ -686,6 +710,10 @@ impl Desktop {
         })
         .detach();
         cx.observe_in(&view, w, move |this, v, w, cx| {
+            // Streaming is a read-only projection. Never feed it back into the draft.
+            if this.chat.showing() {
+                return;
+            }
             let Some((t, i)) = this.shown(id, entity) else {
                 return;
             };
@@ -869,6 +897,7 @@ impl Desktop {
         Ok(false)
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
+        self.check_chat_owner();
         self.templates.retain(|_, t| t.alive());
         if self
             .mention
@@ -936,10 +965,18 @@ impl Desktop {
                 } else {
                     None
                 };
-                let mut doc = p.map.build(d, state, p.root);
+                let reply = self.chat.preview(d);
+                let mut doc = p.map.build_with_reply(d, state, p.root, reply);
+                // Follow the transient row in the sending pane only. The shared
+                // selection remains on the question until the final insertion.
                 let mut selection = p.map.native(&doc, state.selection);
+                if (tab, side) == (self.tab, self.side)
+                    && let Some(caret) = &p.map.reply_caret
+                {
+                    selection = Some(caret.clone());
+                }
                 if selection.is_none() && p.root.take().is_some() {
-                    doc = p.map.build(d, state, None);
+                    doc = p.map.build_with_reply(d, state, None, self.chat.preview(d));
                     selection = p.map.native(&doc, state.selection)
                 }
                 if selection.is_none() {
@@ -972,6 +1009,22 @@ impl Desktop {
         self.status.clear();
     }
     fn act(&mut self, op: Op, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(op, Op::CrossLock) && (self.chat.armed() || self.chat.showing())
+            || matches!(op, Op::Cancel) && self.chat.showing()
+        {
+            self.chat = Default::default();
+            self.sync(cx);
+            self.focus(w, cx);
+            if matches!(op, Op::Cancel) {
+                return;
+            }
+        } else if self.chat.showing() {
+            if !self.chat.running() && matches!(op, Op::Enter) {
+                self.chat.dismiss();
+            } else {
+                return;
+            }
+        }
         if (self.disk.confirm.is_some() || self.field.is_some())
             && matches!(op, Op::Search | Op::Commands { .. })
         {
@@ -1385,6 +1438,12 @@ impl Desktop {
         if matches!(op, Diary) {
             return self.open_diary(w, cx);
         }
+        if matches!(op, ChatGPT) {
+            return self.tag_chat(w, cx);
+        }
+        if matches!(op, Enter) && self.chat.armed() && self.send_chat(w, cx)? {
+            return Ok(());
+        }
         if self.daily.current.is_some() {
             if self.active().marked {
                 return Err(Error::Composing);
@@ -1566,7 +1625,7 @@ impl Desktop {
         let mut ops = vec![];
         match op {
             Daily => return self.today(),
-            Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
+            ChatGPT | Workspaces | ClearWorkspace | SelectWorkspace(_) | CycleWorkspace(_)
             | CreateFound(..) | Settings | ShortcutTab(_) | Star | Tools | Pages | BrowseDay(_)
             | Sidebar | FilterPage | SaveTemplate | InsertTemplate | UseTemplate(_)
             | PreviewReference | QueryPages | FocusWriting | Overview | Graph(_) | PickDay
@@ -2071,5 +2130,6 @@ fn main() {
     });
 }
 
+mod chatgpt;
 #[cfg(test)]
 mod tests;

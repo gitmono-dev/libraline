@@ -416,7 +416,6 @@ impl Desktop {
             .when(self.diary_available(), |s| {
                 s.child(row("Daily Notes", "calendar", Op::Diary, cx))
             })
-            .child(row("Today · Tasks", "tasks", Op::Daily, cx))
             .child(row("Graph Overview", "graph", Op::Overview, cx))
             .child(
                 {

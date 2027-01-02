@@ -155,7 +155,10 @@ impl Desktop {
                 .pl(px((b.depth.min(12) * 16) as f32))
                 .py_1()
                 .text_color(rgb(if matched { 0x202b33 } else { 0x647988 }))
-                .child(format!("{label}  {}", graph.visible(&b.content.body)));
+                .child(
+                    inline_link::Excerpt::new(&b.content.body, |t, a| graph.label(t, a))
+                        .styled(&format!("{label}  ")),
+                );
             #[cfg(test)]
             let row = row.debug_selector(move || format!("filtered-{i}-{matched}"));
             results = results.child(row);

@@ -14,7 +14,37 @@ struct Offer {
     confirm: bool,
     request: Option<Id>,
 }
+pub(super) struct PageSearch {
+    pub prompt: bool,
+    pub preview: bool,
+    pub suffix: bool,
+    pub laid_out: std::cell::Cell<bool>,
+    pub counts: std::collections::BTreeMap<Id, usize>,
+}
 impl Menu {
+    pub fn prompting(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.prompt)
+    }
+    pub fn cycle(&mut self, down: bool) {
+        let n = self.len();
+        if n == 0 {
+            return;
+        }
+        if self.prompting() {
+            self.page.as_mut().unwrap().prompt = false;
+            self.index = if down { 0 } else { n - 1 };
+        } else {
+            self.index = (self.index + if down { 1 } else { n - 1 }) % n;
+        }
+    }
+    pub fn toggle_preview(&mut self) {
+        if let Some(p) = &mut self.page
+            && !p.prompt
+            && self.index < self.items.len()
+        {
+            p.preview = !p.preview;
+        }
+    }
     pub fn len(&self) -> usize {
         self.items.len() + usize::from(self.offer.is_some())
     }
@@ -33,6 +63,7 @@ impl Menu {
     }
 }
 pub struct Menu {
+    pub page: Option<PageSearch>,
     offer: Option<Offer>,
     pub items: Vec<(Target, libraline_core::graph::Hit, bool)>,
     pub index: usize,
@@ -157,7 +188,7 @@ impl Desktop {
         } else {
             None
         };
-        let items = Graph::new(self.workspace.documents())
+        let mut items = Graph::new(self.workspace.documents())
             .hits(pages, !pages, &q)
             .into_iter()
             .filter(|hit| {
@@ -170,7 +201,33 @@ impl Desktop {
                 (h.target, h, ok)
             })
             .collect::<Vec<_>>();
+        let page = pages.then(|| {
+            // Count each source block once, even when it mentions the same page twice.
+            let mut counts = std::collections::BTreeMap::new();
+            let mut seen = BTreeSet::new();
+            for row in self.workspace.documents().flat_map(|doc| &doc.blocks) {
+                seen.clear();
+                for t in row.content.body.0.iter().filter_map(Target::of) {
+                    if t.block.is_none() && seen.insert(t.document) {
+                        *counts.entry(t.document).or_default() += 1;
+                    }
+                }
+            }
+            let needle = q.to_ascii_lowercase();
+            items.sort_by_cached_key(|(_, hit, _)| {
+                let title = hit.title.to_ascii_lowercase();
+                (title != needle, !title.starts_with(&needle), title)
+            });
+            PageSearch {
+                prompt: q.is_empty(),
+                preview: false,
+                suffix: s.focus.gap == b.content.body.len(),
+                laid_out: Default::default(),
+                counts,
+            }
+        });
         self.menu = Some(Menu {
+            page,
             offer,
             index: if offer.is_some() { items.len() } else { 0 },
             owner,
@@ -239,6 +296,7 @@ impl Desktop {
                     .map(|h| (h.target, h, true))
                     .collect();
                 self.menu = Some(Menu {
+                    page: None,
                     offer: None,
                     owner,
                     revision,
@@ -759,15 +817,20 @@ impl Desktop {
         }
         Ok(())
     }
-    pub(super) fn side_link(
+    pub(super) fn click_link(
         &mut self,
         entity: gpui_kit::EntityId,
         rev: u64,
-        target: Target,
+        link: inline_link::Destination,
+        beside: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.field.is_some()
+        if self.chat.showing()
+            || self.preview.is_some()
+            || self.query.is_some()
+            || self.page_filter.is_some()
+            || self.field.is_some()
             || (self.nav.is_some() && !self.nav_docked(w.viewport_size().width.into()))
             || self.menu.is_some()
             || self.bullet_menu.is_some()
@@ -801,7 +864,23 @@ impl Desktop {
             return false;
         };
         let doc = session.doc();
-        if doc.revision != rev || !Graph::new(self.workspace.documents()).exists(target) {
+        if doc.revision != rev {
+            return false;
+        }
+        let target = match link {
+            inline_link::Destination::Reference(t) => t,
+            inline_link::Destination::Web(url) => {
+                if self.daily.current.is_none() && self.shown(source.id, entity).is_none() {
+                    return false;
+                }
+                let Some(checked) = libraline_editor::html::web_url(&url) else {
+                    return false;
+                };
+                cx.open_url(&checked);
+                return true;
+            }
+        };
+        if !Graph::new(self.workspace.documents()).exists(target) {
             return false;
         }
         let same = doc.id == target.document;
@@ -826,7 +905,7 @@ impl Desktop {
         }
         self.nav = None;
         (self.tab, self.side) = (tab, side);
-        let new_peer = same && self.tabs[tab].len() == 1;
+        let new_peer = beside && same && self.tabs[tab].len() == 1;
         if new_peer {
             let Ok(peer) = self.pane(target.document, w, cx) else {
                 return false;
@@ -834,7 +913,11 @@ impl Desktop {
             self.tabs[tab].push(peer);
         }
         if self
-            .jump_at(target, Some(if same { 1 - side } else { 0 }), cx)
+            .jump_at(
+                target,
+                beside.then_some(if same { 1 - side } else { 0 }),
+                cx,
+            )
             .is_err()
         {
             self.status = "Unable to open the reference.".into();
@@ -922,6 +1005,7 @@ impl Desktop {
     fn prepare_date(&mut self, origin: DateOrigin, key: daily::Key, confirm: bool) -> Result<()> {
         let target = self.day_target(key)?;
         self.menu = Some(Menu {
+            page: None,
             offer: Some(Offer {
                 key,
                 target,

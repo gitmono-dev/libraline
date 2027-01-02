@@ -45,6 +45,7 @@ const ENTRIES: &[Entry<'static>] = &[
     ("Proposal", "proposal", Op::Proposal),
     ("Decision", "decision", Op::Decision),
     ("Source", "source", Op::Source),
+    ("ChatGPT", "chatgpt ask", Op::ChatGPT),
     (
         "Evidence",
         "repo evidence",
@@ -405,6 +406,7 @@ impl Desktop {
 }
 
 pub(super) struct Placement {
+    pub suffix: Option<(f32, f32)>,
     pub left: f32,
     pub top: f32,
     pub width: f32,
@@ -420,6 +422,15 @@ impl Desktop {
         w: &mut Window,
         cx: &Context<Desktop>,
         n: usize,
+        split: bool,
+    ) -> Placement {
+        self.popup_placement(w, cx, 10. + ROW * n.clamp(1, 9) as f32, split)
+    }
+    pub(super) fn popup_placement(
+        &self,
+        w: &mut Window,
+        cx: &Context<Desktop>,
+        want: f32,
         split: bool,
     ) -> Placement {
         use gpui_rich::gpui::view::{CaretBounds, ViewportBounds};
@@ -506,7 +517,7 @@ impl Desktop {
             .clamp(start, end);
         let above = (start - 4. - top).max(0.);
         let below = (end - finish - 4.).max(0.);
-        let want = 10. + ROW * n.clamp(1, 9) as f32;
+
         let mut input_y = ((start + finish) / 2. - 12.).clamp(top, (end - 24.).max(top));
         let (y, height) = if above.max(below) < ROW + 10. {
             // Dock the input and scrolling list together, never one over the other.
@@ -525,6 +536,9 @@ impl Desktop {
             .map_or(width, |menu| 32. + menu.query.chars().count() as f32 * 16.)
             .min(width);
         Placement {
+            suffix: caret
+                .filter(|_| x + 14. <= right)
+                .map(|c| (x + 1., f32::from(c.center().y) - 10.5)),
             left: (x + 4.).clamp(left, (right - width).max(left)),
             top: y,
             width,
@@ -540,6 +554,7 @@ pub(super) const ROW: f32 = 32.;
 pub(super) fn command_row(label: &str, op: Op) -> (&str, &'static str, &'static str) {
     use Op::*;
     match op {
+        ChatGPT => ("ChatGPT", "", "✦"),
         Task => ("TODO", "Cmd-enter", "✓"),
         InsertTrigger("[[") => ("Page Reference", "[[", "⑂"),
         InsertTrigger("((") => ("Block Reference", "((", "⊹"),

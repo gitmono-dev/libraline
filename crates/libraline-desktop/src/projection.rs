@@ -18,7 +18,9 @@ use unicode_segmentation::UnicodeSegmentation;
 type LinkHits = Vec<(gpui_kit::Bounds<gpui_kit::Pixels>, core::graph::Target)>;
 #[derive(Default)]
 pub struct Projection {
+    pub link_press: std::rc::Rc<std::cell::RefCell<Option<super::inline_link::Press>>>,
     pub anchors: std::rc::Rc<std::cell::RefCell<LinkHits>>,
+    pub reply_caret: Option<DocumentSelection>,
     tracked: Option<(u64, Vec<core::Id>)>,
     overlay_count: usize,
     pub assets: std::rc::Rc<std::cell::RefCell<super::Assets>>,
@@ -73,20 +75,41 @@ fn inline(family: &str, content: &core::Content, assets: &mut super::Assets) -> 
         if m.highlight {
             style = style.with_background(RgbaColor::rgb(255, 239, 144));
         }
-        if let Some(url) = m
-            .href
-            .as_deref()
-            .and_then(libraline_editor::html::web_url)
-            .filter(|_| !m.code && !code)
+        // Let gpui-rich hit-test the actual glyphs, including wrapped lines.
+        // Its native links default to a solid underline. Use the explicit
+        // transparent decoration to keep the editor's colour-only styling.
+        if !code
+            && !m.code
+            && let Some(url) = m.href.as_deref().and_then(libraline_editor::html::web_url)
         {
+            let [_, r, g, b] = super::inline_link::WEB.to_be_bytes();
             style = style
-                .with_color(RgbaColor::rgb(28, 103, 160))
-                .with_underline(gpui_rich::model::style::UnderlineKind::Solid)
-                .with_link(url);
+                .with_color(RgbaColor::rgb(r, g, b))
+                .with_link(url)
+                .with_underline(gpui_rich::model::style::UnderlineKind::Wavy(
+                    RgbaColor::rgba(0, 0, 0, 0),
+                ));
         }
         match span {
             core::Span::Text(..) | core::Span::Break => {
-                out.push_text(span.label(), style);
+                if !code
+                    && out.text.is_empty()
+                    && !m.code
+                    && m.href.is_none()
+                    && let core::Span::Text(s, _) = span
+                    && let Some(rest) = s.strip_prefix(super::chatgpt::TAG)
+                    && (rest.is_empty() || rest.starts_with(' '))
+                {
+                    out.push_text(
+                        super::chatgpt::TAG,
+                        style.clone().with_color(RgbaColor::rgb(83, 104, 121)),
+                    );
+                    if !rest.is_empty() {
+                        out.push_text(rest, style);
+                    }
+                } else {
+                    out.push_text(span.label(), style);
+                }
             }
             _ => {
                 out.push_object(assets.object(span), style);
@@ -102,29 +125,29 @@ impl Projection {
         v: &core::View,
         root: Option<core::Id>,
     ) -> Document {
+        self.build_with_reply(d, v, root, None)
+    }
+    pub(super) fn build_with_reply(
+        &mut self,
+        d: &core::Document,
+        v: &core::View,
+        root: Option<core::Id>,
+        reply: Option<super::chatgpt::Preview<'_>>,
+    ) -> Document {
         self.revision = d.revision;
         self.rows = visible(d, &v.folded, root);
         if self.rows.is_empty() {
             self.rows.push(d.id)
         }
+        // Only persistent rows enter the core ID map. The transient native
+        // blocks use a separate local range above every possible ID this frame.
+        self.reply_caret = None;
+        let mut transient = self.ids.len() as u64 + self.rows.len() as u64 + 1;
         let mut doc = Document::new();
         doc.config.horizontal_layout = gpui_rich::model::style::HorizontalLayout::Fill;
         doc.config.fill_margins_pt = gpui_rich::model::style::Edges::all(0.);
         let base = root.and_then(|id| d.block(id).ok()).map_or(0, |b| b.depth);
-        let mut blocks = d.blocks.iter().peekable();
-        for id in &self.rows {
-            let next = self.ids.len() as u64 + 1;
-            let local = *self.ids.entry(*id).or_insert(BlockId(next));
-            let blank = core::Content::default();
-            let mut content = &blank;
-            let mut depth = 0;
-
-            if *id != d.id
-                && let Some(b) = blocks.find(|b| b.id == *id)
-            {
-                content = &b.content;
-                depth = b.depth.saturating_sub(base);
-            }
+        let make = |local, content: &core::Content, depth: usize, blank: bool, waiting: bool| {
             let (list, checked) = if let core::Kind::Task { done } = &content.kind {
                 (ListKind::Checklist, Some(*done))
             } else {
@@ -137,7 +160,7 @@ impl Projection {
                     .body
                     .0
                     .iter()
-                    .all(|s| matches!(s, core::Span::Text(..) | core::Span::Break))
+                    .all(|s| !matches!(s, core::Span::Image { .. } | core::Span::Formula(_)))
             {
                 style.line_height = Some(gpui_rich::model::style::LineHeight::ExactPt(15.75));
             }
@@ -152,11 +175,9 @@ impl Projection {
                 style.space_before_pt = Some(10.);
                 style.space_after_pt = Some(6.)
             }
-            // The synthetic row keeps the empty document focusable. It is
-            // not a persisted bullet and should not look like one.
-            doc.push_block(BlockNode::new(
+            BlockNode::new(
                 local,
-                if *id == d.id {
+                if blank {
                     BlockKind::paragraph(InlineContent::empty())
                 } else {
                     BlockKind::list_item(
@@ -164,15 +185,52 @@ impl Projection {
                         list,
                         depth.min(255) as u8,
                         checked,
-                        inline(
-                            self.family.unwrap_or("PingFang SC"),
-                            content,
-                            &mut self.assets.borrow_mut(),
-                        ),
+                        if waiting {
+                            let mut out = InlineContent::empty();
+                            out.push_text(
+                                &content.body.plain(),
+                                InlineStyle::default()
+                                    .with_font_family(self.family.unwrap_or("PingFang SC"))
+                                    .with_font_size(10.5)
+                                    .with_color(RgbaColor::rgb(112, 132, 146)),
+                            );
+                            out
+                        } else {
+                            inline(
+                                self.family.unwrap_or("PingFang SC"),
+                                content,
+                                &mut self.assets.borrow_mut(),
+                            )
+                        },
                     )
                 },
                 style,
-            ));
+            )
+        };
+
+        let mut blocks = d.blocks.iter();
+        let empty = core::Content::default();
+        for id in &self.rows {
+            let next = self.ids.len() as u64 + 1;
+            let local = *self.ids.entry(*id).or_insert(BlockId(next));
+            let Some(block) = blocks.find(|b| b.id == *id) else {
+                doc.push_block(make(local, &empty, 0, true, false));
+                continue;
+            };
+            let depth = block.depth.saturating_sub(base);
+            doc.push_block(make(local, &block.content, depth, false, false));
+            if let Some(r) = reply.filter(|r| r.parent == *id) {
+                for (level, content) in r.rows {
+                    let id = BlockId(transient);
+                    transient += 1;
+                    let node = make(id, content, depth + 1 + level, false, r.status);
+                    self.reply_caret = Some(DocumentSelection::caret(
+                        DocPos::top_level(id, text(&node).len()),
+                        Affinity::Downstream,
+                    ));
+                    doc.push_block(node);
+                }
+            }
         }
         doc.reserve_block_ids_up_to(self.ids.len() as u64 + 1);
         doc
@@ -268,7 +326,7 @@ impl Projection {
         d: &core::Document,
         sel: Option<core::Selection>,
     ) -> core::Result<Vec<core::Edit>> {
-        if self.revision != d.revision {
+        if self.reply_caret.is_some() || self.revision != d.revision {
             return Err(core::Error::Stale);
         }
         let blocks = v.document().blocks();
@@ -282,6 +340,9 @@ impl Projection {
                 return Err(core::Error::Structure);
             }
             if *id == d.id {
+                if !d.blocks.is_empty() {
+                    return Err(core::Error::Stale);
+                }
                 if !text(b).is_empty() {
                     edits.push(core::Edit::Insert(
                         Default::default(),
@@ -502,6 +563,9 @@ impl Projection {
         use gpui_rich::gpui::overlay::{
             OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlaySpec,
         };
+        if self.reply_caret.is_some() {
+            return;
+        }
         if self
             .tracked
             .as_ref()

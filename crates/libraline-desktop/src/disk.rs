@@ -246,6 +246,7 @@ impl Desktop {
             })
     }
     pub(super) fn shutdown_connections(&mut self) {
+        self.chat = Default::default();
         self.repository = None;
         self.delegation = None;
         if let Some(owner) = &self.disk.store {
@@ -455,6 +456,21 @@ impl Desktop {
         let mut assets = Assets::default();
         for bytes in snapshot.images.into_values() {
             assets.insert(Raster::decode(bytes).context("Damaged image")?);
+        }
+        // Daily Notes can paint other days before they ever become the active editor.
+        let graph =
+            std::cell::LazyCell::new(|| libraline_core::graph::Graph::new(workspace.documents()));
+        for span in workspace
+            .documents()
+            .flat_map(|d| &d.blocks)
+            .flat_map(|b| &b.content.body.0)
+        {
+            if let Some(t) = libraline_core::graph::Target::of(span) {
+                assets
+                    .labels
+                    .entry((t, span.label().to_owned()))
+                    .or_insert_with(|| graph.label(t, span.label()));
+            }
         }
         let ids: Vec<_> = workspace.documents().map(|d| d.id).collect();
         // Allocate the first empty draft before replacing the current workspace.

@@ -45,6 +45,7 @@ impl Menu {
             ),
             ("Copy block reference", Some(Op::CopyRef)),
             ("Toggle task", Some(Op::Toggle)),
+            ("ChatGPT", Some(Op::ChatGPT)),
             ("Heading 1", Some(Op::Style(Format::H1))),
             ("Heading 2", Some(Op::Style(Format::H2))),
             ("Heading 3", Some(Op::Style(Format::H3))),
@@ -58,7 +59,8 @@ impl Menu {
 
 impl Desktop {
     fn allow_bullet(&self) -> bool {
-        self.field.is_none()
+        !self.chat.showing()
+            && self.field.is_none()
             && self.menu.is_none()
             && self.nav.is_none()
             && self.daily.more.is_none()

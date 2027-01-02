@@ -121,12 +121,20 @@ impl Assets {
                     || missing(format!("Formula error · {source}")),
                     |r| r.object(source, true),
                 ),
-            _ => missing(
-                libraline_core::graph::Target::of(s)
-                    .and_then(|t| self.labels.get(&(t, s.label().to_owned())))
+            Span::Text(..) | Span::Break => unreachable!("text has no inline object"),
+            Span::Page { .. } | Span::Reference { .. } => {
+                let target = libraline_core::graph::Target::of(s).unwrap();
+                let alias = s.label();
+                let resolved = self
+                    .labels
+                    .get(&(target, alias.to_owned()))
                     .cloned()
-                    .unwrap_or_else(|| s.label().to_owned()),
-            ),
+                    .unwrap_or_else(|| alias.to_owned());
+                InlineObject::custom::<super::inline_link::Reference>((
+                    super::inline_link::display_label(target, alias, resolved),
+                    target.block.is_none(),
+                ))
+            }
         }
     }
 }

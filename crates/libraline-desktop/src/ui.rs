@@ -1,6 +1,7 @@
 pub(super) mod block_menu;
 pub(super) mod filters;
 pub(super) mod overview;
+mod page_search;
 pub(super) mod pages;
 pub(super) mod query_builder;
 pub(super) mod references;
@@ -193,10 +194,7 @@ impl Desktop {
             return;
         }
         if let Some(m) = &mut self.menu {
-            let n = m.len();
-            if n > 0 {
-                m.index = (m.index + if down { 1 } else { n - 1 }) % n;
-            }
+            m.cycle(down);
             cx.stop_propagation();
             cx.notify();
         }
@@ -228,7 +226,7 @@ impl Desktop {
             && !shift
             && !k.modifiers.alt
             && key == "l"
-            && self.has_active_excerpts()
+            && (self.has_active_excerpts() || self.chat.armed() || self.chat.showing())
         {
             self.act(Op::CrossLock, w, cx);
             cx.stop_propagation();
@@ -251,6 +249,19 @@ impl Desktop {
                 }
             } else if matches!(key, "enter" | "space") && focused_control(w, cx).is_some() {
                 return;
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.chat.showing() {
+            if !self.chat.running() && key == "enter" && !cmd && !shift && !e.is_held {
+                self.act(Op::Enter, w, cx);
+            }
+            if key == "escape" || cmd && key == "q" {
+                self.act(Op::Cancel, w, cx);
+                if cmd && key == "q" {
+                    self.intent(Intent::Quit, false, w, cx);
+                }
             }
             cx.stop_propagation();
             return;
@@ -547,6 +558,7 @@ impl Desktop {
                         )
                     }
                 }
+                (_, "enter") if e.is_held && f.palette.is_some() => (),
                 (_, "enter") => self.act(Op::Apply, w, cx),
                 (true, "v") => {
                     if let Some(s) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -574,20 +586,38 @@ impl Desktop {
         if !cmd && let Some(menu) = &mut self.menu {
             let n = menu.len();
             match key {
+                "o" if k.modifiers.control && menu.page.is_some() => {
+                    if !e.is_held {
+                        menu.toggle_preview()
+                    }
+                }
+                "escape" if menu.page.as_ref().is_some_and(|p| p.preview) => {
+                    menu.page.as_mut().unwrap().preview = false
+                }
                 "escape" => self.menu = None,
                 "enter" => {
                     let i = menu.index;
-                    if n > 0 && !e.is_held {
+                    if n > 0 && !menu.prompting() && !e.is_held {
                         self.act(Op::Choose(i), w, cx)
                     }
                 }
-                "up" if n > 0 => menu.index = (menu.index + n - 1) % n,
-                "down" if n > 0 => menu.index = (menu.index + 1) % n,
+                "up" | "down" => menu.cycle(key == "down"),
                 _ => return,
             }
             cx.notify();
             cx.stop_propagation();
             return;
+        }
+        if self.chat.armed() && !cmd && !shift {
+            if key == "escape" {
+                self.chat = Default::default();
+                cx.stop_propagation();
+                return;
+            }
+            if key == "enter" && e.is_held {
+                cx.stop_propagation();
+                return;
+            }
         }
         let op = match (cmd, shift, key) {
             (_, false, "/" | "／")
@@ -844,6 +874,7 @@ impl Render for Desktop {
             .flex()
             .flex_col()
             .when(panel_only, |s| s.track_focus(&self.panel_focus))
+            .when(self.chat.showing(), |s| s.track_focus(&self.nav_focus))
             .bg(rgb(0xffffff))
             .text_color(rgb(appearance::INK))
             .font_family(self.font.family)
@@ -1578,6 +1609,9 @@ impl Desktop {
         if self.field.is_none()
             && let Some(m) = &self.menu
         {
+            if let Some(page) = &m.page {
+                return self.page_search(root, m, page, paired, w, cx);
+            }
             let pos = self.placement(w, cx, 9, paired);
             let panel = div().id("reference-menu");
             #[cfg(test)]
@@ -2598,7 +2632,11 @@ impl Desktop {
             let body = self.sidebar(body, w, cx);
             let body = self.more_popup(body, w, cx);
             let body = self.workspace_popup(body, w, cx);
-            return self.settings_popup(body, w, cx);
+            return self
+                .settings_popup(body, w, cx)
+                .when(self.chat.showing(), |s| {
+                    s.child(div().absolute().inset_0().block_mouse_except_scroll())
+                });
         };
         let mut list = div()
             .id("notes")
@@ -2732,6 +2770,7 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
     let view = pane.view.clone();
     let host = pane.host.clone();
     let pairs = pane.map.anchors.clone();
+    let press = pane.map.link_press.clone();
     let rev = pane.map.revision;
     let folded = state
         .folded
@@ -2739,32 +2778,90 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
         .filter_map(|id| pane.map.target(*id))
         .collect::<std::collections::HashSet<_>>();
     canvas(
-        |_, _, _| (),
-        move |bounds, _, w, cx| {
+        |bounds, w, _| w.insert_hitbox(bounds, gpui_kit::HitboxBehavior::Normal),
+        move |bounds, hitbox, w, cx| {
+            use gpui_kit::MouseButton;
             let v = view.read(cx);
             let z = v.query(ViewState).zoom;
             let mask = bounds.intersect(&w.content_mask().bounds);
             let entity = view.entity_id();
             let hits = pairs.take();
+            let pick = std::rc::Rc::new({
+                let view = view.clone();
+                move |pos, c: &App| {
+                    if !mask.contains(&pos) {
+                        return None;
+                    }
+                    inline_link::hit(view.read(c), &hits, pos)
+                }
+            });
+            let hovered = pick(w.mouse_position(), cx).is_some();
+            if hovered {
+                w.set_cursor_style(gpui_kit::CursorStyle::PointingHand, &hitbox);
+            }
+            w.on_mouse_event({
+                let pick = pick.clone();
+                let press = press.clone();
+                move |e: &gpui_kit::MouseMoveEvent, phase, w, c| {
+                    if !phase.capture() {
+                        return;
+                    }
+                    let mut pending = press.borrow_mut();
+                    if pending.as_ref().is_some_and(|p| p.moved(e.position)) {
+                        pending.take();
+                    }
+                    if hovered != pick(e.position, c).is_some() {
+                        w.refresh();
+                    }
+                }
+            });
+            // Allow the editor to select text. Only follow a click released
+            // on the original link, even if layout changed during the press.
+            w.on_mouse_event({
+                let pick = pick.clone();
+                let host = host.clone();
+                let press = press.clone();
+                let hitbox = hitbox.clone();
+                move |e: &gpui_kit::MouseUpEvent, phase, w, c| {
+                    if phase.capture()
+                        && e.button == MouseButton::Left
+                        && let Some(start) = press.borrow_mut().take()
+                        && start.revision == rev
+                        && !start.moved(e.position)
+                        && hitbox.is_hovered_at(e.position, w)
+                        && pick(e.position, c).as_ref() == Some(&start.link)
+                    {
+                        let _ = host
+                            .update(c, |h, c| h.click_link(entity, rev, start.link, false, w, c));
+                    }
+                }
+            });
             w.on_mouse_event(move |e: &gpui_kit::MouseDownEvent, phase, w, c| {
-                if phase.capture()
-                    && e.button == gpui_kit::MouseButton::Left
-                    && e.modifiers.shift
-                    && mask.contains(&e.position)
-                    && let Some((_, target)) = hits.iter().find(|(b, _)| b.contains(&e.position))
-                {
-                    let _ = host.update(c, |h, c| {
-                        if h.side_link(entity, rev, *target, w, c) {
-                            w.prevent_default();
-                            c.stop_propagation();
-                        }
-                    });
+                if !phase.capture() {
                     return;
                 }
-                if phase.capture()
-                    && e.button == gpui_kit::MouseButton::Right
-                    && mask.contains(&e.position)
+                press.borrow_mut().take();
+                if !mask.contains(&e.position) {
+                    return;
+                }
+                if e.button == MouseButton::Left
+                    && let Some(link) = pick(e.position, c)
                 {
+                    if e.modifiers.shift && matches!(link, inline_link::Destination::Reference(_)) {
+                        let _ = host.update(c, |h, c| {
+                            if h.click_link(entity, rev, link, true, w, c) {
+                                w.prevent_default();
+                                c.stop_propagation();
+                            }
+                        });
+                    } else if hitbox.is_hovered_at(e.position, w) {
+                        *press.borrow_mut() = Some(inline_link::Press {
+                            position: e.position,
+                            revision: rev,
+                            link,
+                        });
+                    }
+                } else if e.button == MouseButton::Right {
                     let _ = host.update(c, |h, c| {
                         if h.bullet_mouse(entity, rev, e.position, w, c) {
                             w.prevent_default();
@@ -2803,7 +2900,7 @@ pub(super) fn outline(pane: &Pane, state: &libraline_core::View) -> impl IntoEle
                                     point(parent, rect.origin.y - px(before)),
                                     size(px(1.), rect.size.height + px(before + after)),
                                 ),
-                                rgb(0xdce3e8),
+                                rgb(0xbeccd6),
                             ));
                         }
                     }

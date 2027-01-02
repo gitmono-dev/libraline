@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 libraline-adapter = {path="../libraline-adapter"}
 tempfile = "3"
 libraline-service = { path = "../libraline-service" }
